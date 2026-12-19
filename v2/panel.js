@@ -18,6 +18,13 @@ if(el('rows')){
     if(cls)span.className='pill '+cls;
     td.append(span);return td
   }
+  function tick(){
+    for(const span of document.querySelectorAll('[data-ny-end]')){
+      const left=Math.ceil((Number(span.dataset.nyEnd)-Date.now())/1000);
+      span.textContent=left>0?'过渡中 '+Math.floor(left/60)+':'+String(left%60).padStart(2,'0'):'等待 NY 停止确认';
+    }
+  }
+  setInterval(tick,1000);
   async function refresh(){
     const id=++seq;
     try{
@@ -54,11 +61,14 @@ if(el('rows')){
         }
         cell(tr,gb(r.left));
         cell(tr,r.phase,r.phase==='已解析'?'green':r.phase.includes('异常')?'red':['候补','未解析'].includes(r.phase)?'muted':'orange').title=r.note;
-        cell(tr,r.online?r.ny:'—',!r.online?'muted':r.ny==='运行中'?'green':r.ny==='异常'?'red':'muted');
+        if(r.online && r.ny_until>0){
+          cell(tr,'','orange').firstChild.dataset.nyEnd=Date.now()+(r.ny_until-data.now)*1000;
+        }else cell(tr,r.online?r.ny:'—',!r.online?'muted':r.ny==='运行中'?'green':r.ny==='异常'?'red':'muted');
         cell(tr,!r.online||r.bbr==null?'—':r.bbr?'已开启':'未开启');
         cell(tr,r.expires);
         cell(tr,r.age>=data.now?'从未上报':ago(r.age));
       }
+      tick();
       el('count').textContent='共 '+data.count+' 台 · 第 '+page+' / '+data.pages+' 页';
       el('prev').disabled=page<=1;el('next').disabled=page>=data.pages;
     }catch{el('health').textContent='刷新失败 · 当前数据可能过期';el('health').className='red'}

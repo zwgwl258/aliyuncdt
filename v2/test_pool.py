@@ -49,6 +49,22 @@ def fleet(root):
     with patch.object(dnspod,'records',side_effect=lambda c:dict(records)),patch.object(dnspod,'api',side_effect=api):
         sync();sync()
         assert len(records)==10 and all(r['phase']=='live' for r in d.pool(db))
+        db.execute("UPDATE nodes SET ny='running',used=? WHERE id=10",(20*d.GB,))
+        db.execute("UPDATE nodes SET ny='running' WHERE id=9")
+        cfg['limit']=9
+        with patch.object(dnspod,'api',side_effect=RuntimeError('timeout')):
+            sync()
+        def grace():
+            return db.execute('SELECT ny_until FROM nodes WHERE id=9').fetchone()[0]
+        assert grace()==-1
+        with patch.object(time,'time',return_value=now+5):sync()
+        assert grace()==now+905 and len(records)==9
+        cfg['limit']=10
+        sync()
+        assert grace()==now+905
+        sync()
+        assert grace()==0 and len(records)==10
+        db.execute("UPDATE nodes SET used=0,ny='legacy' WHERE id IN (9,10)")
         db.execute('UPDATE nodes SET used=? WHERE id=1',(180*d.GB,))
         db.execute('UPDATE nodes SET seen=? WHERE id=2',(now-180,))
         sync();sync();sync()
@@ -189,6 +205,11 @@ async def panel(root):
             assert 'ny_start' not in await beat('installing')
             assert 'ny_start' not in await beat('ready')
             sql=d.connect(root/'pool.sqlite')
+            sql.execute("UPDATE nodes SET ny_until=?",(int(time.time())+900,))
+            assert 890<=(await beat('running'))['ny_grace']<=900
+            sql.execute("UPDATE nodes SET ny_until=?",(int(time.time())-1,))
+            assert (await beat('running'))['ny_grace']==0
+            assert 'ny_grace' not in await beat('ready')
             sql.execute("UPDATE nodes SET phase='live',rid=123,checked=?",(int(time.time()),))
             assert (await beat('ready'))['ny_start']['token']==fake
             assert 'ny_start' not in await beat('running')

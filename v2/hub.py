@@ -17,8 +17,8 @@ def estimated_expiry(joined):
 ROOT=Path('/var/lib/cdt-hub')
 HERE=Path(__file__).resolve().parent
 TEMPLATE=Environment(loader=FileSystemLoader(HERE),autoescape=True).get_template('panel.html')
-NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/3aa122a2373d140249a209806393fc3a48810952/v2/node.sh'
-DIGEST='fb1c6636b06281a56096e1047a5fafa576a7e4a3cb27e5287af23f3ac7f881d1'
+NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/30ca10b1269324da0f11f06f7090f5fd69723c37/v2/node.sh'
+DIGEST='8e138f7fd3d89001c79eace0205f8d5c1e24222d36a2b5ba11550926bc8b4268'
 PHASE={'waiting':'候补','live':'已解析','adding':'加入中','removing':'退出中','retired':'已归档'}
 
 NY_LABEL={'legacy':'待升级','absent':'未安装','installing':'安装中','ready':'已就绪','running':'运行中','error':'异常'}
@@ -160,7 +160,7 @@ def make_app(root,auth,pin):
             if r['failures']:phase='同步异常'
             elif r['phase']=='live' and now-r['checked']>150:phase='巡检过期'
             if r['net']=='bad' and r['phase']=='waiting':phase='等待换 IP'
-            rows.append(dict(net=r['net'],id=r['id'],ip=r['ip'],expires=estimated_expiry(r['joined']),online=age<180,age=age,used=used,
+            rows.append(dict(ny_until=r['ny_until'] if r['ny']=='running' and r['net']!='bad' and used is not None and used<180 else 0,net=r['net'],id=r['id'],ip=r['ip'],expires=estimated_expiry(r['joined']),online=age<180,age=age,used=used,
                         left=None if used is None else max(0,190-used),phase=phase,note=r['note'],ny=NY_LABEL.get(r['ny'],'未知'),bbr=r['bbr']))
         cfg=get(2,{})
         return dict(usable=usable,remaining=remaining/d.GB,rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,
@@ -335,6 +335,11 @@ def make_app(root,auth,pin):
         stale=row['phase']!='waiting' and now-max(row['checked'],row['attempted'],row['joined'])>180
         settings=get(3,{})
         reply=dict(ip=ip,blocked=net=='bad',status='IP 异常，等待换址' if net=='bad' else '换址中' if row['old_ip'] else PHASE[row['phase']],failed=row['failures']>=3 or stale,ny_enabled=bool(settings.get('enabled')))
+        if row['ny_until']>0:
+            if net=='bad' or used>=180*d.GB or ny in ('ready','absent','installing'):
+                db.execute('UPDATE nodes SET ny_until=0 WHERE id=? AND ny_until=?',(row['id'],row['ny_until']))
+            elif row['phase']!='live':
+                reply['ny_grace']=max(0,row['ny_until']-now)
         if (net=='ok' and not row['old_ip'] and reply['ny_enabled'] and ny=='ready' and row['phase']=='live' and row['rid'] is not None
                 and not row['failures'] and row['cycle']==cycle and used<180*d.GB
                 and 0<=now-row['checked']<=60 and 0<row['seen']<=now and now-row['seen']<180):

@@ -42,6 +42,10 @@ def init(db):
     if 'net' not in columns:
         db.execute("ALTER TABLE nodes ADD COLUMN net TEXT NOT NULL DEFAULT 'unknown'")
 
+    # -1: manual removal pending DNS confirmation; positive: NY stop deadline.
+    if 'ny_until' not in columns:
+        db.execute('ALTER TABLE nodes ADD COLUMN ny_until INTEGER NOT NULL DEFAULT 0')
+
 def move(db,row,ip):
     if db.execute("SELECT 1 FROM nodes WHERE id!=? AND phase!='retired' AND (ip=? OR old_ip=?)",
                   (row['id'],ip,ip)).fetchone():return False
@@ -53,7 +57,7 @@ def move(db,row,ip):
     return True
 
 def pool(db):
-    return db.execute("SELECT * FROM nodes WHERE phase IN ('adding','live','removing') ORDER BY id").fetchall()
+    return db.execute("SELECT * FROM nodes WHERE phase IN ('adding','live','removing') ORDER BY "+QUEUE_ORDER).fetchall()
 
 def fail(db,row,now,msg):
     db.execute("UPDATE nodes SET failures=failures+1,note=?,checked=? WHERE id=?",(msg[:120],now,row['id']))
@@ -75,6 +79,7 @@ def refresh(db,c,now=None):
     eligible=[r for r in active if r['net']!='bad' and r['phase']!='removing' and not (r['old_ip'] and r['failures']>=3) and now-r['seen']<180
               and r['used']<180*GB and r['cycle']==cycle and (not ny or r['ny'] in ('ready','running'))]
     keep={r['id'] for r in eligible[:c['limit']]}
+    shrink={r['id'] for r in eligible[c['limit']:]}
     for row in active:
         i=row['id']
         rid=row['rid']
@@ -82,7 +87,8 @@ def refresh(db,c,now=None):
         matches=[k for k,v in records.items() if v['Value']==ip]
         leave=i not in keep
         if leave:
-            db.execute("UPDATE nodes SET phase='removing' WHERE id=?",(i,))
+            pending=-1 if i in shrink and not row['ny_until'] else row['ny_until']
+            db.execute("UPDATE nodes SET phase='removing',ny_until=? WHERE id=?",(pending,i))
         try:
             if row['old_ip']:
                 record=records.get(rid)
@@ -101,7 +107,7 @@ def refresh(db,c,now=None):
                         record=dnspod.records(c).get(rid)
                         if not record or record['Value']!=ip or record['Status'].upper()!='ENABLE':
                             raise RuntimeError('换址回查未确认')
-                    db.execute("UPDATE nodes SET phase='live',old_ip=NULL,failures=0,checked=?,note='' WHERE id=?",(now,i))
+                    db.execute("UPDATE nodes SET phase='live',ny_until=0,old_ip=NULL,failures=0,checked=?,note='' WHERE id=?",(now,i))
                     continue
             if rid in records and rid not in matches:
                 raise RuntimeError('记录归属变化，请人工核对')
@@ -115,11 +121,12 @@ def refresh(db,c,now=None):
                 elif row['attempted'] and now-row['attempted']<45 and rid is None:
                     continue
                 db.execute("""UPDATE nodes SET phase='waiting',rid=NULL,old_ip=NULL,
+                    ny_until=CASE WHEN net='bad' OR used>=? THEN 0 WHEN ny_until=-1 THEN ? ELSE ny_until END,
                     failures=CASE WHEN old_ip IS NOT NULL AND failures>=3 THEN 3 ELSE 0 END,
-                    note=CASE WHEN old_ip IS NOT NULL AND failures>=3 THEN '换址失败，本月暂停' ELSE '' END,checked=?,attempted=0 WHERE id=?""",(now,i))
+                    note=CASE WHEN old_ip IS NOT NULL AND failures>=3 THEN '换址失败，本月暂停' ELSE '' END,checked=?,attempted=0 WHERE id=?""",(180*GB,int(time.time())+900,now,i))
                 continue
             if rid in matches and records[rid]['Status'].upper()=='ENABLE':
-                db.execute("UPDATE nodes SET phase='live',failures=0,checked=?,note='' WHERE id=?",(now,i))
+                db.execute("UPDATE nodes SET phase='live',ny_until=0,failures=0,checked=?,note='' WHERE id=?",(now,i))
                 continue
             if matches:
                 raise RuntimeError('存在冲突或禁用记录')
