@@ -164,6 +164,18 @@ async def panel(root):
             data=await (await client.get('/data',headers=login)).json()
             assert data['online']==1 and data['rows'][0]['left']==190
             assert data['rows'][0]['expires']!='—'
+            assert (data['usable'],data['remaining'])==(1,180)
+            sql=d.connect(root/'pool.sqlite')
+            try:
+                now=int(time.time())
+                for i,(net,age,used) in enumerate([('ok',0,35),('bad',0,1),('unknown',0,2),('ok',190,0),('ok',0,185)]):
+                    sql.execute("INSERT INTO nodes(ip,token,used,cycle,seen,net) VALUES (?,?,?,?,?,?)",
+                                (f'10.0.0.{i}',str(i),used*d.GB,d.month(now),now-age,net))
+                summary=await (await client.get('/data?q=none',headers=login)).json()
+                assert (summary['usable'],summary['remaining'])==(2,325)
+            finally:
+                sql.execute("DELETE FROM nodes WHERE ip LIKE '10.0.0.%'")
+                sql.close()
             import uuid
             fake=str(uuid.uuid4())
             command=f'bash <(curl -fLSs https://dl.nyafw.com/download/nyanpass-install.sh) rel_nodeclient "-t {fake} -u https://example.com"'

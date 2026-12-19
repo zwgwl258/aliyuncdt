@@ -131,6 +131,9 @@ def make_app(root,auth,pin):
               coalesce(sum(phase='waiting' AND seen>? AND cycle=? AND used<?{ready}),0),
               coalesce(sum(CASE WHEN cycle=? THEN used ELSE 0 END),0)
               FROM nodes WHERE phase!='retired'""",(cutoff,cutoff,cycle,180*d.GB,cycle)).fetchone()
+        usable,remaining=db.execute(f"""SELECT count(*),coalesce(sum(?-used),0)
+              FROM nodes WHERE phase IN ('live','waiting') AND seen>? AND cycle=? AND used<?{ready}""",
+              (180*d.GB,cutoff,cycle,180*d.GB)).fetchone()
         q=req.query.get('q','').strip()[:45]
         tab=req.query.get('tab','')
         filters={'online':' AND seen>?','offline':' AND seen<=?', 'active':" AND phase IN ('adding','live','removing')",
@@ -160,7 +163,7 @@ def make_app(root,auth,pin):
             rows.append(dict(net=r['net'],id=r['id'],ip=r['ip'],expires=estimated_expiry(r['joined']),online=age<180,age=age,used=used,
                         left=None if used is None else max(0,190-used),phase=phase,note=r['note'],ny=NY_LABEL.get(r['ny'],'未知'),bbr=r['bbr']))
         cfg=get(2,{})
-        return dict(rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,
+        return dict(usable=usable,remaining=remaining/d.GB,rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,
                     count=count,pages=pages,page=page,limit=cfg.get('limit',10),message=last['msg'],
                     checked=last['at'],now=now,cycle=cycle)
     async def home(req):

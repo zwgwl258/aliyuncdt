@@ -10,6 +10,7 @@ if(el('copy')){
 if(el('rows')){
   let page=1,seq=0;
   const gb=v=>v==null?'—':v.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})+' GB';
+  const capacity=v=>v>=1000?(v/1000).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})+' TB':gb(v);
   const ago=t=>t<60?t+' 秒前':t<3600?Math.floor(t/60)+' 分钟前':t<86400?Math.floor(t/3600)+' 小时前':Math.floor(t/86400)+' 天前';
   function cell(tr,text,cls){
     const td=tr.insertCell(),span=document.createElement('span');
@@ -30,6 +31,10 @@ if(el('rows')){
       el('live').textContent=data.live+' / '+data.limit;
       el('waiting').textContent=data.waiting;
       el('used').textContent=gb(data.used);
+      el('usable').textContent=data.usable;
+      el('quota').textContent=capacity(data.usable*180);
+      el('remaining').textContent=capacity(data.remaining);
+      el('remaining').title=gb(data.remaining);
       el('summary').textContent=data.cycle+' · 北京时间 · 每 15 秒刷新';
       el('health').textContent=data.message+(data.checked?' · '+ago(data.now-data.checked):'');
       el('health').className=data.message==='巡检运行中'&&data.now-data.checked<150?'green':'orange';
