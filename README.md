@@ -12,12 +12,14 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 
 手动降低解析目标时按队列优先级保留节点。DNS 删除确认后退出节点返回候补，NY 继续运行 15 分钟；期间重新确认解析则取消倒计时，否则到期由节点在心跳确认后停止 NY，不关机。必须先升级管理端和所有在用节点。IP 异常和流量保护优先。
 
+宝塔反代：先使用 HTTPS 公网 IP:8787 登录，在「访问域名」填写自己控制的域名（不含协议和路径）。站点使用 HTTPS 443，代理目录 /，目标 HTTPS IP:8787，发送域名 IP:8787，关闭缓存，保留浏览器 Origin。修改后重新登录。留空关闭域名登录。
+
 ## 已有 V2 管理端和节点升级 NY 联动
 
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/b86c298ad0463b7197d6549f5a05e5ee3360e8a2/v2/upgrade-ny.sh && echo "1adffee72f4aa7cc4148be0a7e44d9bd225cdf2618afccd427e24446fa63eb00  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/6f6539da5f4c65cc4bf70d68d416d34b3e92edd6/v2/upgrade-ny.sh && echo "3620d68b63abddc25107fda48ebd762ab6dabb3c3d819791af634e78521159b9  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
@@ -44,7 +46,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/b86c298ad0463b7197d6549f5a05e5ee3360e8a2/v2/manager.sh && echo "d3b54eb0b7e532db9bd30afc6c8b1e6cb09fc6d2749bdea1a22de2b1bd8808c9  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/6f6539da5f4c65cc4bf70d68d416d34b3e92edd6/v2/manager.sh && echo "b480fd65c0900dc1456190d69e69ffde0f9a1fda6aeb4b0d5de36c8e601681d8  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
