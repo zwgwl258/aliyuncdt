@@ -2,12 +2,12 @@
 
 Linux / systemd，HTTPS 登录面板、共用接入命令、独立节点身份、候补队列、DNSPod 轮换与本地流量保护。面板和节点上报共用 **TCP 8787**，不用 SSH 转发。v2 不使用旧版的 8443 协议。
 
-## 已部署 V2 的管理机更新候补排序
+## 已部署 V2 的管理机更新后台改密和候补排序
 
-只在管理机执行。校验版本并备份后会短暂重启 cdt-hub，需要重新登录。节点端无需更新。
+只在管理机执行。校验版本并备份后会短暂重启 cdt-hub，需要重新登录。节点端无需更新。登录面板 → 修改密码，填写旧密码和两次新密码（14–256 个字符）。保存后所有面板会话失效，请用 admin 和新密码登录。节点身份和 DNSPod 密钥不变。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/44c1301bc1cfa2c2caad4309651061fcf6a25490/v2/upgrade-queue.sh && echo "4f159b43db563068ea7daf760443b3ff83149e625e48441c19dbf6bc7d20668f  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/8efb33d141d3ba2628d9bd5285abffb832c50246/v2/upgrade-panel.sh && echo "7ce10a731a1a91799938a1834f1f5da31e8ce0e16a89435f5c63f85e19121d4c  $f" | sha256sum -c - && bash "$f")
 ```
 
 ## 新管理机一键安装
@@ -17,7 +17,7 @@ Linux / systemd，HTTPS 登录面板、共用接入命令、独立节点身份�
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/44c1301bc1cfa2c2caad4309651061fcf6a25490/v2/manager.sh && echo "ca712edac6f09cfeb551bfadee78646acec5c06f9d0aedad9fd0d20800427b1d  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/8efb33d141d3ba2628d9bd5285abffb832c50246/v2/manager.sh && echo "84a95349c00cac97d5981f268597e559d672dca10c83bfa366bab24d9d137ad3  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
