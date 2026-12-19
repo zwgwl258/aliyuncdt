@@ -1,18 +1,20 @@
 # aliyuncdt v2 · 公网探针管理端
 
-Debian 13，HTTPS 登录面板、共用接入命令、独立节点身份、候补队列、DNSPod 轮换与本地流量保护。面板和节点上报共用 **TCP 8787**，不用 SSH 转发。v2 不使用旧版的 8443 协议。
+Linux / systemd，HTTPS 登录面板、共用接入命令、独立节点身份、候补队列、DNSPod 轮换与本地流量保护。面板和节点上报共用 **TCP 8787**，不用 SSH 转发。v2 不使用旧版的 8443 协议。
 
 ## 新管理机一键安装
+
+安装器不再限制 Debian 13。需 root、systemd 作为 PID 1、wget 和 APT/DNF/YUM。推荐 Debian 12/13、Ubuntu 22.04/24.04。管理端需 Python 3.9+，RPM 系统在默认解释器过旧时尝试安装 Python 3.11，并用独立 venv 从 PyPI 安装依赖，取决于软件源和网络。节点需系统 Python 3.8+。未在所有发行版上实测。
 
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/913cf3f4af71d799b01254c631910c767b0ccc8f/v2/manager.sh && echo "004f6e5fbc2986d059ee4c583fc36e3818c61367427a48bdaa27a66c4c668768  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/1b802285366da94a6a828840379ffb005a1c3daa/v2/manager.sh && echo "633b8eb1811e545b45780acc46ed00ff1034fd9a8cc9613f2d97ac9f6a437d41  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
 2. 在 **DNSPod 设置** 中输入主域名、主机记录、TTL、SecretId 和 SecretKey。只给专用子账号目标域名的 DescribeRecordList、CreateRecord、DeleteRecord 权限。主机记录必须独立使用，无其他默认线路 A 记录。套餐需支持目标记录数及 TTL。设置保存只验证查询权限，写权限在真实同步时验证。后续留空密钥即可沿用。
-3. 在 **接入节点** 复制一条命令，在所有新的 Debian 13 节点分别执行。要求独占固定公网 IPv4，出入口一致。末尾 0 是本月已用 GB，非新机先修正。命令含私密注册口令，不要发布、记录终端历史或提交仓库。批量接入后可轮换口令，旧命令失效，已注册节点继续使用独立凭据。不要复制已注册节点磁盘镜像。
+3. 在 **接入节点** 复制一条命令，在所有符合依赖要求的新 Linux 节点分别执行。要求独占固定公网 IPv4，出入口一致。末尾 0 是本月已用 GB，非新机先修正。命令含私密注册口令，不要发布、记录终端历史或提交仓库。批量接入后可轮换口令，旧命令失效，已注册节点继续使用独立凭据。不要复制已注册节点磁盘镜像。
 4. 在 **节点总览** 观察已解析、在线候补、流量、最后心跳和错误。15 秒刷新，50 条一页，可按 IP、编号和状态筛选。在线只代表心跳，不能代替业务健康检查。查看 DNS 异常可悬停状态。
 
 ### 调度与故障行为
@@ -28,7 +30,7 @@ Debian 13，HTTPS 登录面板、共用接入命令、独立节点身份、候�
 管理端日志：`journalctl -u cdt-hub -n 50`。节点状态：`cdt-node status`。备份 /var/lib/cdt-hub（含明文 DNS 凭据、数据库、证书私钥、登录哈希），按敏感数据保护，运行中数据库请使用 SQLite 一致性备份。重置登录密码并使原会话失效：
 
 ```bash
-cd /var/lib/cdt-hub && runuser -u cdt-hub -- /usr/bin/python3 -B /opt/cdt-hub/hub.py reset && systemctl restart cdt-hub
+cd /var/lib/cdt-hub && runuser -u cdt-hub -- "$(if test -x /opt/cdt-hub/venv/bin/python; then echo /opt/cdt-hub/venv/bin/python; else echo /usr/bin/python3; fi)" -B /opt/cdt-hub/hub.py reset && systemctl restart cdt-hub
 ```
 
 **旧版不原地覆盖**：已有 v1 用户请保持旧管理端运行，在另一台干净管理机用独立测试主机记录部署 v2。旧节点不能直接连 v2。切换前备份、记录用量、安排旧节点退出，确认旧 DNS 已清理后再启用原域名；旧节点重装时补录实际已用量。不要同时管理同一主机记录。
