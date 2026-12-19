@@ -11,7 +11,7 @@ Debian 13 / systemd，1 台独立管理机 + 最多 10 台业务节点。管理�
 使用 root Bash。替换末尾的管理端公网 IPv4、主域名、主机记录（根域填 @）、SecretId、SecretKey、TTL 秒。示例 IP 是文档占位符，必须替换。密钥和节点命令均需保密，请先单独执行 `set +o history`，避免在有会话录制的终端中粘贴。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/97652c15c32d9fab32d3bdb864620a6216dead86/manager.sh && echo "2adc24c9a24e3870f3e53281283d91e1e362e957eb6744ccc9ce2f77572c5857  $f" | sha256sum -c - && bash "$f") <<< '203.0.113.10 example.com cdn YOUR_SECRET_ID YOUR_SECRET_KEY 60'
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/d11434b62bffda0645e3e0a2b14bd45831e5aba4/manager.sh && echo "b330fd2ed8fe9106abe853e73425a27172c72491f5b3ef609205e773ca98494d  $f" | sha256sum -c - && bash "$f") <<< '203.0.113.10 example.com cdn YOUR_SECRET_ID YOUR_SECRET_KEY 60'
 ```
 
 ## 2. 节点端一键安装
@@ -21,6 +21,22 @@ Debian 13 / systemd，1 台独立管理机 + 最多 10 台业务节点。管理�
 - 管理端：`cdt-manager commands` 重新显示私密命令；`cdt-manager status` 显示流量、上报时间及 DNS 状态；`journalctl -u cdt-manager -n 30` 查看日志。
 - 节点：`cdt-node status` 查看最近保存的统计；`journalctl -u cdt-node -n 30` 查看日志。
 - 安装完成不代表 DNS 已确认。请在管理机核对来源 IP 和“已加入”状态，再核对 DNSPod 控制台。冲突记录请人工处理，不要同时运行其他 DDNS 客户端。
+
+## Web 管理面板
+
+新装管理端自动安装只读面板。已有集群管理机以 root 执行以下命令加装，不用重填密钥、重启管理端或更改节点。请勿在业务节点执行。
+
+```bash
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/d11434b62bffda0645e3e0a2b14bd45831e5aba4/manager.sh && echo "b330fd2ed8fe9106abe853e73425a27172c72491f5b3ef609205e773ca98494d  $f" | sha256sum -c - && bash "$f" --panel-only)
+```
+
+1. 管理机执行 `cat /etc/cdt-panel.password` 查看随机密码，用户名为 `admin`。
+2. 在自己的电脑打开终端，运行 `ssh -N -L 127.0.0.1:8787:127.0.0.1:8787 root@管理端公网IP`，按实际 SSH 用户、地址和端口调整，保持连接。
+3. 浏览器打开 [节点监控](http://127.0.0.1:8787/)。不要对公网开放 8787。面板与节点心跳端口 8443 独立。
+
+页面每 15 秒刷新。每行显示 IP、在线状态、最近上报的本月 TX、距 190 GB 关机线的剩余量、DNS 巡检状态和最后心跳。进度条黄线是 180 GB 退解析线。失联节点保留其同月最后已知流量；跨月未上报显示未知，不纳入合计。DNS 数据超过 150 秒显示过期，不能代表所有递归 DNS 缓存的实时结果。
+
+诊断：`systemctl status cdt-panel`、`journalctl -u cdt-panel -n 30`。只停面板：`systemctl disable --now cdt-panel`。独立面板不发起 DNS 操作或关机请求。
 
 ## 运行规则
 
