@@ -4,12 +4,14 @@ Linux / systemd，HTTPS 登录面板、共用接入命令、独立节点身份�
 
 列表按北京时间注册日升序、同日已用流量降序、注册时间及编号升序分页。预计到期时间为注册时间顺延一个月（月底取次月最后可用日期），不代表云厂商实际到期时间。
 
+节点凭独立令牌和心跳来源 IPv4 自动换址，请勿复制节点身份。候补只更新地址，在线节点按原 RecordId 修改并回查，DNSPod 需有 ModifyRecord 权限。换址连续失败 3 次后请求关机，清理确认后释放名额，本月暂停该节点。
+
 ## 已有 V2 管理端和节点升级 NY 联动
 
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/f18410427fd9db357d8a8ca2964a9034dde7cb1d/v2/upgrade-ny.sh && echo "31aebdd98a480d479c7f48f6eb06dface1ec3f21fc264afe6a4027846e0d6974  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/1be175c3dc4a8568afdbe0ccc23e8fd4e78270bb/v2/upgrade-ny.sh && echo "89f033136948690365450a4a1397ae99349b8f79a5e433d31e2ef70bd569ff97  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
@@ -36,7 +38,7 @@ Linux / systemd，HTTPS 登录面板、共用接入命令、独立节点身份�
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/f18410427fd9db357d8a8ca2964a9034dde7cb1d/v2/manager.sh && echo "4e9776e8cf33a059a1991789b6c55f129eac23c4b5279b47d173b1a33802b7f3  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/1be175c3dc4a8568afdbe0ccc23e8fd4e78270bb/v2/manager.sh && echo "a978c1388b7565e95c1d31ec59fda890875aee314b373d923a8a06ff4d25118a  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
