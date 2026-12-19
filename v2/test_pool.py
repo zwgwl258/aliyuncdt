@@ -69,7 +69,7 @@ async def panel(root):
             assert res.status==303,res.status
             assert 'TEST-SECRET' not in await (await client.get('/?view=setup',headers=login)).text()
             html=await (await client.get('/?view=join',headers=login)).text()
-            invite=re.search(r'([0-9a-f]{64}) 0',html)[1]
+            invite=re.search(r'([0-9a-f]{64}) 0(?![0-9a-f])',html)[1]
             payload=dict(token='b'*64,used=0)
             assert (await client.post('/api/join',headers=headers,json=payload)).status==403
             assert (await client.post('/api/join',headers=headers,json=dict(payload,invite=invite))).status==200

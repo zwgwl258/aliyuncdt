@@ -8,8 +8,8 @@ import dnspod
 ROOT=Path('/var/lib/cdt-hub')
 HERE=Path(__file__).resolve().parent
 TEMPLATE=Environment(loader=FileSystemLoader(HERE),autoescape=True).get_template('panel.html')
-NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/0968838e590f9fe1d1366a7c48b70c04d31b85b4/v2/node.sh'
-DIGEST='02f4fe9c6fbaca23d08e8df0cbf2012a6d7297d42f9258302940e6af9314154c'
+NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/7298a385a624381c80bb5b21484b9c78c55aece6/v2/node.sh'
+DIGEST='16203fa1206607d6d04e8f1694d4a325bf6ed929543c17aec1c9844d495fb576'
 PHASE={'waiting':'候补','live':'已解析','adding':'加入中','removing':'退出中','retired':'已归档'}
 
 def password(text,salt):
@@ -264,5 +264,7 @@ if __name__=='__main__':
         ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(ROOT/'cert.pem',ROOT/'key.pem')
         pin=hashlib.sha256(ssl.PEM_cert_to_DER_cert((ROOT/'cert.pem').read_text())).hexdigest()
-        web.run_app(make_app(ROOT,json.loads((ROOT/'auth.json').read_text()),pin),host='0.0.0.0',port=8787,
+        async def startup():
+            return make_app(ROOT,json.loads((ROOT/'auth.json').read_text()),pin)
+        web.run_app(startup(),host='0.0.0.0',port=8787,
                     ssl_context=ctx,access_log=None,backlog=1024)
