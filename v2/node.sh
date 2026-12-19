@@ -15,18 +15,29 @@ elif command -v yum >/dev/null; then pm=yum
 else echo '未找到支持的包管理器：apt-get / dnf / yum'; exit 1
 fi
 app=cdt-node
-for path in /etc/$app.json /var/lib/$app /usr/local/sbin/$app /etc/systemd/system/$app.service; do
-    [[ ! -e "$path" ]] || { echo "已存在 $path，拒绝覆盖"; exit 1; }
-done
+upgrade=0
+if [[ ${1:-} == --upgrade ]]; then
+    upgrade=1
+    [[ -s /etc/cdt-node.json && -s /var/lib/cdt-node/state.json && -x /usr/local/sbin/cdt-node && -f /etc/systemd/system/cdt-node.service ]] || { echo '未发现完整 V2 节点'; exit 1; }
+    [[ $(sha256sum /usr/local/sbin/cdt-node | cut -d' ' -f1) == b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd ]] || { echo '节点版本不同或已升级，未修改'; exit 1; }
+else
+    for path in /etc/$app.json /var/lib/$app /usr/local/sbin/$app /etc/systemd/system/$app.service; do
+        [[ ! -e "$path" ]] || { echo "已存在 $path，拒绝覆盖"; exit 1; }
+    done
+fi
+if [[ -e /etc/systemd/system/cdt-ny.service || -d /opt/nyanpass ]] || systemctl cat nyanpass.service >/dev/null 2>&1; then
+    echo '发现现有 NY 服务，请先人工核实，避免重复对接；未接管'
+    exit 1
+fi
 install_deps() (
     set -e
     umask 022
     if [[ $pm == apt-get ]]; then
         export DEBIAN_FRONTEND=noninteractive
         apt-get update
-        apt-get install -y python3 ca-certificates iproute2 openssl
+        apt-get install -y python3 ca-certificates iproute2 openssl procps
     else
-        "$pm" install -y python3 ca-certificates iproute openssl
+        "$pm" install -y python3 ca-certificates iproute openssl procps-ng
     fi
 )
 install_deps </dev/null
@@ -98,7 +109,101 @@ def shutdown(s,reason):
         time.sleep(5)
 
 
-def report(c,used=None,invite=None):
+import platform, zipfile, shutil
+
+NY_DIR=ROOT/'ny'
+NY_BIN=NY_DIR/'rel_nodeclient'
+ENV_FILE=Path('/run/cdt-node/ny.env')
+BBR=Path('/proc/sys/net/ipv4/tcp_congestion_control')
+ARCHIVES={
+    'x86_64':('amd64','48aad7dcc420614e611c7e60e46b813f956242c971bec7444b40b6e9af15b841'),
+    'aarch64':('arm64','588692357053a753bb4b9ba00ac1ba4bcfacee2d5cdcb656fc1e9babf93f912e'),
+}
+
+def prepare_ny():
+    arch,digest=ARCHIVES[platform.machine()]
+    url='https://dl.nyafw.com/download/zf-nc20261217/rel_nodeclient_linux_'+arch+'-28a531cb-09de-48f4-bd3e-a973daa23559.zip'
+    NY_DIR.mkdir(mode=0o700,exist_ok=True)
+    archive=NY_DIR/'download.tmp'
+    tmp=NY_DIR/'client.tmp'
+    try:
+        sha=hashlib.sha256()
+        with http.urlopen(url,timeout=20) as source, archive.open('wb') as out:
+            while True:
+                chunk=source.read(1024*256)
+                if not chunk:break
+                if out.tell()+len(chunk)>100_000_000:raise ValueError('NY 下载过大')
+                sha.update(chunk)
+                out.write(chunk)
+        if sha.hexdigest()!=digest:raise ValueError('NY 版本校验失败')
+        with zipfile.ZipFile(archive) as z,z.open('rel_nodeclient') as src,tmp.open('wb') as dst:
+            shutil.copyfileobj(src,dst)
+        tmp.chmod(0o700)
+        tmp.replace(NY_BIN)
+    finally:
+        archive.unlink(missing_ok=True)
+        tmp.unlink(missing_ok=True)
+
+def active():
+    return sp.run(['systemctl','is-active','--quiet','cdt-ny.service'],timeout=4).returncode==0
+
+def start_ny(config):
+    token,url=config['token'],config['url']
+    if not re.fullmatch('[a-fA-F0-9-]{36}',token) or not re.fullmatch(r'https://[a-zA-Z0-9.:-]+',url):
+        raise ValueError('NY 参数格式错误')
+    tmp=ENV_FILE.with_suffix('.tmp')
+    tmp.write_text(f'NY_TOKEN={token}\nNY_URL={url}\n')
+    tmp.chmod(0o600)
+    tmp.replace(ENV_FILE)
+    sp.run(['systemctl','start','cdt-ny.service'],timeout=8,check=True,stdout=sp.DEVNULL,stderr=sp.DEVNULL)
+    time.sleep(1)
+    if not active():raise RuntimeError('NY 未运行')
+
+class NY:
+    def __init__(self,wake):
+        self.status='ready' if NY_BIN.is_file() else 'absent'
+        self.wake=wake
+        self.retry=0
+
+    def download(self):
+        try:
+            prepare_ny()
+            self.status='ready'
+        except Exception as exc:
+            print('NY 安装失败',type(exc).__name__)
+            self.retry=time.monotonic()+300
+            self.status='error'
+        self.wake.set()
+
+    def apply(self,ans,s):
+        if not ans.get('ny_enabled') or self.status=='installing':return
+        previous=self.status
+        try:
+            if not NY_BIN.is_file():
+                if time.monotonic()>=self.retry:
+                    self.status='installing'
+                    threading.Thread(target=self.download,daemon=True).start()
+                return
+            if active():
+                self.status='running'
+            elif ans.get('ny_start') and s['start'] is None and s['used']<180*GB:
+                start_ny(ans['ny_start'])
+                self.status='running'
+            elif previous=='running' or previous=='error' and time.monotonic()<self.retry:
+                self.status='error'
+            else:
+                self.status='ready'
+        except Exception as exc:
+            print('NY 启动或检测失败',type(exc).__name__)
+            self.status='error'
+            self.retry=time.monotonic()+300
+        if self.status!=previous:self.wake.set()
+
+def bbr_status():
+    try:return BBR.read_text().strip()=='bbr'
+    except OSError:return False
+
+def report(c,used=None,invite=None,ny=None):
     # Pin the manager certificate before sending registration or heartbeat data.
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname=False
@@ -111,6 +216,7 @@ def report(c,used=None,invite=None):
         if not hmac.compare_digest(fp,c['pin']):
             raise ValueError('管理端证书指纹不匹配')
         data=dict(token=c['token'],used=used)
+        if ny is not None:data.update(ny=ny,bbr=bbr_status())
         if invite:data['invite']=invite
         conn.request('POST','/api/join' if invite else '/api/beat',json.dumps(data),{'Content-Type':'application/json'})
         res=conn.getresponse()
@@ -143,18 +249,20 @@ def setup():
 
 def heartbeat(c,s,wake,failed,health):
     errors=0
+    ny=NY(wake)
     while True:
         health['tick']=time.monotonic()
         wake.clear()
         used=s['used']
         try:
-            ans=report(c,used)
+            ans=report(c,used,ny=ny.status)
             if ans['failed']:
                 s['dns']='管理端已连续3次DNS同步失败'
                 failed.set()
                 return
             errors=0
             s['dns']=ans['status']
+            ny.apply(ans,s)
         except Exception as e:
             errors+=1
             s['dns']=f'心跳或DNS异常 {errors}/3: {e}'
@@ -202,9 +310,59 @@ if __name__=='__main__':
         if s['start'] is not None:
             print('计划关机时间',dt.datetime.fromtimestamp(s['start']+900,TZ))
 PY
-/usr/bin/python3 "$tmp" setup
+if (( upgrade )); then
+    backup=$(mktemp -d /var/lib/cdt-node/backup-XXXXXX)
+    cp -p /usr/local/sbin/cdt-node /etc/systemd/system/cdt-node.service "$backup/"
+    echo "备份：$backup"
+else
+    /usr/bin/python3 "$tmp" setup
+fi
 chmod 700 "$tmp"
 mv -T "$tmp" /usr/local/sbin/$app
+# Do not run third-party tuning menus or enable forwarding.
+enable_bbr() {
+    local file=/etc/sysctl.d/99-cdt-bbr.conf
+    if [[ -e $file ]]; then return; fi
+    if command -v modprobe >/dev/null; then
+        modprobe tcp_bbr 2>/dev/null || true
+        modprobe sch_fq 2>/dev/null || true
+    fi
+    if ! grep -qw bbr /proc/sys/net/ipv4/tcp_available_congestion_control; then
+        echo '本机内核不提供 BBR，跳过；不更换内核'
+        return
+    fi
+    if sysctl -qw net.ipv4.tcp_congestion_control=bbr; then
+        local conf
+        conf=$(mktemp /etc/sysctl.d/.cdt-bbr-XXXXXX) || return 1
+        echo 'net.ipv4.tcp_congestion_control=bbr' > "$conf"
+        if sysctl -qw net.core.default_qdisc=fq; then
+            echo 'net.core.default_qdisc=fq' >> "$conf"
+        fi
+        mv "$conf" "$file"
+        echo 'BBR 已开启，不改转发或内核'
+    else
+        echo '当前系统不允许开启 BBR，保留现状'
+    fi
+}
+enable_bbr || echo 'BBR 配置失败，继续安装流量保护'
+cat > /etc/systemd/system/cdt-ny.service <<'NYUNIT'
+[Unit]
+Description=CDT managed NY client
+After=network-online.target
+ConditionPathExists=/run/cdt-node/ny.env
+[Service]
+WorkingDirectory=/var/lib/cdt-node/ny
+EnvironmentFile=/run/cdt-node/ny.env
+ExecStart=/var/lib/cdt-node/ny/rel_nodeclient -t ${NY_TOKEN} -u ${NY_URL}
+LimitNOFILE=999999
+LimitCORE=0
+UMask=0077
+Restart=on-failure
+RestartSec=5
+StandardOutput=null
+StandardError=null
+NYUNIT
+chmod 644 /etc/systemd/system/cdt-ny.service
 cat > /etc/systemd/system/$app.service <<UNIT
 [Unit]
 Description=CDT node
@@ -217,13 +375,19 @@ UMask=0077
 NoNewPrivileges=yes
 ProtectHome=yes
 ProtectSystem=strict
+RuntimeDirectory=cdt-node
+RuntimeDirectoryMode=0700
 ReadWritePaths=/var/lib/$app
 [Install]
 WantedBy=multi-user.target
 UNIT
 chmod 644 /etc/systemd/system/$app.service
 systemctl daemon-reload
-systemctl enable --now "$app"
+if (( upgrade )); then
+    systemctl restart "$app"
+else
+    systemctl enable --now "$app"
+fi
 sleep 2
 systemctl is-active --quiet "$app" || { journalctl -u "$app" -n 10; exit 1; }
 /usr/local/sbin/$app status
