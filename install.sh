@@ -3,11 +3,16 @@ set -eu
 . /etc/os-release
 [[ $ID == debian && $VERSION_ID == 13 && $EUID == 0 && -d /run/systemd/system ]] || { echo '请在 Debian 13 systemd 上以 root 运行'; exit 1; }
 umask 077
+case "$#:${1-}" in
+    0:) ;;
+    1:--auto) export DEBIAN_FRONTEND=noninteractive ;;
+    *) echo '用法：bash install.sh [--auto]' >&2; exit 2 ;;
+esac
 if [[ -e /etc/cdt-node.json || -e /var/lib/cdt-node/state.json || -e /etc/systemd/system/cdt-node.service ]]; then
   echo '已安装或存在旧状态，拒绝覆盖。查看：systemctl status cdt-node'; exit 1
 fi
 if ! command -v python3 >/dev/null || ! command -v ip >/dev/null || [[ ! -s /etc/ssl/certs/ca-certificates.crt ]]; then
-  (umask 022; apt-get update; apt-get install -y python3 iproute2 ca-certificates)
+  (umask 022; apt-get update; apt-get install -y python3 iproute2 ca-certificates) </dev/null
 fi
 install -d -m 700 /var/lib/cdt-node
 tmp=$(mktemp /usr/local/sbin/.cdt-node.XXXXXX)
@@ -108,8 +113,22 @@ def due(s,now):
     return s['used']>=190*GB or (s['start'] is not None and now>=s['start']+900)
 
 def setup():
-    zone=input('DNSPod 托管主域名（如 example.com）：').strip().lower().rstrip('.')
-    sub=input('主机记录（如 cdn，根域填 @）：').strip().lower()
+    auto=sys.argv[2:]==['--auto']
+    if auto:
+        fields=sys.stdin.readline().split()
+        if not 4<=len(fields)<=6:
+            sys.exit('需要：主域名 主机记录 SecretId SecretKey [本月已用GB] [TTL秒]')
+        zone,sub,sid,secret=fields[:4]
+        try:
+            used=int(Decimal(fields[4] if len(fields)>4 else '0')*GB)
+            ttl=int(fields[5]) if len(fields)>5 else 60
+        except (ValueError,ArithmeticError):
+            sys.exit('请检查已用流量和 TTL')
+    else:
+        zone=input('DNSPod 托管主域名（如 example.com）：')
+        sub=input('主机记录（如 cdn，根域填 @）：')
+    zone=zone.strip().lower().rstrip('.')
+    sub=sub.strip().lower()
     name=zone if sub=='@' else sub+'.'+zone
     if '.' not in zone or len(name)>253 or not all(re.fullmatch('[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',x) for x in name.split('.')):
         sys.exit('域名格式错误，请用 ASCII 域名')
@@ -119,19 +138,24 @@ def setup():
             guess=str(ipaddress.IPv4Address(f.read(64).decode().strip()))
     except Exception:
         guess=''
-    ip=ipaddress.IPv4Address(input(f'确认本机独占固定公网 IPv4 [{guess}]：').strip() or guess)
+    if auto and not guess:
+        sys.exit("公网 IPv4 获取失败，停止安装")
+    ip=ipaddress.IPv4Address(guess if auto else input(f'确认本机独占固定公网 IPv4 [{guess}]：').strip() or guess)
     if not ip.is_global or ip.is_multicast:
         sys.exit('需公网单播地址')
-    ttl=int(input('TTL 秒，按套餐最低值填写 [60]：') or 60)
-    used=int(Decimal(input('本月已用出网 GB（必填，新机填 0）：'))*GB)
+    if not auto:
+        ttl=int(input('TTL 秒，按套餐最低值填写 [60]：') or 60)
+        used=int(Decimal(input('本月已用出网 GB（必填，新机填 0）：'))*GB)
     if not 0<=used<180*GB or not 1<=ttl<=604800:
         sys.exit('只允许未达180GB的节点首次加入，请核对 TTL 和用量')
-    c=dict(zone=zone,sub=sub,ip=str(ip),ttl=ttl,dev=dev,
-           id=input('腾讯云 SecretId：').strip(),key=getpass.getpass('腾讯云 SecretKey：').strip())
+    if not auto:
+        sid=input('腾讯云 SecretId：').strip()
+        secret=getpass.getpass('腾讯云 SecretKey：').strip()
+    c=dict(zone=zone,sub=sub,ip=str(ip),ttl=ttl,dev=dev,id=sid,key=secret)
     if matches(c):
         sys.exit('已有相同 IP 的默认 A 记录，拒绝接管；请先人工核实')
     print(f'{name} → {ip}，网卡 {dev}，180GB 退解析，190GB 或退出计时15分钟关机。同月重启可能再次关机。')
-    if input('输入 YES 启用：')!='YES':
+    if not auto and input('输入 YES 启用：')!='YES':
         sys.exit('已取消')
     b,x=sample(c)
     t=int(time.time())
@@ -187,7 +211,11 @@ if __name__=='__main__':
             if s['start'] is not None:
                 print('最迟关机时间（计划）',dt.datetime.fromtimestamp(s['start']+900,TZ))
 PY
-/usr/bin/python3 "$tmp" setup </dev/tty
+if [[ $# == 1 ]]; then
+    /usr/bin/python3 "$tmp" setup --auto
+else
+    /usr/bin/python3 "$tmp" setup </dev/tty
+fi
 chmod 700 "$tmp"
 mv -T "$tmp" /usr/local/sbin/cdt-node
 cat > /etc/systemd/system/cdt-node.service <<'UNIT'
