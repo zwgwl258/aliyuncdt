@@ -20,7 +20,7 @@ if [[ ${1:-} == --upgrade ]]; then
     upgrade=1
     [[ -s /etc/cdt-node.json && -s /var/lib/cdt-node/state.json && -x /usr/local/sbin/cdt-node && -f /etc/systemd/system/cdt-node.service ]] || { echo '未发现完整 V2 节点'; exit 1; }
     case "$(sha256sum /usr/local/sbin/cdt-node | cut -d' ' -f1)" in
-        b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|36f71dfae2502371c184dc80ba9f4d1d69f88cf6b0228f103e4b0d1a5a88a092|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
+        b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|486198c9e50b593369039035574b522cbdb3a39e4825275306a6d90121575134|36f71dfae2502371c184dc80ba9f4d1d69f88cf6b0228f103e4b0d1a5a88a092|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
         *) echo '节点版本不同或已升级，未修改'; exit 1 ;;
     esac
 else
@@ -227,23 +227,14 @@ def bbr_status():
     except OSError:return False
 
 def probe():
-    unknown=False
-    for host in ('www.baidu.com','www.qq.com','www.aliyun.com'):
-        try:
-            code=sp.run(['ping','-4','-n','-q','-c','2','-W','2',host],
-                        timeout=6,stdout=sp.DEVNULL,stderr=sp.DEVNULL).returncode
-            if code==0:return 'ok'
-            if code!=1:
-                unknown=True
-                continue
-            # ICMP may be filtered even when web traffic works.
-            code=sp.run(['curl','-q','-4','--noproxy','*','-sI','--max-time','3','https://'+host+'/'],
-                        timeout=5,stdout=sp.DEVNULL,stderr=sp.DEVNULL).returncode
-            if code==0:return 'ok'
-            if code not in (7,28):unknown=True
-        except (OSError,sp.TimeoutExpired):
-            unknown=True
-    return 'unknown' if unknown else 'fail'
+    try:
+        result=sp.run(['ping','-c','5','-W','2','-i','0.2','baidu.com'],
+                      env=dict(os.environ,LC_ALL='C'),timeout=12,
+                      stdout=sp.PIPE,stderr=sp.DEVNULL)
+    except (OSError,sp.TimeoutExpired):
+        return 'unknown'
+    if result.returncode==1 and b'100% packet loss' in result.stdout:return 'fail'
+    return 'ok' if result.returncode==0 else 'unknown'
 
 class Link:
     def __init__(self,ip=None):
