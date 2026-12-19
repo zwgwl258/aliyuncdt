@@ -2,7 +2,7 @@
 
 Linux / systemd，HTTPS 登录面板、共用接入命令、独立节点身份、候补队列、DNSPod 轮换与本地流量保护。面板和节点上报共用 **TCP 8787**，不用 SSH 转发。v2 不使用旧版的 8443 协议。
 
-列表按北京时间注册日升序、同日已用流量降序、注册时间及编号升序分页。预计到期时间为注册时间顺延一个月（月底取次月最后可用日期），不代表云厂商实际到期时间。
+默认列表先显示在线节点，再显示失联节点，失联且本月已用至少 180 GB 的排在末尾。各组按北京时间注册日升序、同日已用流量降序、注册时间及编号升序分页。预计到期时间为注册时间顺延一个月（月底取次月最后可用日期），不代表云厂商实际到期时间。
 
 节点凭独立令牌和心跳来源 IPv4 自动换址，请勿复制节点身份。候补只更新地址，在线节点按原 RecordId 修改并回查，DNSPod 需有 ModifyRecord 权限。换址连续失败 3 次后请求关机，清理确认后释放名额，本月暂停该节点。
 
@@ -19,7 +19,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/6f6539da5f4c65cc4bf70d68d416d34b3e92edd6/v2/upgrade-ny.sh && echo "3620d68b63abddc25107fda48ebd762ab6dabb3c3d819791af634e78521159b9  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/e7380dd5262bdd64701a8e1c37a4ec65cc027c41/v2/upgrade-ny.sh && echo "f731040d43d3ac292b7a9cbed18ce2247fd4212c8db3ab03318cc89af32174d2  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
@@ -46,7 +46,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/6f6539da5f4c65cc4bf70d68d416d34b3e92edd6/v2/manager.sh && echo "b480fd65c0900dc1456190d69e69ffde0f9a1fda6aeb4b0d5de36c8e601681d8  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/e7380dd5262bdd64701a8e1c37a4ec65cc027c41/v2/manager.sh && echo "f19b3bb63682efc260f62c7cca927fe4d74e213277b7535995738687aaa47a50  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
