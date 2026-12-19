@@ -135,9 +135,9 @@ def make_app(root,auth,pin):
                     checked=last['at'],now=now,cycle=cycle)
     async def home(req):
         sess=session(req)
-        if not sess:return html()
+        if not sess:return html(changed=req.query.get('changed')=='1')
         view=req.query.get('view','pool')
-        if view not in ('setup','join','pool'):view='pool'
+        if view not in ('setup','join','pool','password'):view='pool'
         cfg=get(2,{})
         cmd=''
         if view=='join':
@@ -153,6 +153,41 @@ def make_app(root,auth,pin):
         if req.content_type!='application/x-www-form-urlencoded':raise web.HTTPBadRequest()
         form=await req.post()
         if form.get('csrf')!=sess[1]:raise web.HTTPForbidden()
+        if req.path=='/password':
+            throttle('change'+req.remote,6)
+            def reject(message):
+                return html(view='password',csrf=sess[1],error=message)
+            current=form.get('current','')
+            new=form.get('new','')
+            if not current or not hmac.compare_digest(
+                    await asyncio.to_thread(password,current,auth['salt']),auth['hash']):
+                return reject('旧密码不正确')
+            if len(new)<14 or len(new)>256 or not new.strip():
+                return reject('新密码应为 14 至 256 个字符，不能全为空白')
+            if new!=form.get('confirm'):
+                return reject('两次输入的新密码不一致')
+            if new==current:
+                return reject('新密码不能和旧密码相同')
+            salt=secrets.token_hex(16)
+            digest=await asyncio.to_thread(password,new,salt)
+            if session(req)!=sess:raise web.HTTPUnauthorized()
+            updated=dict(auth,salt=salt,hash=digest)
+            tmp=root/('auth-'+secrets.token_hex(12)+'.tmp')
+            try:
+                with tmp.open('x') as f:
+                    os.chmod(tmp,0o600)
+                    json.dump(updated,f)
+                    f.flush()
+                    os.fsync(f.fileno())
+                tmp.replace(root/'auth.json')
+            except OSError:
+                tmp.unlink(missing_ok=True)
+                return reject('保存失败，密码未更改，请检查磁盘空间和目录权限')
+            auth.update(updated)
+            sessions.clear()
+            res=web.HTTPSeeOther('/?changed=1')
+            res.del_cookie('cdt')
+            return res
         if req.path=='/logout':
             sessions.pop(req.cookies['cdt'],None)
             res=web.HTTPSeeOther('/')
@@ -253,7 +288,7 @@ def make_app(root,auth,pin):
     app=web.Application(middlewares=[secure],client_max_size=8192)
     app.cleanup_ctx.append(lifecycle)
     app.add_routes([web.get('/',home),web.get('/panel.js',script),web.get('/data',data),web.post('/login',login),
-        web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
+        web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
         web.post('/api/join',node),web.post('/api/beat',node)])
     return app
 

@@ -103,7 +103,25 @@ async def panel(root):
             assert (await client.post('/api/beat',headers=headers,json=payload)).status==200
             data=await (await client.get('/data',headers=login)).json()
             assert data['online']==1 and data['rows'][0]['left']==190
-    print('PASS: login, settings, enrollment, heartbeat, dashboard, rotation')
+            change=dict(current='testing',new='local-test-credential',confirm='local-test-credential')
+            async def submit(h,data):
+                return await client.post('/password',headers=h,data=data,allow_redirects=False)
+            assert (await submit(headers,change)).status==401
+            assert (await submit(login,change)).status==403
+            change['csrf']=csrf
+            for bad in (dict(current='wrong'),dict(confirm='mismatch'),dict(new='short',confirm='short')):
+                result=await submit(login,dict(change,**bad))
+                assert result.status==200 and 'role="alert"' in await result.text()
+            assert (await submit(login,change)).status==303
+            assert (await client.get('/data',headers=login)).status==401
+            saved=hub.json.loads((root/'auth.json').read_text())
+            assert saved['hash']==hub.password(change['new'],saved['salt'])
+            assert change['new'] not in (root/'auth.json').read_text()
+            for value,status in [('testing',200),(change['new'],303)]:
+                res=await client.post('/login',headers=headers,data=dict(username='admin',password=value),allow_redirects=False)
+                assert res.status==status
+            assert (await client.post('/api/beat',headers=headers,json=payload)).status==200
+    print('PASS: login, settings, enrollment, heartbeat, dashboard, rotation and password change')
 
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
