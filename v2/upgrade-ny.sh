@@ -3,15 +3,15 @@ set -euo pipefail
 [[ $EUID == 0 ]] || { echo '请以 root 运行'; exit 1; }
 cd /opt/cdt-hub
 systemctl is-active --quiet cdt-hub || { echo '请确认管理端 cdt-hub 正在运行'; exit 1; }
-base=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/55081aa33c27fb8593765db83a5757feae17db98/v2
+base=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/e6383aab13b05a5fa72764e505eb9d16f28a756f/v2
 hash(){ sha256sum "$1" | cut -d' ' -f1; }
-if [[ $(hash hub.py) == da11df7be05941727b551ae9dabb1fb73540af1b4bda6a71af92bf5a26df9000 && $(hash dispatch.py) == 747586927cd7c35b358c60f90b54e71e9a6e40dbf141b5ccabb6e743d14a4fc5 && $(hash panel.html) == 5d18968fd052fcef71a2b5ecdf810c6c0a760b12bc2e700ed896d3e4a502be88 && $(hash panel.js) == ac7454fbef785555fe11560c7dcbc25f0739c69f1338a16288eaec4066352e4b ]]; then echo '已支持缩容过渡，请确认节点也已升级'; exit 0; fi
+if [[ $(hash hub.py) == b3837a1802d29033a3d75bcd6a31718779375b4520e6d40aaf38688413330b09 && $(hash dispatch.py) == 747586927cd7c35b358c60f90b54e71e9a6e40dbf141b5ccabb6e743d14a4fc5 && $(hash panel.html) == ef52ce639025c69a6d52f79f3805997527c5ddaa8b448beed6c9ad04e6157854 && $(hash panel.js) == ac7454fbef785555fe11560c7dcbc25f0739c69f1338a16288eaec4066352e4b ]]; then echo '已支持访问域名设置，请先用 IP 登录'; exit 0; fi
 case "$(hash hub.py)" in
-    dd7c80a6865b7376ece1a4aa0eb66b7cdebe7c5457affcabe30662425798ea4e|b221149d4d745c7cdedd0e6b9cbc3445a7ead3ea7e5f6dcebd3600a7f91940f6|89fc1aafa6f2691521c383ad32ca22be03619f2d0298c2dbd8ae0966fd9d608f|f2dced0c352214314bc921639f432780357ac21eb3f7665719681d20b594dbf5|b12318e21ab7aa3e5d55809eeab35958791d1b5b1ffed71dbd9952d45e76868f|2fad4c9e0e4dae3ce7751bd8bf30f61bc2eacbb03f2475dfc1d29d487fd7b258|ff48f985435b142a28e287f412b9d7e28322f878fafe9432013fd7c985f1b3ad|612ae7a7cf148fe97555dc28446eb61ffe36b7633263d42deda9bd8325332cd2|1d6a59f94dea7973b4d4e17cfe27c6403c9a91f445811dee877e2473c94afca2|09fb2ad0907e41ddaf7f72f3a4da618d80132fd2541f3db137e669592632e201|ce528fb82e1d174dc7d942845b2e70fa0df6c6f65eedcc06702417ea4ee8ddaf|3f1d29f4c860cef3e5c46d5c69e231611df924c199bff1c4ed2c6bba270255d1|d2273005f6db7a4b4729a2bb8b98cef1de504a769a84e0907c69e14708d8bb7b ) ;;
+    da11df7be05941727b551ae9dabb1fb73540af1b4bda6a71af92bf5a26df9000|dd7c80a6865b7376ece1a4aa0eb66b7cdebe7c5457affcabe30662425798ea4e|b221149d4d745c7cdedd0e6b9cbc3445a7ead3ea7e5f6dcebd3600a7f91940f6|89fc1aafa6f2691521c383ad32ca22be03619f2d0298c2dbd8ae0966fd9d608f|f2dced0c352214314bc921639f432780357ac21eb3f7665719681d20b594dbf5|b12318e21ab7aa3e5d55809eeab35958791d1b5b1ffed71dbd9952d45e76868f|2fad4c9e0e4dae3ce7751bd8bf30f61bc2eacbb03f2475dfc1d29d487fd7b258|ff48f985435b142a28e287f412b9d7e28322f878fafe9432013fd7c985f1b3ad|612ae7a7cf148fe97555dc28446eb61ffe36b7633263d42deda9bd8325332cd2|1d6a59f94dea7973b4d4e17cfe27c6403c9a91f445811dee877e2473c94afca2|09fb2ad0907e41ddaf7f72f3a4da618d80132fd2541f3db137e669592632e201|ce528fb82e1d174dc7d942845b2e70fa0df6c6f65eedcc06702417ea4ee8ddaf|3f1d29f4c860cef3e5c46d5c69e231611df924c199bff1c4ed2c6bba270255d1|d2273005f6db7a4b4729a2bb8b98cef1de504a769a84e0907c69e14708d8bb7b ) ;;
     *) echo "hub.py 版本不符，未修改"; exit 1 ;;
 esac
 case "$(hash dispatch.py)" in
-    33321cd5e0b7e7cad09bff862371a3b77226b48cd8ccef7fdfff272ee6d43316|ad5ff5153fe3331d65e47249617e8adf56270bcff2fbe1cce37758ca8a1cecc3|7c9d060707409fbd281318be4fd039611d4285a656c60844a10738e97558729f|1641e6b734b04ee5ce679fd6b2c7391b140f49b1828cb89fee225201ef74a5b6|e2b00d9e9638cd8aae0268e6569f05862cbda74e9b7672dde9bf6c4d93bf26a5 ) ;;
+    747586927cd7c35b358c60f90b54e71e9a6e40dbf141b5ccabb6e743d14a4fc5|33321cd5e0b7e7cad09bff862371a3b77226b48cd8ccef7fdfff272ee6d43316|ad5ff5153fe3331d65e47249617e8adf56270bcff2fbe1cce37758ca8a1cecc3|7c9d060707409fbd281318be4fd039611d4285a656c60844a10738e97558729f|1641e6b734b04ee5ce679fd6b2c7391b140f49b1828cb89fee225201ef74a5b6|e2b00d9e9638cd8aae0268e6569f05862cbda74e9b7672dde9bf6c4d93bf26a5 ) ;;
     *) echo "dispatch.py 版本不符，未修改"; exit 1 ;;
 esac
 case "$(hash panel.html)" in
@@ -19,7 +19,7 @@ case "$(hash panel.html)" in
     *) echo "panel.html 版本不符，未修改"; exit 1 ;;
 esac
 case "$(hash panel.js)" in
-    9c3fa69b494ac58aa2e43819bd953a7dc205360e4ef1583aab45586730737af5|4f757441b107af8c05bffdc59865f24eb3f87d98b03416493db574c3ff18a58b|c2b5b869022cb624016762873eb9225267b9c9dbb28586af2638920962e117e7|1b90263a2be6d1fcb3367e3ddea1e814fcf36953d7a086db4cf12f9ed75c3dab|dc76ea8ded23fd752360e8fdb01a7949e65f9673f871e314a3f3722398888293 ) ;;
+    ac7454fbef785555fe11560c7dcbc25f0739c69f1338a16288eaec4066352e4b|9c3fa69b494ac58aa2e43819bd953a7dc205360e4ef1583aab45586730737af5|4f757441b107af8c05bffdc59865f24eb3f87d98b03416493db574c3ff18a58b|c2b5b869022cb624016762873eb9225267b9c9dbb28586af2638920962e117e7|1b90263a2be6d1fcb3367e3ddea1e814fcf36953d7a086db4cf12f9ed75c3dab|dc76ea8ded23fd752360e8fdb01a7949e65f9673f871e314a3f3722398888293 ) ;;
     *) echo "panel.js 版本不符，未修改"; exit 1 ;;
 esac
 umask 077
@@ -29,7 +29,7 @@ echo "备份目录：$backup"
 for name in dispatch.py hub.py panel.html panel.js; do
     wget -O "$backup/$name.new" "$base/$name"
 done
-[[ $(hash "$backup/hub.py.new") == da11df7be05941727b551ae9dabb1fb73540af1b4bda6a71af92bf5a26df9000 && $(hash "$backup/dispatch.py.new") == 747586927cd7c35b358c60f90b54e71e9a6e40dbf141b5ccabb6e743d14a4fc5 && $(hash "$backup/panel.html.new") == 5d18968fd052fcef71a2b5ecdf810c6c0a760b12bc2e700ed896d3e4a502be88 && $(hash "$backup/panel.js.new") == ac7454fbef785555fe11560c7dcbc25f0739c69f1338a16288eaec4066352e4b ]] || { echo '校验失败，未修改'; exit 1; }
+[[ $(hash "$backup/hub.py.new") == b3837a1802d29033a3d75bcd6a31718779375b4520e6d40aaf38688413330b09 && $(hash "$backup/dispatch.py.new") == 747586927cd7c35b358c60f90b54e71e9a6e40dbf141b5ccabb6e743d14a4fc5 && $(hash "$backup/panel.html.new") == ef52ce639025c69a6d52f79f3805997527c5ddaa8b448beed6c9ad04e6157854 && $(hash "$backup/panel.js.new") == ac7454fbef785555fe11560c7dcbc25f0739c69f1338a16288eaec4066352e4b ]] || { echo '校验失败，未修改'; exit 1; }
 py=/usr/bin/python3
 if [[ -x venv/bin/python ]]; then py=venv/bin/python; fi
 "$py" -B -c 'import sys; [compile(open(f,"rb").read(),f,"exec") for f in sys.argv[1:]]' "$backup"/*.py.new
@@ -50,4 +50,4 @@ systemctl restart cdt-hub
 sleep 3
 systemctl is-active --quiet cdt-hub
 trap - ERR
-echo '管理端更新完成，已支持缩容过渡，请确认节点也已升级'
+echo '管理端更新完成，已支持访问域名设置，请先用 IP 登录'
