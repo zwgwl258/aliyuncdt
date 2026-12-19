@@ -7,20 +7,20 @@ Linux / systemd，HTTPS 登录面板、共用接入命令、独立节点身份�
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/633a3998e81fe29b3048be3224d4c393aefe43dc/v2/upgrade-ny.sh && echo "c9d246577e119c68a6b6a75de5c83951162791a53417c090fcf4bd9ae1908216  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/46cd7927933247ea805b6cbc0a5065b8f600be33/v2/upgrade-ny.sh && echo "9e9b39e05e0c2d9b6485b3542211c821180c86bb53ba4e56291d29d13f7aca34  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/9da0d485b517d21b7d565ec3e0b816eec5173539/v2/node.sh && echo "a48d2af0dd58716b82daf8ee9f94b6bc0ed6d91a0659b082eb1ef307510f10de  $f" | sha256sum -c - && bash "$f" --upgrade)
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/7ea18575386d5bc416c92e2e9a599a9609f7210e/v2/node.sh && echo "f190b9a6af8c2c0f200556f3efc2a7e95ec6018e91d7201ac51ca6eae0b66fe5  $f" | sha256sum -c - && bash "$f" --upgrade)
 ```
 
 3. **先升级节点，再启用 NY**。在管理端「NY 后端」粘贴官方 rel_nodeclient 安装命令（-t UUID，-u HTTPS 面板地址），勾选启用并保存。仅提取经校验的参数，不执行网页输入的 Shell，不回显令牌。所有参与调度的节点共用该 NY 身份，请确认服务端支持并发连接。启用后旧节点、未完成安装或异常的节点将退出解析，已有业务请安排维护窗口。
 
 ### NY 生命周期和 BBR
 
-- 开启联动后，新版节点从官方地址下载固定版本的 amd64 / arm64 客户端，校验压缩包 SHA256，仅解出程序到 /var/lib/cdt-node/ny。未校验通过则不入队，约 5 分钟后重试。面板中的“已就绪”表示已安装，不等于正在运行。
+- 开启联动后复用已安装的客户端；缺失时校验 NY 官方安装脚本和下载脚本的 SHA256，使用官方架构检测和下载解压流程，不执行自启和立即启动步骤。动态版本包不固定 SHA256。失败约 5 分钟后重试。候补可安装但不启动，DNS 回查确认后才启动。已有 NY 管理端仅需在更新通用安装命令时升级。
 - 管理端在 DNSPod 确认记录后通过认证心跳返回启动参数。节点启动独立的 cdt-ny.service，不设开机自启，启动参数文件只放在 /run/cdt-node。DNS 已加入到 NY 真正就绪有时间差，且服务运行状态不等于 NY 服务端业务健康。
 - 删除解析或关闭联动不主动停止运行中的 NY，等节点关机；再次开机后只在获得有效解析时启动。更新密钥不会立即替换已启动进程。缩小名额后，已退解析但仍运行的进程也可能继续消耗流量。
 - 保管好注册口令，持有者能注册候补机器并在获得名额后接收共享 NY 凭据。仅在受信任的专用机器上使用，接入结束建议轮换注册口令。NY 参数存储在管理端受限数据库中并可能在节点进程参数中可见。不要公开密钥、进程详情或数据库。
@@ -34,7 +34,7 @@ Linux / systemd，HTTPS 登录面板、共用接入命令、独立节点身份�
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/633a3998e81fe29b3048be3224d4c393aefe43dc/v2/manager.sh && echo "15a89faf49a0f5cfc5a628dea777bbf01f26d138e18006778447e2c36774c4d4  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/46cd7927933247ea805b6cbc0a5065b8f600be33/v2/manager.sh && echo "f4e3ff0cafb9c76a2feaf90ff73f67cc45fc1e1b19eba9b36e22afe12988e1e4  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
