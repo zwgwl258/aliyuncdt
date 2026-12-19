@@ -48,7 +48,7 @@ trap 'rm -f "$tmp"' EXIT
 cat > "$tmp" <<'PY'
 #!/usr/bin/python3
 import datetime as dt, hashlib, hmac, ipaddress, json, os, re
-import subprocess as sp, sys, time, urllib.request as http
+import subprocess as sp, sys, time, urllib.request as download
 from pathlib import Path
 from decimal import Decimal
 
@@ -128,7 +128,7 @@ def prepare_ny():
     tmp=NY_DIR/'client.tmp'
     try:
         sha=hashlib.sha256()
-        with http.urlopen(url,timeout=20) as source, archive.open('wb') as out:
+        with download.urlopen(url,timeout=20) as source, archive.open('wb') as out:
             while True:
                 chunk=source.read(1024*256)
                 if not chunk:break
