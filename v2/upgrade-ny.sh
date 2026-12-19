@@ -3,23 +3,23 @@ set -euo pipefail
 [[ $EUID == 0 ]] || { echo '请以 root 运行'; exit 1; }
 cd /opt/cdt-hub
 systemctl is-active --quiet cdt-hub || { echo '请确认管理端 cdt-hub 正在运行'; exit 1; }
-base=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/fd54017e19a44b4be3e1240fba6743de84a7bcf2/v2
+base=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/ed0a7ee206677231fd73f5bb6a54740b17890ee5/v2
 hash(){ sha256sum "$1" | cut -d' ' -f1; }
-if [[ $(hash hub.py) == 1d6a59f94dea7973b4d4e17cfe27c6403c9a91f445811dee877e2473c94afca2 && $(hash dispatch.py) == 7c9d060707409fbd281318be4fd039611d4285a656c60844a10738e97558729f && $(hash panel.html) == b5dc0056876b753e28058593ca20dc1ace8185ec431f9a52b113e3b8fdaa1a4f && $(hash panel.js) == c2b5b869022cb624016762873eb9225267b9c9dbb28586af2638920962e117e7 ]]; then echo '已支持 NY'; exit 0; fi
+if [[ $(hash hub.py) == 612ae7a7cf148fe97555dc28446eb61ffe36b7633263d42deda9bd8325332cd2 && $(hash dispatch.py) == 7c9d060707409fbd281318be4fd039611d4285a656c60844a10738e97558729f && $(hash panel.html) == b5dc0056876b753e28058593ca20dc1ace8185ec431f9a52b113e3b8fdaa1a4f && $(hash panel.js) == c2b5b869022cb624016762873eb9225267b9c9dbb28586af2638920962e117e7 ]]; then echo '已支持 NY'; exit 0; fi
 case "$(hash hub.py)" in
-    09fb2ad0907e41ddaf7f72f3a4da618d80132fd2541f3db137e669592632e201|ce528fb82e1d174dc7d942845b2e70fa0df6c6f65eedcc06702417ea4ee8ddaf|3f1d29f4c860cef3e5c46d5c69e231611df924c199bff1c4ed2c6bba270255d1|d2273005f6db7a4b4729a2bb8b98cef1de504a769a84e0907c69e14708d8bb7b ) ;;
+    1d6a59f94dea7973b4d4e17cfe27c6403c9a91f445811dee877e2473c94afca2|09fb2ad0907e41ddaf7f72f3a4da618d80132fd2541f3db137e669592632e201|ce528fb82e1d174dc7d942845b2e70fa0df6c6f65eedcc06702417ea4ee8ddaf|3f1d29f4c860cef3e5c46d5c69e231611df924c199bff1c4ed2c6bba270255d1|d2273005f6db7a4b4729a2bb8b98cef1de504a769a84e0907c69e14708d8bb7b ) ;;
     *) echo "hub.py 版本不符，未修改"; exit 1 ;;
 esac
 case "$(hash dispatch.py)" in
-    1641e6b734b04ee5ce679fd6b2c7391b140f49b1828cb89fee225201ef74a5b6|e2b00d9e9638cd8aae0268e6569f05862cbda74e9b7672dde9bf6c4d93bf26a5 ) ;;
+    7c9d060707409fbd281318be4fd039611d4285a656c60844a10738e97558729f|1641e6b734b04ee5ce679fd6b2c7391b140f49b1828cb89fee225201ef74a5b6|e2b00d9e9638cd8aae0268e6569f05862cbda74e9b7672dde9bf6c4d93bf26a5 ) ;;
     *) echo "dispatch.py 版本不符，未修改"; exit 1 ;;
 esac
 case "$(hash panel.html)" in
-    e9eb3f45d3b263423bdf78cc73dcf982351ead14718108939f0a9a2740cc5791|9f4d13bcddd850ecafc0ba9a49bf053c85ac19ec21ddb17fd97bc19aaec533fa ) ;;
+    b5dc0056876b753e28058593ca20dc1ace8185ec431f9a52b113e3b8fdaa1a4f|e9eb3f45d3b263423bdf78cc73dcf982351ead14718108939f0a9a2740cc5791|9f4d13bcddd850ecafc0ba9a49bf053c85ac19ec21ddb17fd97bc19aaec533fa ) ;;
     *) echo "panel.html 版本不符，未修改"; exit 1 ;;
 esac
 case "$(hash panel.js)" in
-    dc76ea8ded23fd752360e8fdb01a7949e65f9673f871e314a3f3722398888293 ) ;;
+    c2b5b869022cb624016762873eb9225267b9c9dbb28586af2638920962e117e7|dc76ea8ded23fd752360e8fdb01a7949e65f9673f871e314a3f3722398888293 ) ;;
     *) echo "panel.js 版本不符，未修改"; exit 1 ;;
 esac
 umask 077
@@ -29,7 +29,7 @@ echo "备份目录：$backup"
 for name in dispatch.py hub.py panel.html panel.js; do
     wget -O "$backup/$name.new" "$base/$name"
 done
-[[ $(hash "$backup/hub.py.new") == 1d6a59f94dea7973b4d4e17cfe27c6403c9a91f445811dee877e2473c94afca2 && $(hash "$backup/dispatch.py.new") == 7c9d060707409fbd281318be4fd039611d4285a656c60844a10738e97558729f && $(hash "$backup/panel.html.new") == b5dc0056876b753e28058593ca20dc1ace8185ec431f9a52b113e3b8fdaa1a4f && $(hash "$backup/panel.js.new") == c2b5b869022cb624016762873eb9225267b9c9dbb28586af2638920962e117e7 ]] || { echo '校验失败，未修改'; exit 1; }
+[[ $(hash "$backup/hub.py.new") == 612ae7a7cf148fe97555dc28446eb61ffe36b7633263d42deda9bd8325332cd2 && $(hash "$backup/dispatch.py.new") == 7c9d060707409fbd281318be4fd039611d4285a656c60844a10738e97558729f && $(hash "$backup/panel.html.new") == b5dc0056876b753e28058593ca20dc1ace8185ec431f9a52b113e3b8fdaa1a4f && $(hash "$backup/panel.js.new") == c2b5b869022cb624016762873eb9225267b9c9dbb28586af2638920962e117e7 ]] || { echo '校验失败，未修改'; exit 1; }
 py=/usr/bin/python3
 if [[ -x venv/bin/python ]]; then py=venv/bin/python; fi
 "$py" -B -c 'import sys; [compile(open(f,"rb").read(),f,"exec") for f in sys.argv[1:]]' "$backup"/*.py.new
