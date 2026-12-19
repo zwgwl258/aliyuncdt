@@ -1,0 +1,268 @@
+import asyncio, sqlite3, collections, hashlib, hmac, ipaddress, json, os, re, secrets, ssl, sys, time
+from pathlib import Path
+from aiohttp import web
+from jinja2 import Environment, FileSystemLoader
+import dispatch as d
+import dnspod
+
+ROOT=Path('/var/lib/cdt-hub')
+HERE=Path(__file__).resolve().parent
+TEMPLATE=Environment(loader=FileSystemLoader(HERE),autoescape=True).get_template('panel.html')
+NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/0968838e590f9fe1d1366a7c48b70c04d31b85b4/v2/node.sh'
+DIGEST='02f4fe9c6fbaca23d08e8df0cbf2012a6d7297d42f9258302940e6af9314154c'
+PHASE={'waiting':'候补','live':'已解析','adding':'加入中','removing':'退出中','retired':'已归档'}
+
+def password(text,salt):
+    return hashlib.pbkdf2_hmac('sha256',text.encode(),salt.encode(),600000).hex()
+
+def ipv4(value):
+    addr=ipaddress.IPv4Address(value)
+    if not addr.is_global or addr.is_multicast:
+        raise ValueError('只接受独立公网 IPv4')
+    return str(addr)
+
+def configure(host):
+    salt=secrets.token_hex(16)
+    passwd=secrets.token_urlsafe(21)
+    cfg=dict(host=ipv4(host),salt=salt,hash=password(passwd,salt))
+    with (ROOT/'auth.json').open('x') as f:json.dump(cfg,f)
+    print('面板账号 admin，初始密码（仅显示一次）：'+passwd)
+
+def reset():
+    import getpass
+    cfg=json.loads((ROOT/'auth.json').read_text())
+    pw=getpass.getpass('新密码（至少 14 位）：')
+    if len(pw)<14 or pw!=getpass.getpass('重复输入：'):sys.exit('密码长度不足或两次输入不一致')
+    cfg['salt']=secrets.token_hex(16)
+    cfg['hash']=password(pw,cfg['salt'])
+    tmp=ROOT/'auth.tmp'
+    tmp.write_text(json.dumps(cfg))
+    tmp.replace(ROOT/'auth.json')
+    print('请重启 cdt-hub 服务')
+
+def public_error(e):
+    return str(e)[:110] if isinstance(e,RuntimeError) else 'DNSPod 接口请求失败，请检查网络、密钥和权限'
+
+def make_app(root,auth,pin):
+    path=root/'pool.sqlite'
+    db=d.connect(path)
+    d.init(db)
+    def get(key,default):
+        r=db.execute('SELECT data FROM settings WHERE id=?',(key,)).fetchone()
+        return json.loads(r[0]) if r else default
+    def put(key,data):
+        db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',(key,json.dumps(data)))
+    if not get(1,None):put(1,secrets.token_hex(32))
+    gate=asyncio.Lock()
+    sessions={}
+    rates=collections.OrderedDict()
+    last={'msg':'请先配置 DNSPod','at':0}
+    wake=asyncio.Event()
+    def throttle(ip,limit):
+        now=int(time.monotonic())//60
+        stamp,count=rates.pop(ip,(now,0))
+        count=count+1 if stamp==now else 1
+        rates[ip]=(now,count)
+        if len(rates)>10000:rates.popitem(last=False)
+        if count>limit:raise web.HTTPTooManyRequests()
+    @web.middleware
+    async def secure(req,handler):
+        if req.host!=auth['host']+':8787':
+            raise web.HTTPBadRequest()
+        if req.method=='POST' and not req.path.startswith('/api/'):
+            if req.headers.get('Origin')!='https://'+req.host:raise web.HTTPForbidden()
+        try:res=await handler(req)
+        except web.HTTPException as exc:res=exc
+        res.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
+            'Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"})
+        return res
+    def session(req):
+        s=sessions.get(req.cookies.get('cdt',''))
+        return s if s and s[0]>time.monotonic() else None
+    def html(**kw):
+        return web.Response(text=TEMPLATE.render(**kw),content_type='text/html')
+    login_slots=asyncio.Semaphore(2)
+    async def login(req):
+        throttle('login'+req.remote,6)
+        if req.content_type!='application/x-www-form-urlencoded':raise web.HTTPBadRequest()
+        data=await req.post()
+        if not isinstance(data.get('password',''),str):raise web.HTTPBadRequest()
+        if login_slots.locked():raise web.HTTPTooManyRequests()
+        async with login_slots:
+            check=await asyncio.to_thread(password,data.get('password',''),auth['salt'])
+        if data.get('username')!='admin' or not hmac.compare_digest(check,auth['hash']):
+            return html(error='账号或密码错误')
+        sid=secrets.token_urlsafe(32)
+        if len(sessions)>=64:sessions.pop(next(iter(sessions)))
+        sessions[sid]=(time.monotonic()+28800,secrets.token_hex(24))
+        res=web.HTTPSeeOther('/')
+        res.set_cookie('cdt',sid,secure=True,httponly=True,samesite='Strict',path='/')
+        return res
+    def snapshot(req):
+        now=int(time.time())
+        cycle=d.month(now)
+        cutoff=now-180
+        totals=db.execute("""SELECT count(*),coalesce(sum(seen>?),0),coalesce(sum(phase='live'),0),
+              coalesce(sum(phase='waiting' AND seen>? AND cycle=? AND used<?),0),
+              coalesce(sum(CASE WHEN cycle=? THEN used ELSE 0 END),0)
+              FROM nodes WHERE phase!='retired'""",(cutoff,cutoff,cycle,180*d.GB,cycle)).fetchone()
+        q=req.query.get('q','').strip()[:45]
+        tab=req.query.get('tab','')
+        filters={'online':' AND seen>?','offline':' AND seen<=?', 'active':" AND phase IN ('adding','live','removing')",
+                 'waiting':" AND phase='waiting' AND seen>? AND cycle=? AND used<?",'errors':" AND failures>0"}
+        cond=" WHERE phase!='retired' AND (instr(ip,?) OR cast(id AS TEXT)=?)"+filters.get(tab,'')
+        args=[q,q]
+        if tab in ('online','offline'):args.append(cutoff)
+        if tab=='waiting':args.extend([cutoff,cycle,180*d.GB])
+        count=db.execute('SELECT count(*) FROM nodes'+cond,args).fetchone()[0]
+        pages=max(1,(count+49)//50)
+        try:page=max(1,min(pages,int(req.query.get('page',1))))
+        except ValueError:page=1
+        rows=[]
+        for r in db.execute('SELECT * FROM nodes'+cond+" ORDER BY CASE phase WHEN 'live' THEN 0 WHEN 'adding' THEN 1 WHEN 'removing' THEN 2 ELSE 3 END,id LIMIT 50 OFFSET ?",args+[(page-1)*50]):
+            age=now-r['seen']
+            used=r['used']/d.GB if r['cycle']==cycle else None
+            phase=PHASE[r['phase']]
+            if r['phase']=='waiting' and (age>=180 or used is None or used>=180):phase='未解析'
+            if r['failures']:phase='同步异常'
+            elif r['phase']=='live' and now-r['checked']>150:phase='巡检过期'
+            rows.append(dict(id=r['id'],ip=r['ip'],online=age<180,age=age,used=used,
+                        left=None if used is None else max(0,190-used),phase=phase,note=r['note']))
+        cfg=get(2,{})
+        return dict(rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,
+                    count=count,pages=pages,page=page,limit=cfg.get('limit',10),message=last['msg'],
+                    checked=last['at'],now=now,cycle=cycle)
+    async def home(req):
+        sess=session(req)
+        if not sess:return html()
+        view=req.query.get('view','pool')
+        if view not in ('setup','join','pool'):view='pool'
+        cfg=get(2,{})
+        cmd=''
+        if view=='join':
+            cmd=f"""(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" {NODE} && echo "{DIGEST}  $f" | sha256sum -c - && bash "$f") <<< '{auth["host"]} {pin} {get(1,None)} 0'"""
+        return html(view=view,csrf=sess[1],cmd=cmd,cfg={k:cfg[k] for k in ('zone','sub','limit','ttl') if k in cfg},
+                    ok=req.query.get('ok')=='1')
+    async def data(req):
+        if not session(req):raise web.HTTPUnauthorized()
+        return web.json_response(snapshot(req))
+    async def setting(req):
+        sess=session(req)
+        if not sess:raise web.HTTPUnauthorized()
+        if req.content_type!='application/x-www-form-urlencoded':raise web.HTTPBadRequest()
+        form=await req.post()
+        if form.get('csrf')!=sess[1]:raise web.HTTPForbidden()
+        if req.path=='/logout':
+            sessions.pop(req.cookies['cdt'],None)
+            res=web.HTTPSeeOther('/')
+            res.del_cookie('cdt')
+            return res
+        if req.path=='/rotate':
+            put(1,secrets.token_hex(32))
+            return web.HTTPSeeOther('/?view=join&ok=1')
+        async with gate:
+            old=get(2,{})
+            try:
+                cfg={k:form.get(k,'').strip() for k in ('zone','sub','id','key')}
+                cfg.update(limit=int(form['limit']),ttl=int(form['ttl']))
+                cfg['zone']=cfg['zone'].lower().rstrip('.')
+                cfg['sub']=cfg['sub'].lower()
+                name=cfg['zone'] if cfg['sub']=='@' else cfg['sub']+'.'+cfg['zone']
+                if '.' not in cfg['zone'] or len(name)>253 or not all(re.fullmatch('[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',x) for x in name.split('.')):
+                    raise RuntimeError('请核对域名及主机记录')
+                if not 1<=cfg['ttl']<=604800 or not 0<=cfg['limit']<=10:raise RuntimeError('名额或 TTL 无效')
+                if not cfg['id'] and not cfg['key'] and old:cfg.update(id=old['id'],key=old['key'])
+                if not cfg['key'] or not cfg['id']:raise RuntimeError('请同时填写 SecretId 和 SecretKey')
+                if d.pool(db) and any(cfg[k]!=old[k] for k in ('zone','sub','ttl')):
+                    raise RuntimeError('请先将名额设为 0，待旧记录全部退出后再修改域名或 TTL')
+                records=await asyncio.to_thread(dnspod.records,cfg)
+                if not d.pool(db) and records and cfg['limit']:
+                    raise RuntimeError('请使用独立主机记录；此名称已有默认 A 记录')
+                put(2,cfg)
+                wake.set()
+            except Exception as e:
+                return html(view='setup',csrf=sess[1],cfg={k:old.get(k) for k in ('zone','sub','limit','ttl') if k in old},error=public_error(e))
+        return web.HTTPSeeOther('/?view=setup&ok=1')
+    async def node(req):
+        join=req.path=='/api/join'
+        throttle(('j' if join else 'h')+req.remote,12 if join else 30)
+        try:
+            ip=ipv4(req.remote)
+            obj=await req.json()
+            used=obj['used']
+            token=obj['token']
+            if not re.fullmatch('[0-9a-f]{64}',token) or type(used)!=int or not 0<=used<10**15:raise ValueError()
+        except (KeyError,TypeError,ValueError):raise web.HTTPBadRequest()
+        key=hashlib.sha256(token.encode()).hexdigest()
+        now=int(time.time())
+        cycle=d.month(now)
+        if join:
+            invite=obj.get('invite')
+            if not isinstance(invite,str) or not hmac.compare_digest(invite.encode(),get(1,'').encode()):raise web.HTTPForbidden()
+            if used>=180*d.GB:raise web.HTTPBadRequest()
+            if not get(2,None):raise web.HTTPConflict(text='请先配置 DNSPod')
+            prior=db.execute("SELECT * FROM nodes WHERE ip=? AND phase!='retired'",(ip,)).fetchone()
+            if prior and (prior['joined']>now-180 or prior['seen']>now-180 or prior['phase']!='waiting'):raise web.HTTPConflict()
+            if prior and prior['cycle']==cycle and prior['used']>used:raise web.HTTPConflict()
+            db.execute('BEGIN IMMEDIATE')
+            try:
+                if prior:db.execute("UPDATE nodes SET phase='retired' WHERE id=?",(prior['id'],))
+                db.execute('INSERT INTO nodes(ip,token,used,cycle,joined) VALUES (?,?,?,?,?)',(ip,key,used,cycle,now))
+                db.execute('COMMIT')
+            except sqlite3.IntegrityError:
+                db.execute('ROLLBACK')
+                raise web.HTTPConflict()
+            except Exception:
+                db.execute('ROLLBACK')
+                raise
+            return web.json_response(dict(ip=ip))
+        row=db.execute("SELECT * FROM nodes WHERE token=? AND ip=? AND phase!='retired'",(key,ip)).fetchone()
+        if not row:raise web.HTTPForbidden()
+        if row['cycle']==cycle:used=max(used,row['used'])
+        db.execute('UPDATE nodes SET seen=?,used=?,cycle=? WHERE id=?',(now,used,cycle,row['id']))
+        if not row['seen'] or (row['used']<180*d.GB<=used):wake.set()
+        stale=row['phase']!='waiting' and now-max(row['checked'],row['attempted'],row['joined'])>180
+        return web.json_response(dict(status=PHASE[row['phase']],failed=row['failures']>=3 or stale))
+    async def worker():
+        def sync(cfg):
+            con=d.connect(path)
+            try:d.refresh(con,cfg)
+            finally:con.close()
+        while True:
+            wake.clear()
+            async with gate:
+                cfg=get(2,None)
+                if cfg:
+                    try:
+                        await asyncio.to_thread(sync,cfg)
+                        last.update(msg='巡检运行中',at=int(time.time()))
+                    except Exception as exc:
+                        last.update(msg=public_error(exc),at=int(time.time()))
+            await asyncio.sleep(3)
+            try:await asyncio.wait_for(wake.wait(),12)
+            except asyncio.TimeoutError:pass
+    async def lifecycle(app):
+        task=asyncio.create_task(worker())
+        yield
+        task.cancel()
+        await asyncio.gather(task,return_exceptions=True)
+        db.close()
+    async def script(req):
+        return web.FileResponse(HERE/'panel.js')
+    app=web.Application(middlewares=[secure],client_max_size=8192)
+    app.cleanup_ctx.append(lifecycle)
+    app.add_routes([web.get('/',home),web.get('/panel.js',script),web.get('/data',data),web.post('/login',login),
+        web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
+        web.post('/api/join',node),web.post('/api/beat',node)])
+    return app
+
+if __name__=='__main__':
+    os.umask(0o077)
+    if sys.argv[1:2]==['init']:configure(sys.argv[2])
+    elif sys.argv[1:]==['reset']:reset()
+    else:
+        ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(ROOT/'cert.pem',ROOT/'key.pem')
+        pin=hashlib.sha256(ssl.PEM_cert_to_DER_cert((ROOT/'cert.pem').read_text())).hexdigest()
+        web.run_app(make_app(ROOT,json.loads((ROOT/'auth.json').read_text()),pin),host='0.0.0.0',port=8787,
+                    ssl_context=ctx,access_log=None,backlog=1024)

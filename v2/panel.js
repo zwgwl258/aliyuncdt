@@ -1,0 +1,61 @@
+const el=id=>document.getElementById(id);
+if(el('copy')){
+  el('copy').onclick=async()=>{
+    el('cmd').select();
+    try{await navigator.clipboard.writeText(el('cmd').value);el('copy').textContent='已复制'}
+    catch{el('copy').textContent='请按 Ctrl+C 复制'}
+  };
+  el('rotate').onsubmit=()=>confirm('旧命令将失效，已接入节点不受影响。确定轮换？');
+}
+if(el('rows')){
+  let page=1,seq=0;
+  const gb=v=>v==null?'—':v.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})+' GB';
+  const ago=t=>t<60?t+' 秒前':t<3600?Math.floor(t/60)+' 分钟前':t<86400?Math.floor(t/3600)+' 小时前':Math.floor(t/86400)+' 天前';
+  function cell(tr,text,cls){
+    const td=tr.insertCell(),span=document.createElement('span');
+    span.textContent=text;
+    if(cls)span.className='pill '+cls;
+    td.append(span);return td
+  }
+  async function refresh(){
+    const id=++seq;
+    try{
+      const res=await fetch('/data?'+new URLSearchParams({page,q:el('q').value,tab:el('tab').value}));
+      if(res.status===401){location.reload();return}
+      if(!res.ok)throw Error();
+      const data=await res.json();
+      if(id!==seq)return;
+      page=data.page;
+      el('total').textContent=data.online+' / '+data.total;
+      el('live').textContent=data.live+' / '+data.limit;
+      el('waiting').textContent=data.waiting;
+      el('used').textContent=gb(data.used);
+      el('summary').textContent=data.cycle+' · 北京时间 · 每 15 秒刷新';
+      el('health').textContent=data.message+(data.checked?' · '+ago(data.now-data.checked):'');
+      el('health').className=data.message==='巡检运行中'&&data.now-data.checked<150?'green':'orange';
+      const rows=el('rows');rows.replaceChildren();
+      if(!data.rows.length)cell(rows.insertRow(),'没有匹配的节点，请检查筛选或前往「接入节点」。').colSpan=7;
+      for(const r of data.rows){
+        const tr=rows.insertRow();
+        cell(tr,'#'+r.id);cell(tr,r.ip);cell(tr,r.online?'在线':'失联',r.online?'green':'red');
+        const used=cell(tr,gb(r.used));
+        if(r.used!=null){
+          const track=document.createElement('div'),bar=document.createElement('i');
+          track.className='track '+(r.used>=190?'red':r.used>=180?'orange':'green');
+          bar.style.width=Math.min(100,r.used/1.9)+'%';track.append(bar);used.append(track)
+        }
+        cell(tr,gb(r.left));
+        cell(tr,r.phase,r.phase==='已解析'?'green':r.phase.includes('异常')?'red':['候补','未解析'].includes(r.phase)?'muted':'orange').title=r.note;
+        cell(tr,r.age>=data.now?'从未上报':ago(r.age));
+      }
+      el('count').textContent='共 '+data.count+' 台 · 第 '+page+' / '+data.pages+' 页';
+      el('prev').disabled=page<=1;el('next').disabled=page>=data.pages;
+    }catch{el('health').textContent='刷新失败 · 当前数据可能过期';el('health').className='red'}
+  }
+  el('prev').onclick=()=>{page--;refresh()};
+  el('next').onclick=()=>{page++;refresh()};
+  el('search').onsubmit=e=>{e.preventDefault();page=1;refresh()};
+  el('tab').onchange=()=>{page=1;refresh()};
+  el('refresh').onclick=refresh;
+  refresh();setInterval(refresh,15000);
+}

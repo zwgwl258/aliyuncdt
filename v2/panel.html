@@ -1,0 +1,35 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CDT · 节点调度</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#192f42;background:#f3f6f8;font:14px/1.55 system-ui,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}main,nav{max-width:1280px;margin:auto;padding:0 26px}header{background:#122c3c;color:white}nav,.line{display:flex;align-items:center;gap:16px;flex-wrap:wrap}nav{min-height:68px}nav strong{font-size:19px;letter-spacing:2px;margin-right:18px}nav a,nav button{color:#c4d2dc;text-decoration:none;padding:20px 5px;border-radius:0;border-bottom:3px solid transparent;background:none}nav a.on{color:#60e4bf;border-color:#60e4bf}nav form,.right{margin-left:auto}main{padding-top:32px;padding-bottom:48px}h1{font-size:25px;margin:0 0 4px}small,p,.hint{color:#596f80}small{font-size:13px}p{margin:5px 0 18px}button,input,select,textarea{padding:10px 13px;border-radius:8px;font:inherit;border:1px solid #cfdbe2;background:white;color:inherit;min-width:0}button{font-weight:600;cursor:pointer;border:0;color:#fff;background:#087664}button:hover{filter:brightness(1.1)}button:disabled{opacity:.45;cursor:default}button.alt{background:#e5edf2;color:#244056}.box,.cards div{border:1px solid #dce5eb;border-radius:14px;background:white}.box{padding:24px}.cards{display:grid;grid-template-columns:repeat(4,1fr);gap:15px;margin:22px 0}.cards div{padding:18px 21px;color:#576e80}.cards b{display:block;font-size:26px;color:#142b40;margin-top:6px}.panel{overflow:hidden;padding:0}.line{justify-content:space-between}.tools{padding:16px;gap:9px}.scroll{overflow:auto}table{width:100%;text-align:left;border-collapse:collapse;white-space:nowrap}th,td{padding:13px 18px;border-bottom:1px solid #e8eef2}th{font-size:13px;background:#f5f8fa;color:#536c7d}td:nth-child(2){font-family:monospace;font-size:15px}tbody tr:hover{background:#f8fbfd}.green{color:#007461}.orange{color:#ac6100}.red{color:#bd3b44}.muted{color:#677b89}.pill{display:inline-block;padding:3px 9px;border-radius:6px;background:#edf3f6;font-weight:600;font-size:13px}.green.pill{background:#def7ef}.red.pill{background:#ffebeb}.orange.pill{background:#fff2dc}.track{width:130px;height:5px;background:#e7edf2;border-radius:4px;margin-top:5px;overflow:hidden}.track i{display:block;background:currentColor;height:100%}section.box{max-width:780px;margin:auto}.grid{display:grid;grid-template-columns:1fr 1fr;gap:16px}label{display:block;font-weight:600}label input,textarea{display:block;width:100%;margin-top:6px;font-weight:400}textarea{font:14px/1.7 monospace;resize:vertical;background:#f2f6f9;min-height:200px}.login{max-width:410px;margin:10vh auto}.login button{width:100%}.login b{color:#007461;letter-spacing:3px}.login label,.login button{margin-top:18px}.note{padding:12px 0}.danger{background:#a93642}
+@media(max-width:780px){main,nav{padding:15px}nav{gap:10px}nav strong{margin-right:0}nav a,nav button{padding:8px 0}.cards{grid-template-columns:1fr 1fr;gap:8px}.cards div{padding:12px}.cards b{font-size:19px}.grid{grid-template-columns:1fr}.tools input{width:100%}.box:not(.panel){padding:18px}}
+</style><script src="/panel.js" defer></script></head><body>
+{% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>
+<div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
+{% else %}
+<header><nav><strong>CDT</strong>{% for key,title in [('pool','节点总览'),('join','接入节点'),('setup','DNSPod 设置')] %}<a class="{{'on' if view==key else ''}}" href="/?view={{key}}">{{title}}</a>{% endfor %}<form action="/logout" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><button>退出</button></form></nav></header>
+<main>
+{% if view=='pool' %}
+<div class="line"><div><h1>节点总览</h1><small id="summary">正在获取最新心跳…</small></div><small id="health"></small></div>
+<div class="cards"><div>在线 / 登记<b id="total">—</b></div><div>已解析 / 目标<b id="live">—</b></div><div>在线候补<b id="waiting">—</b></div><div>本月累计上报<b id="used">—</b></div></div>
+<div class="box panel"><form id="search" class="line tools"><input id="q" placeholder="搜索 IP 或节点编号" maxlength="45"><select id="tab"><option value="">全部节点</option><option value="active">解析调度中</option><option value="waiting">在线候补</option><option value="online">在线</option><option value="offline">失联</option><option value="errors">同步异常</option></select><button>查询</button><button class="alt right" type="button" id="refresh">刷新</button></form>
+<div class="scroll"><table><thead><tr><th>节点</th><th>公网 IPv4</th><th>在线状态</th><th>本月已用</th><th>距关机线</th><th>解析状态</th><th>最后心跳</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="line tools"><small id="count"></small><button class="alt right" id="prev">上一页</button><button class="alt" id="next">下一页</button></div></div>
+<p class="note">180 GB 退解析 · 190 GB 或退出满 15 分钟关机 · 180 秒无心跳标为失联。剩余量按 190 GB 计算，不是云账单。候补节点也会统计流量。</p>
+{% elif view=='setup' %}
+<section class="box"><h1>DNSPod 设置</h1><p>使用独立主机记录。只授权查询、新增和删除记录；保存时先验证查询权限。</p>
+{% if ok %}<p class="green">配置已保存，后台正在同步。</p>{% endif %}<p class="red">{{error}}</p>
+<form action="/settings" method="post" autocomplete="off"><input type="hidden" name="csrf" value="{{csrf}}"><div class="grid">
+<label>主域名<input name="zone" required value="{{cfg.get('zone','')}}" placeholder="example.com"></label>
+<label>主机记录<input name="sub" required value="{{cfg.get('sub','cdn')}}" placeholder="根域用 @"></label>
+<label>在线解析目标（0–10）<input name="limit" required type="number" min="0" max="10" value="{{cfg.get('limit',10)}}"></label>
+<label>TTL 秒<input name="ttl" type="number" min="1" max="604800" required value="{{cfg.get('ttl',60)}}"></label>
+<label>SecretId<input name="id" type="password" autocomplete="new-password"></label>
+<label>SecretKey<input name="key" type="password" autocomplete="new-password"></label></div>
+<p class="note">{% if cfg %}密钥已保存，两项留空即可沿用。{% endif %}目标为 0 会清退本系统的解析，不关闭节点。修改域名或 TTL 前请先清退。</p><button>验证并保存</button></form></section>
+{% else %}
+<section class="box"><h1>共用接入命令</h1><p>在每台新节点的 Debian 13 root Bash 中执行同一行。末尾 0 是本月已用 GB，非新机要修改。不需要 DNSPod 密钥。</p>
+{% if ok %}<p class="green">已轮换注册口令，已注册的节点不受影响。</p>{% endif %}
+{% if cfg %}<textarea id="cmd" readonly>{{cmd}}</textarea><p class="note">仅在受信任机器使用。命令含注册口令，不要公开或保存在终端历史中。每台节点生成独立身份。</p>
+<div class="line"><button id="copy">复制安装命令</button><form id="rotate" method="post" action="/rotate"><input type="hidden" name="csrf" value="{{csrf}}"><button class="danger">轮换注册口令</button></form></div>
+{% else %}<a href="/?view=setup">请先配置 DNSPod →</a>{% endif %}</section>
+{% endif %}</main>{% endif %}</body></html>

@@ -1,0 +1,115 @@
+import sqlite3
+import datetime as dt
+import time
+import dnspod
+
+GB=10**9
+TZ=dt.timezone(dt.timedelta(hours=8))
+def month(now):
+    return dt.datetime.fromtimestamp(now,TZ).strftime('%Y-%m')
+
+def connect(path):
+    db=sqlite3.connect(path,isolation_level=None,timeout=5)
+    db.row_factory=sqlite3.Row
+    db.execute('PRAGMA synchronous=NORMAL')
+    return db
+
+def init(db):
+    db.executescript("""
+    PRAGMA journal_mode=WAL;
+    CREATE TABLE IF NOT EXISTS nodes(
+        id INTEGER PRIMARY KEY, ip TEXT NOT NULL, token TEXT NOT NULL UNIQUE,
+        joined INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0, used INTEGER NOT NULL, cycle TEXT NOT NULL,
+        phase TEXT NOT NULL DEFAULT 'waiting', rid INTEGER, failures INTEGER DEFAULT 0,
+        note TEXT DEFAULT '', checked INTEGER DEFAULT 0, attempted INTEGER DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS pool ON nodes(phase,id);
+    CREATE INDEX IF NOT EXISTS address ON nodes(ip);
+    CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, data TEXT);
+    """)
+
+def pool(db):
+    return db.execute("SELECT * FROM nodes WHERE phase IN ('adding','live','removing') ORDER BY id").fetchall()
+
+def fail(db,row,now,msg):
+    db.execute("UPDATE nodes SET failures=failures+1,note=?,checked=? WHERE id=?",(msg[:120],now,row['id']))
+
+def refresh(db,c,now=None):
+    now=int(time.time()) if now is None else now
+    cycle=month(now)
+    active=pool(db)
+    if not active and not c['limit']:return
+    try:
+        records=dnspod.records(c)
+    except Exception:
+        for row in active:
+            fail(db,row,now,'DNS 查询失败')
+        raise
+    # Never delete an IP match without the exact ID returned on creation.
+    # A pending operation reserves its slot even while DNSPod indexing lags.
+    eligible=[r for r in active if r['phase']!='removing' and now-r['seen']<180
+              and r['used']<180*GB and r['cycle']==cycle]
+    keep={r['id'] for r in eligible[:c['limit']]}
+    for row in active:
+        i=row['id']
+        rid=row['rid']
+        ip=row['ip']
+        matches=[k for k,v in records.items() if v['Value']==ip]
+        leave=i not in keep
+        if leave:
+            db.execute("UPDATE nodes SET phase='removing' WHERE id=?",(i,))
+        try:
+            if rid in records and rid not in matches:
+                raise RuntimeError('记录归属变化，请人工核对')
+            if leave:
+                if rid in matches:
+                    dnspod.api(c,'DeleteRecord',RecordId=rid)
+                    if rid in dnspod.records(c):
+                        raise RuntimeError('删除待确认')
+                elif matches:
+                    raise RuntimeError('存在非本系统记录')
+                elif row['attempted'] and now-row['attempted']<45 and rid is None:
+                    continue
+                db.execute("""UPDATE nodes SET phase='waiting',rid=NULL,failures=0,
+                    note='',checked=?,attempted=0 WHERE id=?""",(now,i))
+                continue
+            if rid in matches and records[rid]['Status'].upper()=='ENABLE':
+                db.execute("UPDATE nodes SET phase='live',failures=0,checked=?,note='' WHERE id=?",(now,i))
+                continue
+            if matches:
+                raise RuntimeError('存在冲突或禁用记录')
+            if row['attempted'] and now-row['attempted']<45:
+                continue
+            if rid is not None and row['phase']=='adding':
+                raise RuntimeError('新增后未查到对应记录')
+            create(db,c,row,now)
+        except Exception as exc:
+            fail(db,row,now,str(exc))
+    # A stale snapshot after removals only delays replacements until the next pass.
+    active=pool(db)
+    reserved=len(records)+sum(r['rid'] not in records for r in active)
+    vacant=c['limit']-reserved
+    if vacant<=0:return
+    ips={v['Value'] for v in records.values()}
+    queue=db.execute("""SELECT * FROM nodes WHERE phase='waiting' AND seen>?
+        AND cycle=? AND used<? ORDER BY id LIMIT ?""",(now-180,cycle,180*GB,vacant+len(ips))).fetchall()
+    for row in queue:
+        if vacant<=0:break
+        if row['ip'] in ips:continue
+        db.execute("UPDATE nodes SET phase='adding' WHERE id=?",(row['id'],))
+        vacant-=1
+        try:
+            create(db,c,row,now)
+        except Exception as exc:
+            fail(db,row,now,str(exc))
+
+def create(db,c,row,now):
+    i=row['id']
+    fresh=db.execute('SELECT * FROM nodes WHERE id=?',(i,)).fetchone()
+    if fresh['used']>=180*GB or now-fresh['seen']>=180:
+        db.execute("UPDATE nodes SET phase='waiting' WHERE id=?",(i,))
+        return
+    db.execute("UPDATE nodes SET phase='adding',attempted=?,rid=NULL,checked=? WHERE id=?",(now,now,i))
+    result=dnspod.api(c,'CreateRecord',SubDomain=c['sub'],RecordType='A',
+                      RecordLine='默认',RecordLineId='0',Value=row['ip'],TTL=c['ttl'])
+    db.execute('UPDATE nodes SET rid=? WHERE id=?',(int(result['RecordId']),i))
+    # Verify with the next shared list, not a separate query for each queued node.

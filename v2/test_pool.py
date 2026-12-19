@@ -1,0 +1,87 @@
+import asyncio, re, time, tempfile
+from unittest.mock import patch
+from pathlib import Path
+from aiohttp.test_utils import TestServer, TestClient
+import dispatch as d
+import hub, dnspod
+
+def fleet(root):
+    db=d.connect(root/'test.db')
+    d.init(db)
+    now=int(time.time())
+    db.executemany("INSERT INTO nodes(ip,token,used,cycle,seen) VALUES (?,?,?,?,?)",
+                   ((f'10.1.{i//256}.{i%256}',str(i),0,d.month(now),now) for i in range(5000)))
+    cfg=dict(limit=10,sub='test',ttl=60)
+    records={}
+    ident=0
+    def api(c,action,**args):
+        nonlocal ident
+        if action=='CreateRecord':
+            ident+=1
+            records[ident]=dict(Value=args['Value'],Status='ENABLE')
+            assert len(records)<=10
+            return dict(RecordId=ident)
+        assert action=='DeleteRecord'
+        del records[args['RecordId']]
+    def sync():
+        d.refresh(db,cfg,now)
+    with patch.object(dnspod,'records',side_effect=lambda c:dict(records)),patch.object(dnspod,'api',side_effect=api):
+        sync();sync()
+        assert len(records)==10 and all(r['phase']=='live' for r in d.pool(db))
+        db.execute('UPDATE nodes SET used=? WHERE id=1',(180*d.GB,))
+        db.execute('UPDATE nodes SET seen=? WHERE id=2',(now-180,))
+        sync();sync();sync()
+        assert [r['id'] for r in d.pool(db)]==list(range(3,13))
+        with patch.object(dnspod,'api',side_effect=RuntimeError('timeout')):
+            db.execute('UPDATE nodes SET used=? WHERE id=3',(180*d.GB,))
+            sync();sync();sync()
+            assert d.pool(db)[0]['failures']==3 and len(records)==10
+        sync();sync();sync()
+        assert 13 in [r['id'] for r in d.pool(db)]
+        cfg['limit']=0
+        sync()
+        assert not records and not d.pool(db)
+        records[800]=dict(Value='10.1.0.20',Status='ENABLE')
+        cfg['limit']=10
+        sync();sync()
+        assert len(records)==10 and 800 in records
+        cfg['limit']=0
+        sync()
+        assert list(records)==[800]
+    db.close()
+    print('PASS: 5000 simulated nodes, queue, replacement, failures and ownership')
+
+async def panel(root):
+    auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
+    headers={'Host':'1.1.1.1:8787','Origin':'https://1.1.1.1:8787'}
+    with patch.object(dnspod,'records',return_value={}),patch.object(hub,'ipv4',return_value='1.0.0.1'):
+        async with TestClient(TestServer(hub.make_app(root,auth,'a'*64))) as client:
+            assert (await client.get('/data',headers=headers)).status==401
+            res=await client.post('/login',headers=headers,data={'username':'admin','password':'testing'},allow_redirects=False)
+            assert res.status==303,res.status
+            login=dict(headers,Cookie='cdt='+res.cookies['cdt'].value)
+            res=await client.get('/?view=setup',headers=login)
+            csrf=re.search('name="csrf" value="([0-9a-f]+)"',await res.text())[1]
+            form=dict(zone='example.com',sub='cdn',id='DEMO',key='TEST-SECRET',limit='10',ttl='60')
+            assert (await client.post('/settings',headers=login,data=form)).status==403
+            form['csrf']=csrf
+            res=await client.post('/settings',headers=login,data=form,allow_redirects=False)
+            assert res.status==303,res.status
+            assert 'TEST-SECRET' not in await (await client.get('/?view=setup',headers=login)).text()
+            html=await (await client.get('/?view=join',headers=login)).text()
+            invite=re.search(r'([0-9a-f]{64}) 0',html)[1]
+            payload=dict(token='b'*64,used=0)
+            assert (await client.post('/api/join',headers=headers,json=payload)).status==403
+            assert (await client.post('/api/join',headers=headers,json=dict(payload,invite=invite))).status==200
+            assert (await client.post('/api/beat',headers=headers,json=payload)).status==200
+            await client.post('/rotate',headers=login,data=dict(csrf=csrf),allow_redirects=False)
+            assert (await client.post('/api/join',headers=headers,json=dict(payload,invite=invite))).status==403
+            assert (await client.post('/api/beat',headers=headers,json=payload)).status==200
+            data=await (await client.get('/data',headers=login)).json()
+            assert data['online']==1 and data['rows'][0]['left']==190
+    print('PASS: login, settings, enrollment, heartbeat, dashboard, rotation')
+
+if __name__=='__main__':
+    with tempfile.TemporaryDirectory() as tmp:
+        fleet(Path(tmp))
+        asyncio.run(panel(Path(tmp)))
