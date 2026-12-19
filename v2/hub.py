@@ -157,6 +157,9 @@ def make_app(root,auth,pin):
         except ValueError:page=1
         rows=[]
         order=d.QUEUE_ORDER
+        if not tab:
+            order='CASE WHEN seen>? THEN 0 WHEN cycle=? AND used>=? THEN 2 ELSE 1 END,'+order
+            args.extend([cutoff,cycle,180*d.GB])
         for r in db.execute('SELECT * FROM nodes'+cond+' ORDER BY '+order+' LIMIT 50 OFFSET ?',args+[(page-1)*50]):
             age=now-r['seen']
             used=r['used']/d.GB if r['cycle']==cycle else None

@@ -220,6 +220,16 @@ async def panel(root):
                                 (f'10.0.0.{i}',str(i),used*d.GB,d.month(now),now-age,net))
                 summary=await (await client.get('/data?q=none',headers=login)).json()
                 assert (summary['usable'],summary['remaining'])==(2,325)
+                sql.execute("UPDATE nodes SET seen=? WHERE ip='10.0.0.4'",(now-200,))
+                sql.executemany("INSERT INTO nodes(ip,token,used,cycle,seen,net) VALUES (?,?,?,?,?,'ok')",
+                                [(f'10.0.0.{i}',str(i),0,d.month(now),now) for i in range(5,51)])
+                first=await (await client.get('/data',headers=login)).json()
+                last=await (await client.get('/data?page=2',headers=login)).json()
+                assert len(first['rows'])==50 and all(r['online'] for r in first['rows'])
+                assert [r['ip'] for r in last['rows']]==['10.0.0.3','10.0.0.4']
+                sql.execute("UPDATE nodes SET seen=? WHERE ip='10.0.0.4'",(now,))
+                first=await (await client.get('/data',headers=login)).json()
+                assert first['rows'][0]['ip']=='10.0.0.4'
             finally:
                 sql.execute("DELETE FROM nodes WHERE ip LIKE '10.0.0.%'")
                 sql.close()
