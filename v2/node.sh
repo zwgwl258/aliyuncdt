@@ -20,7 +20,7 @@ if [[ ${1:-} == --upgrade ]]; then
     upgrade=1
     [[ -s /etc/cdt-node.json && -s /var/lib/cdt-node/state.json && -x /usr/local/sbin/cdt-node && -f /etc/systemd/system/cdt-node.service ]] || { echo '未发现完整 V2 节点'; exit 1; }
     case "$(sha256sum /usr/local/sbin/cdt-node | cut -d' ' -f1)" in
-        b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
+        b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|36f71dfae2502371c184dc80ba9f4d1d69f88cf6b0228f103e4b0d1a5a88a092|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
         *) echo '节点版本不同或已升级，未修改'; exit 1 ;;
     esac
 else
@@ -42,9 +42,9 @@ install_deps() (
     if [[ $pm == apt-get ]]; then
         export DEBIAN_FRONTEND=noninteractive
         apt-get update
-        apt-get install -y python3 ca-certificates iproute2 openssl procps curl unzip
+        apt-get install -y python3 ca-certificates iproute2 openssl procps curl unzip iputils-ping
     else
-        "$pm" install -y python3 ca-certificates iproute openssl procps-ng unzip
+        "$pm" install -y python3 ca-certificates iproute openssl procps-ng unzip iputils
         command -v curl >/dev/null || "$pm" install -y curl
     fi
 )
@@ -226,7 +226,51 @@ def bbr_status():
     try:return BBR.read_text().strip()=='bbr'
     except OSError:return False
 
-def report(c,used=None,invite=None,ny=None):
+def probe():
+    unknown=False
+    for host in ('www.baidu.com','www.qq.com','www.aliyun.com'):
+        try:
+            code=sp.run(['ping','-4','-n','-q','-c','2','-W','2',host],
+                        timeout=6,stdout=sp.DEVNULL,stderr=sp.DEVNULL).returncode
+            if code==0:return 'ok'
+            if code!=1:
+                unknown=True
+                continue
+            # ICMP may be filtered even when web traffic works.
+            code=sp.run(['curl','-q','-4','--noproxy','*','-sI','--max-time','3','https://'+host+'/'],
+                        timeout=5,stdout=sp.DEVNULL,stderr=sp.DEVNULL).returncode
+            if code==0:return 'ok'
+            if code not in (7,28):unknown=True
+        except (OSError,sp.TimeoutExpired):
+            unknown=True
+    return 'unknown' if unknown else 'fail'
+
+class Link:
+    def __init__(self,ip=None):
+        self.ip=ip
+        self.state='unknown'
+        self.misses=0
+        self.next=0
+
+    def check(self):
+        if not self.ip or self.state=='bad' or time.monotonic()<self.next:return
+        self.next=time.monotonic()+60
+        result=probe()
+        self.misses=self.misses+1 if result=='fail' else 0
+        self.state='bad' if self.misses>=3 else ('ok' if result=='ok' else 'unknown')
+
+def stop_ny(ny):
+    try:
+        sp.run(['systemctl','stop','cdt-ny.service'],timeout=10,check=True)
+        if active():raise RuntimeError('NY 仍在运行')
+        ny.status='ready' if NY_BIN.is_file() else 'absent'
+        return True
+    except (OSError,sp.SubprocessError,RuntimeError):
+        ny.status='error'
+        print('NY 停止失败')
+        return False
+
+def report(c,used=None,invite=None,ny=None,link=None):
     # Pin the manager certificate before sending registration or heartbeat data.
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname=False
@@ -240,6 +284,7 @@ def report(c,used=None,invite=None,ny=None):
             raise ValueError('管理端证书指纹不匹配')
         data=dict(token=c['token'],used=used)
         if ny is not None:data.update(ny=ny,bbr=bbr_status())
+        if link:data.update(net=link.state,probe_ip=link.ip)
         if invite:data['invite']=invite
         conn.request('POST','/api/join' if invite else '/api/beat',json.dumps(data),{'Content-Type':'application/json'})
         res=conn.getresponse()
@@ -273,19 +318,31 @@ def setup():
 def heartbeat(c,s,wake,failed,health):
     errors=0
     ny=NY(wake)
+    link=Link()
     while True:
         health['tick']=time.monotonic()
         wake.clear()
         used=s['used']
         try:
-            ans=report(c,used,ny=ny.status)
+            link.check()
+            stopped=False
+            if link.state=='bad':
+                stopped=stop_ny(ny)
+                if not stopped:failed.set()
+            ans=report(c,used,ny=ny.status,link=link)
+            if ans.get('ip')!=link.ip:
+                link=Link(ans.get('ip'))
+                wake.set()
+            if ans.get('blocked'):
+                link.state='bad'
+                if not stopped and not stop_ny(ny):failed.set()
             if ans['failed']:
                 s['dns']='管理端已连续3次DNS同步失败'
                 failed.set()
                 return
             errors=0
             s['dns']=ans['status']
-            ny.apply(ans,s)
+            if link.state!='bad':ny.apply(ans,s)
         except Exception as e:
             errors+=1
             s['dns']=f'心跳或DNS异常 {errors}/3: {e}'
@@ -293,7 +350,10 @@ def heartbeat(c,s,wake,failed,health):
         if errors>=3:
             failed.set()
             return
-        wake.wait(15 if errors else 27+secrets.randbelow(7))
+        delay=15 if errors else 27+secrets.randbelow(7)
+        if not errors and link.ip and link.state!='bad':
+            delay=min(delay,max(0,link.next-time.monotonic()))
+        wake.wait(delay)
 
 def run(c,s):
     wake=threading.Event()
