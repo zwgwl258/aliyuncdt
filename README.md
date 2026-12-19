@@ -6,20 +6,20 @@ Linux / systemd，HTTPS 登录面板、共用接入命令、独立节点身份�
 
 节点凭独立令牌和心跳来源 IPv4 自动换址，请勿复制节点身份。候补只更新地址，在线节点按原 RecordId 修改并回查，DNSPod 需有 ModifyRecord 权限。换址连续失败 3 次后请求关机，清理确认后释放名额，本月暂停该节点。
 
-IP 状态是节点出站抽测，不是国内入站证明。每 60 秒检查百度、腾讯、阿里云网站，Ping 无响应时再检查 HTTPS。连续三轮全部不可达则停止托管 NY、退出解析并锁定原 IP。手动换公网出口后重新检测，正常才恢复排队。检测错误或旧节点显示未知，不新增解析。请先升级管理端，再升级候补和在用节点；建议先小批量验证。
+IP 状态是节点出站抽测，不是国内入站证明。每 60 秒仅执行一次 `ping -c 5 -W 2 -i 0.2 baidu.com`，连续三轮 100% 丢包则停止托管 NY、退出解析并锁定原 IP。手动换公网出口后重新检测，正常才恢复排队。检测错误或旧节点显示未知，不新增解析。请先升级管理端，再升级候补和在用节点；建议先小批量验证。
 
 ## 已有 V2 管理端和节点升级 NY 联动
 
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/69aac54abf52079ee0f7273214a5ef3406d6971b/v2/upgrade-ny.sh && echo "e3fd43185887571550aec5c84afb5f2eac9013898d6e8fb8d0beb9af849e87ec  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/c74a6867a5c960c8fdd7c7e3d9f144eaf81453e5/v2/upgrade-ny.sh && echo "67256d6bbde86db5b6127cf0a209f223f05a893443c155831cbec9e4aa41ce8d  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/f3d04b143c42422d5ef469b392535584469a73c5/v2/node.sh && echo "15d165b856055c648fc28139c48034bfbdaf78fe32f103b05747c5216a81179a  $f" | sha256sum -c - && bash "$f" --upgrade)
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/6297023f158e5676861a16a194d18284f2352827/v2/node.sh && echo "01a263a14ba51f2039a9e0e34e40865be1347ffc2ff9c1917bca05d162e8fc89  $f" | sha256sum -c - && bash "$f" --upgrade)
 ```
 
 3. **先升级节点，再启用 NY**。在管理端「NY 后端」粘贴官方 rel_nodeclient 安装命令（-t UUID，-u HTTPS 面板地址），勾选启用并保存。仅提取经校验的参数，不执行网页输入的 Shell，不回显令牌。所有参与调度的节点共用该 NY 身份，请确认服务端支持并发连接。启用后旧节点、未完成安装或异常的节点将退出解析，已有业务请安排维护窗口。
@@ -40,7 +40,7 @@ IP 状态是节点出站抽测，不是国内入站证明。每 60 秒检查百�
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/69aac54abf52079ee0f7273214a5ef3406d6971b/v2/manager.sh && echo "fda137122a766c2c841fa185b13ba52605687e00c4b535b3d2b8ababa4c9c401  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/c74a6867a5c960c8fdd7c7e3d9f144eaf81453e5/v2/manager.sh && echo "89995136f334f7dc1a1b37e5ffb22e50406a7aa562641511b3b45d4ab9fe9843  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
