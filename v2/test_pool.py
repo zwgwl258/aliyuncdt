@@ -146,6 +146,37 @@ def migration(root):
     db.close()
     print('PASS: move, collision, record identity, cleanup and shutdown latch')
 
+async def proxy(root):
+    root.mkdir()
+    auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
+    direct={'Host':'1.1.1.1:8787','Origin':'https://1.1.1.1:8787'}
+    proxied=dict(direct,Origin='https://panel.example.com')
+    credentials=dict(username='admin',password='testing')
+    async def login(headers):
+        r=await client.post('/login',headers=headers,data=credentials,allow_redirects=False)
+        assert r.status==303,r.status
+        user=dict(headers,Cookie='cdt='+r.cookies['cdt'].value)
+        page=await (await client.get('/?view=access',headers=user)).text()
+        assert 'action="/access"' in page
+        return user,re.search('name="csrf" value="([0-9a-f]+)"',page)[1]
+    async with TestClient(TestServer(hub.make_app(root,auth,'a'*64))) as client:
+        assert (await client.post('/login',headers=proxied,data=credentials)).status==403
+        user,csrf=await login(direct)
+        assert (await client.post('/access',headers=user,data=dict(domain='panel.example.com'))).status==403
+        for value in ('*.example.com','https://panel.example.com','panel.example.com:8080'):
+            r=await client.post('/access',headers=user,data=dict(domain=value,csrf=csrf),allow_redirects=False)
+            assert '原设置未修改' in await r.text()
+        assert (await client.post('/access',headers=user,data=dict(domain='Panel.Example.Com',csrf=csrf),allow_redirects=False)).status==303
+        assert (await client.get('/data',headers=user)).status==401
+    async with TestClient(TestServer(hub.make_app(root,auth,'a'*64))) as client:
+        for origin in ('http://panel.example.com','https://panel.example.com.invalid','null'):
+            assert (await client.post('/login',headers=dict(direct,Origin=origin),data=credentials)).status==403
+        user,csrf=await login(proxied)
+        assert (await client.post('/access',headers=user,data=dict(domain='',csrf=csrf),allow_redirects=False)).status==303
+        assert (await client.post('/login',headers=proxied,data=credentials)).status==403
+        await login(direct)
+    print('PASS: BaoTa origin, session invalidation, persistence, removal and direct login')
+
 async def panel(root):
     auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
     headers={'Host':'1.1.1.1:8787','Origin':'https://1.1.1.1:8787'}
@@ -257,4 +288,5 @@ if __name__=='__main__':
         priority(Path(tmp))
         migration(Path(tmp))
         fleet(Path(tmp))
+        asyncio.run(proxy(Path(tmp)/'proxy'))
         asyncio.run(panel(Path(tmp)))

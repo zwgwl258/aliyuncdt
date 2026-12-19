@@ -89,10 +89,17 @@ def make_app(root,auth,pin):
         if count>limit:raise web.HTTPTooManyRequests()
     @web.middleware
     async def secure(req,handler):
-        if req.host!=auth['host']+':8787':
+        direct=auth['host']+':8787'
+        api=req.path.startswith('/api/')
+        domain='' if api else get(4,'')
+        if req.host!=direct and not (domain and req.host==domain):
             raise web.HTTPBadRequest()
-        if req.method=='POST' and not req.path.startswith('/api/'):
-            if req.headers.get('Origin')!='https://'+req.host:raise web.HTTPForbidden()
+        if req.method=='POST' and not api:
+            # BaoTa sends the upstream Host but preserves the browser Origin.
+            origins=req.headers.getall('Origin',[])
+            allowed={'https://'+req.host}
+            if domain:allowed.add('https://'+domain)
+            if len(origins)!=1 or origins[0] not in allowed:raise web.HTTPForbidden()
         try:res=await handler(req)
         except web.HTTPException as exc:res=exc
         res.headers.update({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff',
@@ -170,7 +177,7 @@ def make_app(root,auth,pin):
         sess=session(req)
         if not sess:return html(changed=req.query.get('changed')=='1')
         view=req.query.get('view','pool')
-        if view not in ('setup','join','pool','password','ny'):view='pool'
+        if view not in ('setup','join','pool','password','ny','access'):view='pool'
         cfg=get(2,{})
         if view=='ny':
             settings=get(3,{})
@@ -178,7 +185,7 @@ def make_app(root,auth,pin):
         cmd=''
         if view=='join':
             cmd=f"""(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" {NODE} && echo "{DIGEST}  $f" | sha256sum -c - && bash "$f") <<< '{auth["host"]} {pin} {get(1,None)} 0'"""
-        return html(view=view,csrf=sess[1],cmd=cmd,cfg={k:cfg[k] for k in ('zone','sub','limit','ttl') if k in cfg},
+        return html(view=view,csrf=sess[1],domain=get(4,''),cmd=cmd,cfg={k:cfg[k] for k in ('zone','sub','limit','ttl') if k in cfg},
                     ok=req.query.get('ok')=='1')
     async def data(req):
         if not session(req):raise web.HTTPUnauthorized()
@@ -189,6 +196,21 @@ def make_app(root,auth,pin):
         if req.content_type!='application/x-www-form-urlencoded':raise web.HTTPBadRequest()
         form=await req.post()
         if form.get('csrf')!=sess[1]:raise web.HTTPForbidden()
+        if req.path=='/access':
+            if 'domain' not in form:raise web.HTTPBadRequest()
+            domain=form['domain'].strip().lower()
+            if domain and (len(domain)>253 or '.' not in domain or
+                    not re.fullmatch('[a-z][a-z0-9-]*',domain.split('.')[-1]) or
+                    not all(re.fullmatch('[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',part) for part in domain.split('.'))):
+                return html(view='access',csrf=sess[1],domain=get(4,''),
+                            error='请输入完整域名，不含协议、端口、通配符或路径，原设置未修改。')
+            if domain!=get(4,''):
+                put(4,domain)
+                sessions.clear()
+                res=web.HTTPSeeOther('/')
+                res.del_cookie('cdt')
+                return res
+            return web.HTTPSeeOther('/?view=access&ok=1')
         if req.path=='/ny':
             cfg=get(3,{})
             enabled=form.get('enabled')=='on'
@@ -375,7 +397,7 @@ def make_app(root,auth,pin):
     app=web.Application(middlewares=[secure],client_max_size=8192)
     app.cleanup_ctx.append(lifecycle)
     app.add_routes([web.get('/',home),web.get('/panel.js',script),web.get('/data',data),web.post('/login',login),
-        web.post('/ny',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
+        web.post('/access',setting),web.post('/ny',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
         web.post('/api/join',node),web.post('/api/beat',node)])
     return app
 
