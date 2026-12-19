@@ -3,11 +3,11 @@ set -euo pipefail
 [[ $EUID == 0 ]] || { echo '请以 root 运行'; exit 1; }
 cd /opt/cdt-hub
 systemctl is-active --quiet cdt-hub || { echo '请确认管理端 cdt-hub 正在运行'; exit 1; }
-base=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/8d74b9727c5a885ec5491e1a195d4f3cc57260f4/v2
+base=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/0710ee79acfc8c968fb317cfe42d5f00e1d2b2a9/v2
 hash(){ sha256sum "$1" | cut -d' ' -f1; }
-if [[ $(hash hub.py) == f2dced0c352214314bc921639f432780357ac21eb3f7665719681d20b594dbf5 && $(hash dispatch.py) == 33321cd5e0b7e7cad09bff862371a3b77226b48cd8ccef7fdfff272ee6d43316 && $(hash panel.html) == 5834debf4554b05c7774ca022039285eac0dff9955748898794b16374f397f81 && $(hash panel.js) == 4f757441b107af8c05bffdc59865f24eb3f87d98b03416493db574c3ff18a58b ]]; then echo '已支持 IP 自检，请升级节点'; exit 0; fi
+if [[ $(hash hub.py) == 89fc1aafa6f2691521c383ad32ca22be03619f2d0298c2dbd8ae0966fd9d608f && $(hash dispatch.py) == 33321cd5e0b7e7cad09bff862371a3b77226b48cd8ccef7fdfff272ee6d43316 && $(hash panel.html) == 5834debf4554b05c7774ca022039285eac0dff9955748898794b16374f397f81 && $(hash panel.js) == 4f757441b107af8c05bffdc59865f24eb3f87d98b03416493db574c3ff18a58b ]]; then echo '已支持 IP 自检，请升级节点'; exit 0; fi
 case "$(hash hub.py)" in
-    b12318e21ab7aa3e5d55809eeab35958791d1b5b1ffed71dbd9952d45e76868f|2fad4c9e0e4dae3ce7751bd8bf30f61bc2eacbb03f2475dfc1d29d487fd7b258|ff48f985435b142a28e287f412b9d7e28322f878fafe9432013fd7c985f1b3ad|612ae7a7cf148fe97555dc28446eb61ffe36b7633263d42deda9bd8325332cd2|1d6a59f94dea7973b4d4e17cfe27c6403c9a91f445811dee877e2473c94afca2|09fb2ad0907e41ddaf7f72f3a4da618d80132fd2541f3db137e669592632e201|ce528fb82e1d174dc7d942845b2e70fa0df6c6f65eedcc06702417ea4ee8ddaf|3f1d29f4c860cef3e5c46d5c69e231611df924c199bff1c4ed2c6bba270255d1|d2273005f6db7a4b4729a2bb8b98cef1de504a769a84e0907c69e14708d8bb7b ) ;;
+    f2dced0c352214314bc921639f432780357ac21eb3f7665719681d20b594dbf5|b12318e21ab7aa3e5d55809eeab35958791d1b5b1ffed71dbd9952d45e76868f|2fad4c9e0e4dae3ce7751bd8bf30f61bc2eacbb03f2475dfc1d29d487fd7b258|ff48f985435b142a28e287f412b9d7e28322f878fafe9432013fd7c985f1b3ad|612ae7a7cf148fe97555dc28446eb61ffe36b7633263d42deda9bd8325332cd2|1d6a59f94dea7973b4d4e17cfe27c6403c9a91f445811dee877e2473c94afca2|09fb2ad0907e41ddaf7f72f3a4da618d80132fd2541f3db137e669592632e201|ce528fb82e1d174dc7d942845b2e70fa0df6c6f65eedcc06702417ea4ee8ddaf|3f1d29f4c860cef3e5c46d5c69e231611df924c199bff1c4ed2c6bba270255d1|d2273005f6db7a4b4729a2bb8b98cef1de504a769a84e0907c69e14708d8bb7b ) ;;
     *) echo "hub.py 版本不符，未修改"; exit 1 ;;
 esac
 case "$(hash dispatch.py)" in
@@ -29,7 +29,7 @@ echo "备份目录：$backup"
 for name in dispatch.py hub.py panel.html panel.js; do
     wget -O "$backup/$name.new" "$base/$name"
 done
-[[ $(hash "$backup/hub.py.new") == f2dced0c352214314bc921639f432780357ac21eb3f7665719681d20b594dbf5 && $(hash "$backup/dispatch.py.new") == 33321cd5e0b7e7cad09bff862371a3b77226b48cd8ccef7fdfff272ee6d43316 && $(hash "$backup/panel.html.new") == 5834debf4554b05c7774ca022039285eac0dff9955748898794b16374f397f81 && $(hash "$backup/panel.js.new") == 4f757441b107af8c05bffdc59865f24eb3f87d98b03416493db574c3ff18a58b ]] || { echo '校验失败，未修改'; exit 1; }
+[[ $(hash "$backup/hub.py.new") == 89fc1aafa6f2691521c383ad32ca22be03619f2d0298c2dbd8ae0966fd9d608f && $(hash "$backup/dispatch.py.new") == 33321cd5e0b7e7cad09bff862371a3b77226b48cd8ccef7fdfff272ee6d43316 && $(hash "$backup/panel.html.new") == 5834debf4554b05c7774ca022039285eac0dff9955748898794b16374f397f81 && $(hash "$backup/panel.js.new") == 4f757441b107af8c05bffdc59865f24eb3f87d98b03416493db574c3ff18a58b ]] || { echo '校验失败，未修改'; exit 1; }
 py=/usr/bin/python3
 if [[ -x venv/bin/python ]]; then py=venv/bin/python; fi
 "$py" -B -c 'import sys; [compile(open(f,"rb").read(),f,"exec") for f in sys.argv[1:]]' "$backup"/*.py.new
