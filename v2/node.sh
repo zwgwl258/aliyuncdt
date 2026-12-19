@@ -1,14 +1,37 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
-. /etc/os-release
-[[ $ID == debian && $VERSION_ID == 13 && $EUID == 0 && -d /run/systemd/system ]] || { echo '需要 Debian 13 systemd + root'; exit 1; }
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+[[ $EUID == 0 ]] || { echo '需要 root 权限，请使用 sudo bash 运行安装器'; exit 1; }
+if [[ -r /etc/os-release ]]; then . /etc/os-release; fi
+echo "检测系统：${PRETTY_NAME:-Linux} / $(uname -m)"
+if ! command -v systemctl >/dev/null || [[ $(cat /proc/1/comm 2>/dev/null || true) != systemd ]]; then
+    echo '需要以 systemd 为 PID 1 的 Linux 主机；未检测到运行中的 systemd，无法托管服务'
+    exit 1
+fi
+if command -v apt-get >/dev/null; then pm=apt-get
+elif command -v dnf >/dev/null; then pm=dnf
+elif command -v yum >/dev/null; then pm=yum
+else echo '未找到支持的包管理器：apt-get / dnf / yum'; exit 1
+fi
 app=cdt-node
 for path in /etc/$app.json /var/lib/$app /usr/local/sbin/$app /etc/systemd/system/$app.service; do
     [[ ! -e "$path" ]] || { echo "已存在 $path，拒绝覆盖"; exit 1; }
 done
-export DEBIAN_FRONTEND=noninteractive
-(umask 022; apt-get update && apt-get install -y python3 ca-certificates iproute2 openssl) </dev/null
+install_deps() (
+    set -e
+    umask 022
+    if [[ $pm == apt-get ]]; then
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update
+        apt-get install -y python3 ca-certificates iproute2 openssl
+    else
+        "$pm" install -y python3 ca-certificates iproute openssl
+    fi
+)
+install_deps </dev/null
+/usr/bin/python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3,8) else "节点需要 /usr/bin/python3 3.8 或更新版本")'
+install -d -m 755 /usr/local/sbin
 tmp=$(mktemp /usr/local/sbin/.cdt-XXXXXX)
 trap 'rm -f "$tmp"' EXIT
 cat > "$tmp" <<'PY'
