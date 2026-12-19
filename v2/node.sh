@@ -245,7 +245,7 @@ class Link:
 
     def check(self):
         if not self.ip or self.state=='bad' or time.monotonic()<self.next:return
-        self.next=time.monotonic()+60
+        self.next=time.monotonic()+300
         result=probe()
         self.misses=self.misses+1 if result=='fail' else 0
         self.state='bad' if self.misses>=3 else ('ok' if result=='ok' else 'unknown')
