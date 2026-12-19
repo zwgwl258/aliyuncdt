@@ -36,6 +36,17 @@ def init(db):
     if 'bbr' not in columns:
         db.execute('ALTER TABLE nodes ADD COLUMN bbr INTEGER')
 
+    if 'old_ip' not in columns:
+        db.execute('ALTER TABLE nodes ADD COLUMN old_ip TEXT')
+
+def move(db,row,ip):
+    if db.execute("SELECT 1 FROM nodes WHERE id!=? AND phase!='retired' AND (ip=? OR old_ip=?)",
+                  (row['id'],ip,ip)).fetchone():return False
+    if row['old_ip'] and ip!=row['old_ip']:return False
+    old=None if row['phase']=='waiting' else row['ip']
+    db.execute('UPDATE nodes SET ip=?,old_ip=? WHERE id=?',(ip,old,row['id']))
+    return True
+
 def pool(db):
     return db.execute("SELECT * FROM nodes WHERE phase IN ('adding','live','removing') ORDER BY id").fetchall()
 
@@ -56,7 +67,7 @@ def refresh(db,c,now=None):
     # Never delete an IP match without the exact ID returned on creation.
     # A pending operation reserves its slot even while DNSPod indexing lags.
     ny=c.get('ny_enabled',False)
-    eligible=[r for r in active if r['phase']!='removing' and now-r['seen']<180
+    eligible=[r for r in active if r['phase']!='removing' and not (r['old_ip'] and r['failures']>=3) and now-r['seen']<180
               and r['used']<180*GB and r['cycle']==cycle and (not ny or r['ny'] in ('ready','running'))]
     keep={r['id'] for r in eligible[:c['limit']]}
     for row in active:
@@ -68,6 +79,25 @@ def refresh(db,c,now=None):
         if leave:
             db.execute("UPDATE nodes SET phase='removing' WHERE id=?",(i,))
         try:
+            if row['old_ip']:
+                record=records.get(rid)
+                if record and record['Value'] not in (ip,row['old_ip']):
+                    raise RuntimeError('记录归属变化，请人工核对')
+                if leave:
+                    if record:matches=[rid]
+                    elif any(v['Value']==row['old_ip'] for v in records.values()):
+                        raise RuntimeError('原地址记录归属待确认')
+                else:
+                    if not record or record['Status'].upper()!='ENABLE' or any(k!=rid for k in matches):
+                        raise RuntimeError('换址记录缺失、禁用或冲突')
+                    if record['Value']!=ip:
+                        dnspod.api(c,'ModifyRecord',RecordId=rid,SubDomain=c['sub'],RecordType='A',
+                                   RecordLine='默认',RecordLineId='0',Value=ip,TTL=c['ttl'])
+                        record=dnspod.records(c).get(rid)
+                        if not record or record['Value']!=ip or record['Status'].upper()!='ENABLE':
+                            raise RuntimeError('换址回查未确认')
+                    db.execute("UPDATE nodes SET phase='live',old_ip=NULL,failures=0,checked=?,note='' WHERE id=?",(now,i))
+                    continue
             if rid in records and rid not in matches:
                 raise RuntimeError('记录归属变化，请人工核对')
             if leave:
@@ -79,8 +109,9 @@ def refresh(db,c,now=None):
                     raise RuntimeError('存在非本系统记录')
                 elif row['attempted'] and now-row['attempted']<45 and rid is None:
                     continue
-                db.execute("""UPDATE nodes SET phase='waiting',rid=NULL,failures=0,
-                    note='',checked=?,attempted=0 WHERE id=?""",(now,i))
+                db.execute("""UPDATE nodes SET phase='waiting',rid=NULL,old_ip=NULL,
+                    failures=CASE WHEN old_ip IS NOT NULL AND failures>=3 THEN 3 ELSE 0 END,
+                    note=CASE WHEN old_ip IS NOT NULL AND failures>=3 THEN '换址失败，本月暂停' ELSE '' END,checked=?,attempted=0 WHERE id=?""",(now,i))
                 continue
             if rid in matches and records[rid]['Status'].upper()=='ENABLE':
                 db.execute("UPDATE nodes SET phase='live',failures=0,checked=?,note='' WHERE id=?",(now,i))
@@ -100,7 +131,7 @@ def refresh(db,c,now=None):
     vacant=c['limit']-reserved
     if vacant<=0:return
     ips={v['Value'] for v in records.values()}
-    queue=db.execute(f"""SELECT * FROM nodes WHERE phase='waiting' AND seen>?
+    queue=db.execute(f"""SELECT * FROM nodes WHERE phase='waiting' AND failures<3 AND seen>?
         AND cycle=? AND used<? AND (?=0 OR ny IN ('ready','running')) ORDER BY {QUEUE_ORDER} LIMIT ?""",(now-180,cycle,180*GB,ny,vacant+len(ips))).fetchall()
     for row in queue:
         if vacant<=0:break

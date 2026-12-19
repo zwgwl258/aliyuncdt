@@ -126,6 +126,7 @@ def make_app(root,auth,pin):
         cutoff=now-180
         ny=get(3,{}).get('enabled',False)
         ready=" AND ny IN ('ready','running')" if ny else ''
+        ready+=' AND failures<3'
         totals=db.execute(f"""SELECT count(*),coalesce(sum(seen>?),0),coalesce(sum(phase='live'),0),
               coalesce(sum(phase='waiting' AND seen>? AND cycle=? AND used<?{ready}),0),
               coalesce(sum(CASE WHEN cycle=? THEN used ELSE 0 END),0)
@@ -152,6 +153,7 @@ def make_app(root,auth,pin):
             phase=PHASE[r['phase']]
             if r['phase']=='waiting' and (age>=180 or used is None or used>=180):phase='未解析'
             if ny and r['phase']=='waiting' and r['ny'] not in ('ready','running'):phase='等待 NY'
+            if r['old_ip'] and r['phase']=='live':phase='换址中'
             if r['failures']:phase='同步异常'
             elif r['phase']=='live' and now-r['checked']>150:phase='巡检过期'
             rows.append(dict(id=r['id'],ip=r['ip'],expires=estimated_expiry(r['joined']),online=age<180,age=age,used=used,
@@ -283,6 +285,7 @@ def make_app(root,auth,pin):
             if not isinstance(invite,str) or not hmac.compare_digest(invite.encode(),get(1,'').encode()):raise web.HTTPForbidden()
             if used>=180*d.GB:raise web.HTTPBadRequest()
             if not get(2,None):raise web.HTTPConflict(text='请先配置 DNSPod')
+            if db.execute("SELECT 1 FROM nodes WHERE old_ip=?",(ip,)).fetchone():raise web.HTTPConflict()
             prior=db.execute("SELECT * FROM nodes WHERE ip=? AND phase!='retired'",(ip,)).fetchone()
             if prior and (prior['joined']>now-180 or prior['seen']>now-180 or prior['phase']!='waiting'):raise web.HTTPConflict()
             if prior and prior['cycle']==cycle and prior['used']>used:raise web.HTTPConflict()
@@ -298,8 +301,21 @@ def make_app(root,auth,pin):
                 db.execute('ROLLBACK')
                 raise
             return web.json_response(dict(ip=ip))
-        row=db.execute("SELECT * FROM nodes WHERE token=? AND ip=? AND phase!='retired'",(key,ip)).fetchone()
+        lookup="SELECT * FROM nodes WHERE token=? AND phase!='retired'"
+        row=db.execute(lookup,(key,)).fetchone()
         if not row:raise web.HTTPForbidden()
+        if row['ip']!=ip:
+            async with gate:
+                row=db.execute(lookup,(key,)).fetchone()
+                if not row:raise web.HTTPForbidden()
+                if row['ip']!=ip and not d.move(db,row,ip):raise web.HTTPConflict()
+                row=db.execute(lookup,(key,)).fetchone()
+                now=int(time.time())
+                cycle=d.month(now)
+                wake.set()
+        if row['cycle']!=cycle and row['phase']=='waiting' and row['failures']>=3:
+            db.execute("UPDATE nodes SET failures=0,note='' WHERE id=?",(row['id'],))
+            row=db.execute(lookup,(key,)).fetchone()
         if row['cycle']==cycle:used=max(used,row['used'])
         ny=obj.get('ny','legacy')
         bbr=obj.get('bbr')
@@ -310,8 +326,8 @@ def make_app(root,auth,pin):
         if not row['seen'] or (row['used']<180*d.GB<=used):wake.set()
         stale=row['phase']!='waiting' and now-max(row['checked'],row['attempted'],row['joined'])>180
         settings=get(3,{})
-        reply=dict(status=PHASE[row['phase']],failed=row['failures']>=3 or stale,ny_enabled=bool(settings.get('enabled')))
-        if (reply['ny_enabled'] and ny=='ready' and row['phase']=='live' and row['rid'] is not None
+        reply=dict(status='换址中' if row['old_ip'] else PHASE[row['phase']],failed=row['failures']>=3 or stale,ny_enabled=bool(settings.get('enabled')))
+        if (not row['old_ip'] and reply['ny_enabled'] and ny=='ready' and row['phase']=='live' and row['rid'] is not None
                 and not row['failures'] and row['cycle']==cycle and used<180*d.GB
                 and 0<=now-row['checked']<=60 and 0<row['seen']<=now and now-row['seen']<180):
             reply['ny_start']=dict(token=settings['token'],url=settings['url'])

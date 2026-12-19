@@ -80,6 +80,45 @@ def fleet(root):
     db.close()
     print('PASS: 5000 simulated nodes, queue, replacement, failures and ownership')
 
+def migration(root):
+    db=d.connect(root/'move.db')
+    d.init(db)
+    now=int(time.time())
+    cfg=dict(limit=1,sub='test',ttl=60)
+    for i in (1,2):
+        db.execute('INSERT INTO nodes(ip,token,joined,used,cycle,seen) VALUES (?,?,?,?,?,?)',
+                   (f'10.0.0.{i}',str(i),now-i,85*d.GB,d.month(now),now))
+    def row(i):
+        return db.execute('SELECT * FROM nodes WHERE id=?',(i,)).fetchone()
+    assert d.move(db,row(2),'10.0.0.4') and not row(2)['old_ip']
+    db.execute("UPDATE nodes SET phase='live',rid=17 WHERE id=1")
+    assert not d.move(db,row(1),row(2)['ip'])
+    assert d.move(db,row(1),'10.0.0.3')
+    assert not d.move(db,row(2),'10.0.0.1')
+    records={17:dict(Value='10.0.0.1',Status='ENABLE')}
+    actions=[]
+    def api(c,action,**kw):
+        actions.append(action)
+        assert kw['RecordId']==17
+        if action=='DeleteRecord':records.clear()
+        else:records[17]['Value']=kw['Value']
+    with patch.object(dnspod,'records',side_effect=lambda c:dict(records)),patch.object(dnspod,'api',side_effect=api):
+        d.refresh(db,cfg,now)
+        assert actions==['ModifyRecord'] and records[17]['Value']==row(1)['ip']
+        assert row(1)['rid']==17 and row(1)['phase']=='live' and not row(1)['old_ip']
+        assert row(1)['used']==85*d.GB and row(1)['joined']==now-1
+        assert d.move(db,row(1),'10.0.0.5')
+        with patch.object(dnspod,'api',side_effect=RuntimeError('timeout')):
+            for _ in range(3):d.refresh(db,cfg,now)
+        assert row(1)['failures']==3
+        d.refresh(db,cfg,now)
+        assert not records and row(1)['phase']=='waiting' and row(1)['failures']==3
+        db.execute('UPDATE nodes SET seen=0 WHERE id=2')
+        d.refresh(db,cfg,now)
+        assert not d.pool(db)
+    db.close()
+    print('PASS: move, collision, record identity, cleanup and shutdown latch')
+
 async def panel(root):
     auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
     headers={'Host':'1.1.1.1:8787','Origin':'https://1.1.1.1:8787'}
@@ -130,6 +169,10 @@ async def panel(root):
             sql.execute("UPDATE nodes SET phase='live',rid=123,checked=?",(int(time.time()),))
             assert (await beat('ready'))['ny_start']['token']==fake
             assert 'ny_start' not in await beat('running')
+            with patch.object(hub,'ipv4',return_value='1.0.0.2'):
+                answer=await beat('ready',85*d.GB)
+                assert answer['status']=='换址中' and 'ny_start' not in answer
+                assert tuple(sql.execute('SELECT ip,old_ip,used FROM nodes').fetchone())==('1.0.0.2','1.0.0.1',85*d.GB)
             assert 'ny_start' not in await beat('ready',180*d.GB)
             sql.execute("UPDATE nodes SET phase='waiting',rid=NULL")
             assert 'ny_start' not in await beat('running',180*d.GB)
@@ -158,5 +201,6 @@ async def panel(root):
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
         priority(Path(tmp))
+        migration(Path(tmp))
         fleet(Path(tmp))
         asyncio.run(panel(Path(tmp)))
