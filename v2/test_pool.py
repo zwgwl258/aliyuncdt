@@ -146,6 +146,27 @@ def migration(root):
     db.close()
     print('PASS: move, collision, record identity, cleanup and shutdown latch')
 
+def archive(root):
+    db=d.connect(root/'expiry.db')
+    d.init(db)
+    now=int(d.dt.datetime(2026,2,28,12,tzinfo=d.TZ).timestamp())
+    joined=int(d.dt.datetime(2026,1,31,12,tzinfo=d.TZ).timestamp())
+    for i in range(1,8):
+        db.execute('INSERT INTO nodes(ip,token,joined,seen,cycle,used) VALUES (?,?,?,?,?,?)',
+                   (str(i),str(i),joined+(i==2),now-(86400 if i==3 else 90000),'2026-02',182*d.GB))
+    db.execute("UPDATE nodes SET phase='removing',rid=7 WHERE id=4")
+    db.execute('UPDATE nodes SET joined=0 WHERE id=7')
+    def records(cfg):
+        db.execute('UPDATE nodes SET seen=? WHERE id=6',(now,))
+        return {8:dict(Value='5')}
+    with patch.object(dnspod,'records',side_effect=records):
+        hub.archive_expired(db,{},now)
+        hub.archive_expired(db,{},now)
+    assert [r['id'] for r in db.execute("SELECT * FROM nodes WHERE phase='retired'")]==[1]
+    assert db.execute('SELECT sum(used) FROM nodes WHERE archived_at IS NOT NULL').fetchone()[0]==182*d.GB
+    db.close()
+    print('PASS: month-end, exact 24h, DNS ownership, heartbeat race, archive retention')
+
 async def proxy(root):
     root.mkdir()
     auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
@@ -220,6 +241,9 @@ async def panel(root):
                                 (f'10.0.0.{i}',str(i),used*d.GB,d.month(now),now-age,net))
                 summary=await (await client.get('/data?q=none',headers=login)).json()
                 assert (summary['usable'],summary['remaining'])==(2,325)
+                sql.execute("INSERT INTO nodes(ip,token,used,cycle,phase,archived_at) VALUES ('10.0.0.99','archived',?,?,'retired',?)",(182*d.GB,d.month(now),now))
+                after=await (await client.get('/data',headers=login)).json()
+                assert after['used']==summary['used']+182 and after['total']==summary['total']
                 sql.execute("UPDATE nodes SET seen=? WHERE ip='10.0.0.4'",(now-200,))
                 sql.executemany("INSERT INTO nodes(ip,token,used,cycle,seen,net) VALUES (?,?,?,?,?,'ok')",
                                 [(f'10.0.0.{i}',str(i),0,d.month(now),now) for i in range(5,51)])
@@ -295,6 +319,7 @@ async def panel(root):
 
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
+        archive(Path(tmp))
         priority(Path(tmp))
         migration(Path(tmp))
         fleet(Path(tmp))

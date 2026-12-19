@@ -31,6 +31,8 @@ def init(db):
     """)
 
     columns={r[1] for r in db.execute('PRAGMA table_info(nodes)')}
+    if 'archived_at' not in columns:
+        db.execute('ALTER TABLE nodes ADD COLUMN archived_at INTEGER')
     if 'ny' not in columns:
         db.execute("ALTER TABLE nodes ADD COLUMN ny TEXT NOT NULL DEFAULT 'legacy'")
     if 'bbr' not in columns:

@@ -6,13 +6,33 @@ from jinja2 import Environment, FileSystemLoader
 import dispatch as d
 import dnspod
 
-def estimated_expiry(joined):
-    if not joined:return '—'
+def expiry(joined):
     start=dt.datetime.fromtimestamp(joined,d.TZ)
     year=start.year+(start.month==12)
     month=start.month%12+1
     day=min(start.day,calendar.monthrange(year,month)[1])
-    return start.replace(year=year,month=month,day=day).strftime('%Y-%m-%d %H:%M')
+    return start.replace(year=year,month=month,day=day)
+
+def estimated_expiry(joined):
+    return expiry(joined).strftime('%Y-%m-%d %H:%M') if joined else '—'
+
+def archive_expired(db,cfg,now):
+    candidates=db.execute("""SELECT id,ip,seen,joined FROM nodes
+        WHERE phase='waiting' AND rid IS NULL AND old_ip IS NULL AND joined>0
+        AND max(seen,joined)<?""",(now-86400,)).fetchall()
+    due=[r for r in candidates if expiry(r['joined']).timestamp()<=now]
+    if not due:return
+    # Only dispatch owns DNS deletion. Recheck after the network call in case of a heartbeat.
+    addresses={r['Value'] for r in dnspod.records(cfg).values()}
+    db.execute('BEGIN IMMEDIATE')
+    try:
+        db.executemany("""UPDATE nodes SET phase='retired',archived_at=?
+            WHERE id=? AND ip=? AND seen=? AND phase='waiting' AND rid IS NULL AND old_ip IS NULL""",
+            ((now,r['id'],r['ip'],r['seen']) for r in due if r['ip'] not in addresses))
+        db.execute('COMMIT')
+    except Exception:
+        db.execute('ROLLBACK')
+        raise
 
 ROOT=Path('/var/lib/cdt-hub')
 HERE=Path(__file__).resolve().parent
@@ -136,8 +156,9 @@ def make_app(root,auth,pin):
         ready+=" AND failures<3 AND net='ok'"
         totals=db.execute(f"""SELECT count(*),coalesce(sum(seen>?),0),coalesce(sum(phase='live'),0),
               coalesce(sum(phase='waiting' AND seen>? AND cycle=? AND used<?{ready}),0),
-              coalesce(sum(CASE WHEN cycle=? THEN used ELSE 0 END),0)
-              FROM nodes WHERE phase!='retired'""",(cutoff,cutoff,cycle,180*d.GB,cycle)).fetchone()
+              coalesce(sum(CASE WHEN cycle=? THEN used ELSE 0 END),0)+
+              (SELECT coalesce(sum(used),0) FROM nodes WHERE archived_at IS NOT NULL AND cycle=?)
+              FROM nodes WHERE phase!='retired'""",(cutoff,cutoff,cycle,180*d.GB,cycle,cycle)).fetchone()
         usable,remaining=db.execute(f"""SELECT count(*),coalesce(sum(?-used),0)
               FROM nodes WHERE phase IN ('live','waiting') AND seen>? AND cycle=? AND used<?{ready}""",
               (180*d.GB,cutoff,cycle,180*d.GB)).fetchone()
@@ -371,9 +392,15 @@ def make_app(root,auth,pin):
             reply['ny_start']=dict(token=settings['token'],url=settings['url'])
         return web.json_response(reply)
     async def worker():
+        next_archive=0
         def sync(cfg):
+            nonlocal next_archive
             con=d.connect(path)
-            try:d.refresh(con,cfg)
+            try:
+                d.refresh(con,cfg)
+                if time.monotonic()>=next_archive:
+                    next_archive=time.monotonic()+3600
+                    archive_expired(con,cfg,int(time.time()))
             finally:con.close()
         while True:
             wake.clear()
