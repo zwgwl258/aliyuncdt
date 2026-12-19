@@ -5,6 +5,9 @@ import dnspod
 
 GB=10**9
 TZ=dt.timezone(dt.timedelta(hours=8))
+# Group by Beijing calendar date, not by the exact registration time.
+QUEUE_ORDER="date(joined,'unixepoch','+8 hours') ASC, used DESC, joined ASC, id ASC"
+
 def month(now):
     return dt.datetime.fromtimestamp(now,TZ).strftime('%Y-%m')
 
@@ -90,8 +93,8 @@ def refresh(db,c,now=None):
     vacant=c['limit']-reserved
     if vacant<=0:return
     ips={v['Value'] for v in records.values()}
-    queue=db.execute("""SELECT * FROM nodes WHERE phase='waiting' AND seen>?
-        AND cycle=? AND used<? ORDER BY id LIMIT ?""",(now-180,cycle,180*GB,vacant+len(ips))).fetchall()
+    queue=db.execute(f"""SELECT * FROM nodes WHERE phase='waiting' AND seen>?
+        AND cycle=? AND used<? ORDER BY {QUEUE_ORDER} LIMIT ?""",(now-180,cycle,180*GB,vacant+len(ips))).fetchall()
     for row in queue:
         if vacant<=0:break
         if row['ip'] in ips:continue

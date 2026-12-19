@@ -5,6 +5,25 @@ from aiohttp.test_utils import TestServer, TestClient
 import dispatch as d
 import hub, dnspod
 
+def priority(root):
+    db=d.connect(root/'priority.db')
+    d.init(db)
+    midnight=int(d.dt.datetime(2026,2,1,tzinfo=d.TZ).timestamp())
+    assert d.month(midnight-1)=='2026-01' and d.month(midnight)=='2026-02'
+    now=midnight+600
+    # Beijing midnight crosses a registration day while UTC is still Jan 31.
+    rows=[(-3600,10),(-1,40),(0,179),(-120,40),(-120,40),(-8000,180)]
+    for i,(offset,gb) in enumerate(rows,1):
+        db.execute('INSERT INTO nodes(ip,token,joined,used,cycle,seen) VALUES (?,?,?,?,?,?)',
+                   (f'10.0.0.{i}',str(i),midnight+offset,gb*d.GB,d.month(now),now))
+    db.execute("UPDATE nodes SET cycle='2026-01',used=170000000000 WHERE id=6")
+    cfg=dict(limit=4,sub='test',ttl=60)
+    with patch.object(dnspod,'records',return_value={}),patch.object(dnspod,'api',return_value={'RecordId':1}) as create:
+        d.refresh(db,cfg,now)
+        assert [call.kwargs['Value'] for call in create.call_args_list]==[f'10.0.0.{i}' for i in (4,5,2,1)]
+    db.close()
+    print('PASS: Beijing date, usage, registration time, ID and month boundary')
+
 def fleet(root):
     db=d.connect(root/'test.db')
     d.init(db)
@@ -88,5 +107,6 @@ async def panel(root):
 
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
+        priority(Path(tmp))
         fleet(Path(tmp))
         asyncio.run(panel(Path(tmp)))

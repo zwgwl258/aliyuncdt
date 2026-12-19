@@ -119,7 +119,8 @@ def make_app(root,auth,pin):
         try:page=max(1,min(pages,int(req.query.get('page',1))))
         except ValueError:page=1
         rows=[]
-        for r in db.execute('SELECT * FROM nodes'+cond+" ORDER BY CASE phase WHEN 'live' THEN 0 WHEN 'adding' THEN 1 WHEN 'removing' THEN 2 ELSE 3 END,id LIMIT 50 OFFSET ?",args+[(page-1)*50]):
+        order=d.QUEUE_ORDER if tab=='waiting' else "CASE phase WHEN 'live' THEN 0 WHEN 'adding' THEN 1 WHEN 'removing' THEN 2 ELSE 3 END,id"
+        for r in db.execute('SELECT * FROM nodes'+cond+' ORDER BY '+order+' LIMIT 50 OFFSET ?',args+[(page-1)*50]):
             age=now-r['seen']
             used=r['used']/d.GB if r['cycle']==cycle else None
             phase=PHASE[r['phase']]
