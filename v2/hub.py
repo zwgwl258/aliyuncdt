@@ -17,8 +17,8 @@ def estimated_expiry(joined):
 ROOT=Path('/var/lib/cdt-hub')
 HERE=Path(__file__).resolve().parent
 TEMPLATE=Environment(loader=FileSystemLoader(HERE),autoescape=True).get_template('panel.html')
-NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/f3d04b143c42422d5ef469b392535584469a73c5/v2/node.sh'
-DIGEST='15d165b856055c648fc28139c48034bfbdaf78fe32f103b05747c5216a81179a'
+NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/6297023f158e5676861a16a194d18284f2352827/v2/node.sh'
+DIGEST='01a263a14ba51f2039a9e0e34e40865be1347ffc2ff9c1917bca05d162e8fc89'
 PHASE={'waiting':'候补','live':'已解析','adding':'加入中','removing':'退出中','retired':'已归档'}
 
 NY_LABEL={'legacy':'待升级','absent':'未安装','installing':'安装中','ready':'已就绪','running':'运行中','error':'异常'}
