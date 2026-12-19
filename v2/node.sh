@@ -20,7 +20,7 @@ if [[ ${1:-} == --upgrade ]]; then
     upgrade=1
     [[ -s /etc/cdt-node.json && -s /var/lib/cdt-node/state.json && -x /usr/local/sbin/cdt-node && -f /etc/systemd/system/cdt-node.service ]] || { echo '未发现完整 V2 节点'; exit 1; }
     case "$(sha256sum /usr/local/sbin/cdt-node | cut -d' ' -f1)" in
-        b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|486198c9e50b593369039035574b522cbdb3a39e4825275306a6d90121575134|36f71dfae2502371c184dc80ba9f4d1d69f88cf6b0228f103e4b0d1a5a88a092|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
+        b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|96a476747f97108b9aa4005826eb1a84aeccaacc322a69a951592059c85f7d56|486198c9e50b593369039035574b522cbdb3a39e4825275306a6d90121575134|36f71dfae2502371c184dc80ba9f4d1d69f88cf6b0228f103e4b0d1a5a88a092|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
         *) echo '节点版本不同或已升级，未修改'; exit 1 ;;
     esac
 else
@@ -245,8 +245,9 @@ class Link:
 
     def check(self):
         if not self.ip or self.state=='bad' or time.monotonic()<self.next:return
-        self.next=time.monotonic()+300
+        started=time.monotonic()
         result=probe()
+        self.next=started+(30 if result=='fail' else 300)
         self.misses=self.misses+1 if result=='fail' else 0
         self.state='bad' if self.misses>=3 else ('ok' if result=='ok' else 'unknown')
 
