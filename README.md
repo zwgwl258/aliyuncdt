@@ -2,6 +2,14 @@
 
 Linux / systemd，HTTPS 登录面板、共用接入命令、独立节点身份、候补队列、DNSPod 轮换与本地流量保护。面板和节点上报共用 **TCP 8787**，不用 SSH 转发。v2 不使用旧版的 8443 协议。
 
+## 已部署 V2 的管理机更新候补排序
+
+只在管理机执行。校验版本并备份后会短暂重启 cdt-hub，需要重新登录。节点端无需更新。
+
+```bash
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/44c1301bc1cfa2c2caad4309651061fcf6a25490/v2/upgrade-queue.sh && echo "4f159b43db563068ea7daf760443b3ff83149e625e48441c19dbf6bc7d20668f  $f" | sha256sum -c - && bash "$f")
+```
+
 ## 新管理机一键安装
 
 安装器不再限制 Debian 13。需 root、systemd 作为 PID 1、wget 和 APT/DNF/YUM。推荐 Debian 12/13、Ubuntu 22.04/24.04。管理端需 Python 3.9+，RPM 系统在默认解释器过旧时尝试安装 Python 3.11，并用独立 venv 从 PyPI 安装依赖，取决于软件源和网络。节点需系统 Python 3.8+。未在所有发行版上实测。
@@ -9,7 +17,7 @@ Linux / systemd，HTTPS 登录面板、共用接入命令、独立节点身份�
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/1dc15b3e3290a51dedc11ca8039fb5142476d7d3/v2/manager.sh && echo "3c850dfdc2417b47efc77632705deffa5226e47a30e2d60bb18252aa5d5cecb4  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/44c1301bc1cfa2c2caad4309651061fcf6a25490/v2/manager.sh && echo "ca712edac6f09cfeb551bfadee78646acec5c06f9d0aedad9fd0d20800427b1d  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
@@ -19,7 +27,7 @@ Linux / systemd，HTTPS 登录面板、共用接入命令、独立节点身份�
 
 ### 调度与故障行为
 
-- 管理端用 SQLite WAL 保存节点和配置，统一巡检该主机记录，不为每个候补节点调用 DNS API。在线、当月未到 180 GB 的节点按登记顺序补位；默认同时解析 10 台，可设 0–10。仅移除已记录的匹配 ID 和 IP。删除未确认时保留名额，DNS 索引延迟、解析缓存及冲突记录可能延迟补位。若新增响应丢失产生未知 ID，请到 DNSPod 核对，不自动接管。
+- 管理端用 SQLite WAL 保存节点和配置，统一巡检该主机记录，不为每个候补节点调用 DNS API。在线、当月未到 180 GB 的节点按北京时间注册日期从早到晚补位。同一天注册的，优先使用本月已用流量多的节点；流量相同则按注册时间、ID 升序。面板选择「在线候补」查看队列。仅补空位，不抢占已有解析，每月 1 日仍按北京时间清零；默认同时解析 10 台，可设 0–10。仅移除已记录的匹配 ID 和 IP。删除未确认时保留名额，DNS 索引延迟、解析缓存及冲突记录可能延迟补位。若新增响应丢失产生未知 ID，请到 DNSPod 核对，不自动接管。
 - 节点约 30 秒心跳，每秒本地检查。180 GB 起退出并计时，190 GB 或满 15 分钟先到即请求关机。失联 180 秒管理端尝试清理。上报连续 3 次失败、收到连续 3 次 DNS 同步错误、巡检过期或本地统计失败也可能提前关机。**管理端故障可能导致所有节点停机，含候补。** 计划维护前妥善安排业务与节点。
 - 候补机保持运行，必须预先部署好业务。系统不创建、购买、开机或销毁云主机；需自行持续提供新节点。已失联记录保留，同月同 IP 再注册不能降低已上报用量。北京时间跨月重计。200 GB 是预期额度，余量按 190 GB 关机线算。网卡 TX、缓存、关机延迟和云计费差异意味着不能保证账单不超额。
 - 保存前确认密钥、域名与额度。修改主机名或 TTL 前先将目标调为 0 并等待清退，再更改配置。设为 0 会移除解析，不会停止业务进程。
