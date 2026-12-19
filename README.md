@@ -8,12 +8,14 @@ Linux / systemd，HTTPS 登录面板、共用接入命令、独立节点身份�
 
 IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检测，100% 丢包后每 30 秒复检，恢复后回到 300 秒。检测命令： `ping -c 5 -W 2 -i 0.2 baidu.com`，连续三轮 100% 丢包则停止托管 NY、退出解析并锁定原 IP。手动换公网出口后重新检测，正常才恢复排队。检测错误或旧节点显示未知，不新增解析。请先升级管理端，再升级候补和在用节点；建议先小批量验证。
 
+可用总额度按当前符合条件的在线已解析及候补节点数 × 180 GB 计算，剩余流量逐台扣减本月上报用量，不受分页或搜索影响。
+
 ## 已有 V2 管理端和节点升级 NY 联动
 
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/b9d25faf294a6bd4b06b282c321490869f3bb133/v2/upgrade-ny.sh && echo "565bacb3c544d79e969d9e48f04c6635f30da904abd656d82184063e1de25cdf  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/6440c86c6383692f4e149b221927da23fe7def9e/v2/upgrade-ny.sh && echo "6f0ccbf57ffed1241cb88365318a589024cfe4ea6f1dbf0d688749bad502fbfd  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
@@ -40,7 +42,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/b9d25faf294a6bd4b06b282c321490869f3bb133/v2/manager.sh && echo "db0c5ebeef907afcd4f5c1e696f6998e8fa2a8de2bcac87fe9ee4a44224e3772  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/6440c86c6383692f4e149b221927da23fe7def9e/v2/manager.sh && echo "e4d97c8eece264b027c0ecc5bd84692012294f59a19e819022332890b7219c61  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
