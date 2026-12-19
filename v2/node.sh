@@ -20,7 +20,7 @@ if [[ ${1:-} == --upgrade ]]; then
     upgrade=1
     [[ -s /etc/cdt-node.json && -s /var/lib/cdt-node/state.json && -x /usr/local/sbin/cdt-node && -f /etc/systemd/system/cdt-node.service ]] || { echo '未发现完整 V2 节点'; exit 1; }
     case "$(sha256sum /usr/local/sbin/cdt-node | cut -d' ' -f1)" in
-        b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|96a476747f97108b9aa4005826eb1a84aeccaacc322a69a951592059c85f7d56|486198c9e50b593369039035574b522cbdb3a39e4825275306a6d90121575134|36f71dfae2502371c184dc80ba9f4d1d69f88cf6b0228f103e4b0d1a5a88a092|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
+        b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|96a476747f97108b9aa4005826eb1a84aeccaacc322a69a951592059c85f7d56|3acabce8664bcb7cb06542219ada72a757d2a0b7d1512b6d71c051225ccb8b17|486198c9e50b593369039035574b522cbdb3a39e4825275306a6d90121575134|36f71dfae2502371c184dc80ba9f4d1d69f88cf6b0228f103e4b0d1a5a88a092|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
         *) echo '节点版本不同或已升级，未修改'; exit 1 ;;
     esac
 else
@@ -310,11 +310,16 @@ def setup():
 def heartbeat(c,s,wake,failed,health):
     errors=0
     ny=NY(wake)
+    try:
+        if active():ny.status='running'
+    except (OSError,sp.SubprocessError):
+        ny.status='error'
     link=Link()
     while True:
         health['tick']=time.monotonic()
         wake.clear()
         used=s['used']
+        grace=None
         try:
             link.check()
             stopped=False
@@ -334,7 +339,12 @@ def heartbeat(c,s,wake,failed,health):
                 return
             errors=0
             s['dns']=ans['status']
-            if link.state!='bad':ny.apply(ans,s)
+            if link.state!='bad':
+                grace=ans.get('ny_grace')
+                if grace==0 and s['start'] is None and s['used']<180*GB:
+                    if stop_ny(ny):wake.set()
+                else:
+                    ny.apply(ans,s)
         except Exception as e:
             errors+=1
             s['dns']=f'心跳或DNS异常 {errors}/3: {e}'
@@ -345,6 +355,7 @@ def heartbeat(c,s,wake,failed,health):
         delay=15 if errors else 27+secrets.randbelow(7)
         if not errors and link.ip and link.state!='bad':
             delay=min(delay,max(0,link.next-time.monotonic()))
+        if grace and grace>0:delay=min(delay,grace)
         wake.wait(delay)
 
 def run(c,s):
