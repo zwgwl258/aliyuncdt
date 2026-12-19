@@ -17,8 +17,8 @@ def estimated_expiry(joined):
 ROOT=Path('/var/lib/cdt-hub')
 HERE=Path(__file__).resolve().parent
 TEMPLATE=Environment(loader=FileSystemLoader(HERE),autoescape=True).get_template('panel.html')
-NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/7ea18575386d5bc416c92e2e9a599a9609f7210e/v2/node.sh'
-DIGEST='f190b9a6af8c2c0f200556f3efc2a7e95ec6018e91d7201ac51ca6eae0b66fe5'
+NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/f3d04b143c42422d5ef469b392535584469a73c5/v2/node.sh'
+DIGEST='15d165b856055c648fc28139c48034bfbdaf78fe32f103b05747c5216a81179a'
 PHASE={'waiting':'候补','live':'已解析','adding':'加入中','removing':'退出中','retired':'已归档'}
 
 NY_LABEL={'legacy':'待升级','absent':'未安装','installing':'安装中','ready':'已就绪','running':'运行中','error':'异常'}
@@ -126,7 +126,7 @@ def make_app(root,auth,pin):
         cutoff=now-180
         ny=get(3,{}).get('enabled',False)
         ready=" AND ny IN ('ready','running')" if ny else ''
-        ready+=' AND failures<3'
+        ready+=" AND failures<3 AND net='ok'"
         totals=db.execute(f"""SELECT count(*),coalesce(sum(seen>?),0),coalesce(sum(phase='live'),0),
               coalesce(sum(phase='waiting' AND seen>? AND cycle=? AND used<?{ready}),0),
               coalesce(sum(CASE WHEN cycle=? THEN used ELSE 0 END),0)
@@ -156,7 +156,8 @@ def make_app(root,auth,pin):
             if r['old_ip'] and r['phase']=='live':phase='换址中'
             if r['failures']:phase='同步异常'
             elif r['phase']=='live' and now-r['checked']>150:phase='巡检过期'
-            rows.append(dict(id=r['id'],ip=r['ip'],expires=estimated_expiry(r['joined']),online=age<180,age=age,used=used,
+            if r['net']=='bad' and r['phase']=='waiting':phase='等待换 IP'
+            rows.append(dict(net=r['net'],id=r['id'],ip=r['ip'],expires=estimated_expiry(r['joined']),online=age<180,age=age,used=used,
                         left=None if used is None else max(0,190-used),phase=phase,note=r['note'],ny=NY_LABEL.get(r['ny'],'未知'),bbr=r['bbr']))
         cfg=get(2,{})
         return dict(rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,
@@ -304,6 +305,8 @@ def make_app(root,auth,pin):
         lookup="SELECT * FROM nodes WHERE token=? AND phase!='retired'"
         row=db.execute(lookup,(key,)).fetchone()
         if not row:raise web.HTTPForbidden()
+        net=obj.get('net','unknown')
+        if net not in ('ok','bad','unknown'):raise web.HTTPBadRequest()
         if row['ip']!=ip:
             async with gate:
                 row=db.execute(lookup,(key,)).fetchone()
@@ -321,13 +324,15 @@ def make_app(root,auth,pin):
         bbr=obj.get('bbr')
         if not isinstance(ny,str) or ny not in NY_LABEL or (bbr is not None and type(bbr)!=bool):
             raise web.HTTPBadRequest()
-        db.execute('UPDATE nodes SET seen=?,used=?,cycle=?,ny=?,bbr=? WHERE id=?',(now,used,cycle,ny,bbr,row['id']))
-        if ny!=row['ny']:wake.set()
+        if obj.get('probe_ip')!=ip:net='unknown'
+        if row['net']=='bad':net='bad'
+        db.execute('UPDATE nodes SET seen=?,used=?,cycle=?,ny=?,bbr=?,net=? WHERE id=?',(now,used,cycle,ny,bbr,net,row['id']))
+        if ny!=row['ny'] or net!=row['net']:wake.set()
         if not row['seen'] or (row['used']<180*d.GB<=used):wake.set()
         stale=row['phase']!='waiting' and now-max(row['checked'],row['attempted'],row['joined'])>180
         settings=get(3,{})
-        reply=dict(status='换址中' if row['old_ip'] else PHASE[row['phase']],failed=row['failures']>=3 or stale,ny_enabled=bool(settings.get('enabled')))
-        if (not row['old_ip'] and reply['ny_enabled'] and ny=='ready' and row['phase']=='live' and row['rid'] is not None
+        reply=dict(ip=ip,blocked=net=='bad',status='IP 异常，等待换址' if net=='bad' else '换址中' if row['old_ip'] else PHASE[row['phase']],failed=row['failures']>=3 or stale,ny_enabled=bool(settings.get('enabled')))
+        if (net=='ok' and not row['old_ip'] and reply['ny_enabled'] and ny=='ready' and row['phase']=='live' and row['rid'] is not None
                 and not row['failures'] and row['cycle']==cycle and used<180*d.GB
                 and 0<=now-row['checked']<=60 and 0<row['seen']<=now and now-row['seen']<180):
             reply['ny_start']=dict(token=settings['token'],url=settings['url'])

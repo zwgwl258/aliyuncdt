@@ -16,7 +16,7 @@ def priority(root):
     # Beijing midnight crosses a registration day while UTC is still Jan 31.
     rows=[(-3600,10),(-1,40),(0,179),(-120,40),(-120,40),(-8000,180)]
     for i,(offset,gb) in enumerate(rows,1):
-        db.execute('INSERT INTO nodes(ip,token,joined,used,cycle,seen) VALUES (?,?,?,?,?,?)',
+        db.execute("INSERT INTO nodes(ip,token,joined,used,cycle,seen,net) VALUES (?,?,?,?,?,?,'ok')",
                    (f'10.0.0.{i}',str(i),midnight+offset,gb*d.GB,d.month(now),now))
     db.execute("UPDATE nodes SET cycle='2026-01',used=170000000000 WHERE id=6")
     cfg=dict(limit=4,sub='test',ttl=60)
@@ -30,7 +30,7 @@ def fleet(root):
     db=d.connect(root/'test.db')
     d.init(db)
     now=int(time.time())
-    db.executemany("INSERT INTO nodes(ip,token,used,cycle,seen) VALUES (?,?,?,?,?)",
+    db.executemany("INSERT INTO nodes(ip,token,used,cycle,seen,net) VALUES (?,?,?,?,?,'ok')",
                    ((f'10.1.{i//256}.{i%256}',str(i),0,d.month(now),now) for i in range(5000)))
     cfg=dict(limit=10,sub='test',ttl=60)
     records={}
@@ -70,6 +70,17 @@ def fleet(root):
         sync()
         assert list(records)==[800]
         records.clear()
+        db.execute("UPDATE nodes SET net='unknown'")
+        db.execute("UPDATE nodes SET net='ok' WHERE id IN (14,15)")
+        cfg['limit']=1
+        sync();sync()
+        first=d.pool(db)[0]['id']
+        db.execute("UPDATE nodes SET net='bad' WHERE id=?",(first,))
+        sync();sync();sync()
+        assert len(records)==1 and d.pool(db)[0]['id']!=first
+        cfg['limit']=0
+        sync()
+        db.execute("UPDATE nodes SET net='ok'")
         cfg.update(ny_enabled=True,limit=2)
         db.execute("UPDATE nodes SET ny='ready' WHERE id=14")
         sync();sync()
@@ -86,7 +97,7 @@ def migration(root):
     now=int(time.time())
     cfg=dict(limit=1,sub='test',ttl=60)
     for i in (1,2):
-        db.execute('INSERT INTO nodes(ip,token,joined,used,cycle,seen) VALUES (?,?,?,?,?,?)',
+        db.execute("INSERT INTO nodes(ip,token,joined,used,cycle,seen,net) VALUES (?,?,?,?,?,?,'ok')",
                    (f'10.0.0.{i}',str(i),now-i,85*d.GB,d.month(now),now))
     def row(i):
         return db.execute('SELECT * FROM nodes WHERE id=?',(i,)).fetchone()
@@ -143,7 +154,7 @@ async def panel(root):
             assert 'TEST-SECRET' not in await (await client.get('/?view=setup',headers=login)).text()
             html=await (await client.get('/?view=join',headers=login)).text()
             invite=re.search(r'([0-9a-f]{64}) 0(?![0-9a-f])',html)[1]
-            payload=dict(token='b'*64,used=0)
+            payload=dict(token='b'*64,used=0,net='ok',probe_ip='1.0.0.1')
             assert (await client.post('/api/join',headers=headers,json=payload)).status==403
             assert (await client.post('/api/join',headers=headers,json=dict(payload,invite=invite))).status==200
             assert (await client.post('/api/beat',headers=headers,json=payload)).status==200
@@ -174,9 +185,19 @@ async def panel(root):
                 assert answer['status']=='换址中' and 'ny_start' not in answer
                 assert tuple(sql.execute('SELECT ip,old_ip,used FROM nodes').fetchone())==('1.0.0.2','1.0.0.1',85*d.GB)
             assert 'ny_start' not in await beat('ready',180*d.GB)
-            sql.execute("UPDATE nodes SET phase='waiting',rid=NULL")
+            sql.execute("UPDATE nodes SET phase='waiting',rid=NULL,old_ip=NULL")
             assert 'ny_start' not in await beat('running',180*d.GB)
             assert fake not in await (await client.get('/data',headers=login)).text()
+            payload['net']='bad'
+            assert (await beat('ready',180*d.GB))['blocked']
+            payload['net']='ok'
+            assert (await beat('ready',180*d.GB))['blocked']
+            with patch.object(hub,'ipv4',return_value='1.0.0.3'):
+                assert not (await beat('ready',180*d.GB))['blocked']
+                assert sql.execute('SELECT net FROM nodes').fetchone()[0]=='unknown'
+                payload['probe_ip']='1.0.0.3'
+                await beat('ready')
+                assert tuple(sql.execute('SELECT net,used FROM nodes').fetchone())==('ok',180*d.GB)
             sql.close()
             change=dict(current='testing',new='local-test-credential',confirm='local-test-credential')
             async def submit(h,data):

@@ -39,12 +39,17 @@ def init(db):
     if 'old_ip' not in columns:
         db.execute('ALTER TABLE nodes ADD COLUMN old_ip TEXT')
 
+    if 'net' not in columns:
+        db.execute("ALTER TABLE nodes ADD COLUMN net TEXT NOT NULL DEFAULT 'unknown'")
+
 def move(db,row,ip):
     if db.execute("SELECT 1 FROM nodes WHERE id!=? AND phase!='retired' AND (ip=? OR old_ip=?)",
                   (row['id'],ip,ip)).fetchone():return False
     if row['old_ip'] and ip!=row['old_ip']:return False
     old=None if row['phase']=='waiting' else row['ip']
-    db.execute('UPDATE nodes SET ip=?,old_ip=? WHERE id=?',(ip,old,row['id']))
+    db.execute("""UPDATE nodes SET ip=?,old_ip=?,net='unknown',
+                phase=CASE WHEN net='bad' AND phase!='waiting' THEN 'removing' ELSE phase END
+                WHERE id=?""",(ip,old,row['id']))
     return True
 
 def pool(db):
@@ -67,7 +72,7 @@ def refresh(db,c,now=None):
     # Never delete an IP match without the exact ID returned on creation.
     # A pending operation reserves its slot even while DNSPod indexing lags.
     ny=c.get('ny_enabled',False)
-    eligible=[r for r in active if r['phase']!='removing' and not (r['old_ip'] and r['failures']>=3) and now-r['seen']<180
+    eligible=[r for r in active if r['net']!='bad' and r['phase']!='removing' and not (r['old_ip'] and r['failures']>=3) and now-r['seen']<180
               and r['used']<180*GB and r['cycle']==cycle and (not ny or r['ny'] in ('ready','running'))]
     keep={r['id'] for r in eligible[:c['limit']]}
     for row in active:
@@ -131,7 +136,7 @@ def refresh(db,c,now=None):
     vacant=c['limit']-reserved
     if vacant<=0:return
     ips={v['Value'] for v in records.values()}
-    queue=db.execute(f"""SELECT * FROM nodes WHERE phase='waiting' AND failures<3 AND seen>?
+    queue=db.execute(f"""SELECT * FROM nodes WHERE phase='waiting' AND net='ok' AND failures<3 AND seen>?
         AND cycle=? AND used<? AND (?=0 OR ny IN ('ready','running')) ORDER BY {QUEUE_ORDER} LIMIT ?""",(now-180,cycle,180*GB,ny,vacant+len(ips))).fetchall()
     for row in queue:
         if vacant<=0:break
@@ -146,7 +151,7 @@ def refresh(db,c,now=None):
 def create(db,c,row,now):
     i=row['id']
     fresh=db.execute('SELECT * FROM nodes WHERE id=?',(i,)).fetchone()
-    if (fresh['used']>=180*GB or now-fresh['seen']>=180 or
+    if (fresh['net']!='ok' or fresh['used']>=180*GB or now-fresh['seen']>=180 or
             (c.get('ny_enabled') and fresh['ny'] not in ('ready','running'))):
         db.execute("UPDATE nodes SET phase='waiting' WHERE id=?",(i,))
         return

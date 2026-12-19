@@ -34,10 +34,13 @@ if(el('rows')){
       el('health').textContent=data.message+(data.checked?' · '+ago(data.now-data.checked):'');
       el('health').className=data.message==='巡检运行中'&&data.now-data.checked<150?'green':'orange';
       const rows=el('rows');rows.replaceChildren();
-      if(!data.rows.length)cell(rows.insertRow(),'没有匹配的节点，请检查筛选或前往「接入节点」。').colSpan=10;
+      if(!data.rows.length)cell(rows.insertRow(),'没有匹配的节点，请检查筛选或前往「接入节点」。').colSpan=11;
       for(const r of data.rows){
         const tr=rows.insertRow();
-        cell(tr,'#'+r.id);cell(tr,r.ip);cell(tr,r.online?'在线':'失联',r.online?'green':'red');
+        cell(tr,'#'+r.id);cell(tr,r.ip);
+        const net=r.net==='bad'?'bad':r.online?r.net:'unknown';
+        cell(tr,net==='bad'?'异常':net==='ok'?'正常':'未知',net==='bad'?'red':net==='ok'?'green':'orange');
+        cell(tr,r.online?'在线':'失联',r.online?'green':'red');
         const used=cell(tr,gb(r.used));
         if(r.used!=null){
           const track=document.createElement('div'),bar=document.createElement('i');
