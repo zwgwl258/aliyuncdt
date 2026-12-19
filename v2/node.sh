@@ -19,13 +19,20 @@ upgrade=0
 if [[ ${1:-} == --upgrade ]]; then
     upgrade=1
     [[ -s /etc/cdt-node.json && -s /var/lib/cdt-node/state.json && -x /usr/local/sbin/cdt-node && -f /etc/systemd/system/cdt-node.service ]] || { echo '未发现完整 V2 节点'; exit 1; }
-    [[ $(sha256sum /usr/local/sbin/cdt-node | cut -d' ' -f1) == b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd ]] || { echo '节点版本不同或已升级，未修改'; exit 1; }
+    case "$(sha256sum /usr/local/sbin/cdt-node | cut -d' ' -f1)" in
+        b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
+        *) echo '节点版本不同或已升级，未修改'; exit 1 ;;
+    esac
 else
     for path in /etc/$app.json /var/lib/$app /usr/local/sbin/$app /etc/systemd/system/$app.service; do
         [[ ! -e "$path" ]] || { echo "已存在 $path，拒绝覆盖"; exit 1; }
     done
 fi
-if [[ -e /etc/systemd/system/cdt-ny.service || -d /opt/nyanpass ]] || systemctl cat nyanpass.service >/dev/null 2>&1; then
+ny_unit=/etc/systemd/system/cdt-ny.service
+if [[ -e $ny_unit ]] && { (( !upgrade )) || [[ $(sha256sum "$ny_unit" | cut -d' ' -f1) != fac1aa8e533a06a87b7a8e671895e84bd1f4635bc89b87a37409905b0c824f90 ]]; }; then
+    echo '已有非预期 cdt-ny.service，未覆盖'; exit 1
+fi
+if [[ -d /opt/nyanpass ]] || systemctl cat nyanpass.service >/dev/null 2>&1; then
     echo '发现现有 NY 服务，请先人工核实，避免重复对接；未接管'
     exit 1
 fi
@@ -35,9 +42,10 @@ install_deps() (
     if [[ $pm == apt-get ]]; then
         export DEBIAN_FRONTEND=noninteractive
         apt-get update
-        apt-get install -y python3 ca-certificates iproute2 openssl procps
+        apt-get install -y python3 ca-certificates iproute2 openssl procps curl unzip
     else
-        "$pm" install -y python3 ca-certificates iproute openssl procps-ng
+        "$pm" install -y python3 ca-certificates iproute openssl procps-ng unzip
+        command -v curl >/dev/null || "$pm" install -y curl
     fi
 )
 install_deps </dev/null
@@ -48,7 +56,7 @@ trap 'rm -f "$tmp"' EXIT
 cat > "$tmp" <<'PY'
 #!/usr/bin/python3
 import datetime as dt, hashlib, hmac, ipaddress, json, os, re
-import subprocess as sp, sys, time, urllib.request as download
+import subprocess as sp, sys, time
 from pathlib import Path
 from decimal import Decimal
 
@@ -109,40 +117,55 @@ def shutdown(s,reason):
         time.sleep(5)
 
 
-import platform, zipfile, shutil
+import platform, tempfile
 
 NY_DIR=ROOT/'ny'
 NY_BIN=NY_DIR/'rel_nodeclient'
 ENV_FILE=Path('/run/cdt-node/ny.env')
 BBR=Path('/proc/sys/net/ipv4/tcp_congestion_control')
-ARCHIVES={
-    'x86_64':('amd64','48aad7dcc420614e611c7e60e46b813f956242c971bec7444b40b6e9af15b841'),
-    'aarch64':('arm64','588692357053a753bb4b9ba00ac1ba4bcfacee2d5cdcb656fc1e9babf93f912e'),
-}
+NY_SOURCE='https://dl.nyafw.com'
+INSTALLER_HASH='1e1bf1708bd1f1b1d46e778a3f88d8858202fac9103c2af05961f6b478e1aef2'
+DOWNLOADER_HASH='36ee5b5471e1181226fd7ef7ea0766260fba0ea020fcde09f8e71e06da7c1eef'
+
+def official_script(name,digest):
+    raw=sp.check_output(['curl','-q','--proto','=https','-fLSs','--retry','2',
+                         '--max-time','35',NY_SOURCE+'/download/'+name],timeout=120)
+    if hashlib.sha256(raw).hexdigest()!=digest:
+        raise RuntimeError(name+' 官方脚本版本已变化，停止安装，请更新探针')
+    return raw.decode()
 
 def prepare_ny():
-    arch,digest=ARCHIVES[platform.machine()]
-    url='https://dl.nyafw.com/download/zf-nc20261217/rel_nodeclient_linux_'+arch+'-28a531cb-09de-48f4-bd3e-a973daa23559.zip'
+    # Use only the official architecture selection and download stages.
+    # Its final service registration would enable and start NY before admission.
     NY_DIR.mkdir(mode=0o700,exist_ok=True)
-    archive=NY_DIR/'download.tmp'
-    tmp=NY_DIR/'client.tmp'
-    try:
-        sha=hashlib.sha256()
-        with download.urlopen(url,timeout=20) as source, archive.open('wb') as out:
-            while True:
-                chunk=source.read(1024*256)
-                if not chunk:break
-                if out.tell()+len(chunk)>100_000_000:raise ValueError('NY 下载过大')
-                sha.update(chunk)
-                out.write(chunk)
-        if sha.hexdigest()!=digest:raise ValueError('NY 版本校验失败')
-        with zipfile.ZipFile(archive) as z,z.open('rel_nodeclient') as src,tmp.open('wb') as dst:
-            shutil.copyfileobj(src,dst)
-        tmp.chmod(0o700)
-        tmp.replace(NY_BIN)
-    finally:
-        archive.unlink(missing_ok=True)
-        tmp.unlink(missing_ok=True)
+    installer=official_script('nyanpass-install.sh',INSTALLER_HASH)
+    downloader=official_script('download.sh',DOWNLOADER_HASH)
+    arch=installer.split('#### 判断处理器架构',1)[1].split('#### 重复安装',1)[0]
+    with tempfile.TemporaryDirectory(dir=NY_DIR) as folder:
+        stage=Path(folder)
+        (stage/'download.sh').write_text(downloader,encoding='utf-8')
+        command='set -e\nPRODUCT_EXE=rel_nodeclient\nerror(){ echo "$*" >&2; exit 1; }\n'+arch
+        command+='\nbash download.sh "$DOWNLOAD_HOST" "$PRODUCT"\n'
+        env=dict(PATH='/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+                 HOME=folder,DOWNLOAD_HOST=NY_SOURCE,LANG='C',CURL_FLAGS='--proto =https --retry 2 --max-time 120')
+        with sp.Popen(['bash','-c',command],cwd=folder,env=env,stdin=sp.DEVNULL,
+                      start_new_session=True) as child:
+            try:
+                if child.wait(timeout=480)!=0:raise RuntimeError('官方安装器下载阶段失败')
+            except sp.TimeoutExpired:
+                os.killpg(child.pid,9)
+                raise
+        binary=stage/'rel_nodeclient'
+        if binary.is_symlink() or not binary.is_file():
+            raise RuntimeError('官方压缩包中没有 rel_nodeclient')
+        with binary.open('rb') as f:
+            header=f.read(20)
+        machine={'x86_64':62,'amd64':62,'aarch64':183,'arm64':183}.get(platform.machine())
+        if header[:6]!=b'\x7fELF\x02\x01' or int.from_bytes(header[18:20],'little')!=machine:
+            raise RuntimeError('NY 文件格式或架构不匹配')
+        binary.chmod(0o700)
+        binary.replace(NY_BIN)
+    print('NY 官方安装阶段完成，等待 DNS 回查确认')
 
 def active():
     return sp.run(['systemctl','is-active','--quiet','cdt-ny.service'],timeout=4).returncode==0
@@ -170,7 +193,7 @@ class NY:
             prepare_ny()
             self.status='ready'
         except Exception as exc:
-            print('NY 安装失败',type(exc).__name__)
+            print('NY 安装失败',type(exc).__name__,str(exc) if isinstance(exc,RuntimeError) else '')
             self.retry=time.monotonic()+300
             self.status='error'
         self.wake.set()
@@ -186,7 +209,7 @@ class NY:
                 return
             if active():
                 self.status='running'
-            elif ans.get('ny_start') and s['start'] is None and s['used']<180*GB:
+            elif ans.get('ny_start') and ans.get('status')=='已解析' and not ans.get('failed') and s['start'] is None and s['used']<180*GB:
                 start_ny(ans['ny_start'])
                 self.status='running'
             elif previous=='running' or previous=='error' and time.monotonic()<self.retry:
@@ -313,6 +336,7 @@ PY
 if (( upgrade )); then
     backup=$(mktemp -d /var/lib/cdt-node/backup-XXXXXX)
     cp -p /usr/local/sbin/cdt-node /etc/systemd/system/cdt-node.service "$backup/"
+    if [[ -e $ny_unit ]]; then cp -p "$ny_unit" "$backup/"; fi
     echo "备份：$backup"
 else
     /usr/bin/python3 "$tmp" setup
