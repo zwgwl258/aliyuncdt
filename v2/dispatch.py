@@ -30,6 +30,12 @@ def init(db):
     CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, data TEXT);
     """)
 
+    columns={r[1] for r in db.execute('PRAGMA table_info(nodes)')}
+    if 'ny' not in columns:
+        db.execute("ALTER TABLE nodes ADD COLUMN ny TEXT NOT NULL DEFAULT 'legacy'")
+    if 'bbr' not in columns:
+        db.execute('ALTER TABLE nodes ADD COLUMN bbr INTEGER')
+
 def pool(db):
     return db.execute("SELECT * FROM nodes WHERE phase IN ('adding','live','removing') ORDER BY id").fetchall()
 
@@ -49,8 +55,9 @@ def refresh(db,c,now=None):
         raise
     # Never delete an IP match without the exact ID returned on creation.
     # A pending operation reserves its slot even while DNSPod indexing lags.
+    ny=c.get('ny_enabled',False)
     eligible=[r for r in active if r['phase']!='removing' and now-r['seen']<180
-              and r['used']<180*GB and r['cycle']==cycle]
+              and r['used']<180*GB and r['cycle']==cycle and (not ny or r['ny'] in ('ready','running'))]
     keep={r['id'] for r in eligible[:c['limit']]}
     for row in active:
         i=row['id']
@@ -94,7 +101,7 @@ def refresh(db,c,now=None):
     if vacant<=0:return
     ips={v['Value'] for v in records.values()}
     queue=db.execute(f"""SELECT * FROM nodes WHERE phase='waiting' AND seen>?
-        AND cycle=? AND used<? ORDER BY {QUEUE_ORDER} LIMIT ?""",(now-180,cycle,180*GB,vacant+len(ips))).fetchall()
+        AND cycle=? AND used<? AND (?=0 OR ny IN ('ready','running')) ORDER BY {QUEUE_ORDER} LIMIT ?""",(now-180,cycle,180*GB,ny,vacant+len(ips))).fetchall()
     for row in queue:
         if vacant<=0:break
         if row['ip'] in ips:continue
@@ -108,7 +115,8 @@ def refresh(db,c,now=None):
 def create(db,c,row,now):
     i=row['id']
     fresh=db.execute('SELECT * FROM nodes WHERE id=?',(i,)).fetchone()
-    if fresh['used']>=180*GB or now-fresh['seen']>=180:
+    if (fresh['used']>=180*GB or now-fresh['seen']>=180 or
+            (c.get('ny_enabled') and fresh['ny'] not in ('ready','running'))):
         db.execute("UPDATE nodes SET phase='waiting' WHERE id=?",(i,))
         return
     db.execute("UPDATE nodes SET phase='adding',attempted=?,rid=NULL,checked=? WHERE id=?",(now,now,i))

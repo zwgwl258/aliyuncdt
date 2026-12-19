@@ -8,9 +8,22 @@ import dnspod
 ROOT=Path('/var/lib/cdt-hub')
 HERE=Path(__file__).resolve().parent
 TEMPLATE=Environment(loader=FileSystemLoader(HERE),autoescape=True).get_template('panel.html')
-NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/7298a385a624381c80bb5b21484b9c78c55aece6/v2/node.sh'
-DIGEST='16203fa1206607d6d04e8f1694d4a325bf6ed929543c17aec1c9844d495fb576'
+NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/9da0d485b517d21b7d565ec3e0b816eec5173539/v2/node.sh'
+DIGEST='a48d2af0dd58716b82daf8ee9f94b6bc0ed6d91a0659b082eb1ef307510f10de'
 PHASE={'waiting':'候补','live':'已解析','adding':'加入中','removing':'退出中','retired':'已归档'}
+
+NY_LABEL={'legacy':'待升级','absent':'未安装','installing':'安装中','ready':'已就绪','running':'运行中','error':'异常'}
+
+def parse_ny(command):
+    # Only extract validated fields. Never pass a command string to a shell.
+    from urllib.parse import urlsplit
+    command=command.strip().replace('\\:',':').replace('\\.','.')
+    match=re.fullmatch(r"""bash\s+<\(curl\s+-fLSs\s+https://dl\.nyafw\.com/download/nyanpass-install\.sh\)\s+rel_nodeclient\s+(["'])-t\s+([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})\s+-u\s+(https://[a-zA-Z0-9.-]+(?::[0-9]{1,5})?)/?\1""",command)
+    if not match:raise ValueError()
+    url=urlsplit(match[3])
+    if url.port==0 or len(url.hostname)>253 or not all(re.fullmatch('[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',x) for x in url.hostname.split('.')):
+        raise ValueError()
+    return dict(token=match[2],url=match[3])
 
 def password(text,salt):
     return hashlib.pbkdf2_hmac('sha256',text.encode(),salt.encode(),600000).hex()
@@ -102,8 +115,10 @@ def make_app(root,auth,pin):
         now=int(time.time())
         cycle=d.month(now)
         cutoff=now-180
-        totals=db.execute("""SELECT count(*),coalesce(sum(seen>?),0),coalesce(sum(phase='live'),0),
-              coalesce(sum(phase='waiting' AND seen>? AND cycle=? AND used<?),0),
+        ny=get(3,{}).get('enabled',False)
+        ready=" AND ny IN ('ready','running')" if ny else ''
+        totals=db.execute(f"""SELECT count(*),coalesce(sum(seen>?),0),coalesce(sum(phase='live'),0),
+              coalesce(sum(phase='waiting' AND seen>? AND cycle=? AND used<?{ready}),0),
               coalesce(sum(CASE WHEN cycle=? THEN used ELSE 0 END),0)
               FROM nodes WHERE phase!='retired'""",(cutoff,cutoff,cycle,180*d.GB,cycle)).fetchone()
         q=req.query.get('q','').strip()[:45]
@@ -113,7 +128,9 @@ def make_app(root,auth,pin):
         cond=" WHERE phase!='retired' AND (instr(ip,?) OR cast(id AS TEXT)=?)"+filters.get(tab,'')
         args=[q,q]
         if tab in ('online','offline'):args.append(cutoff)
-        if tab=='waiting':args.extend([cutoff,cycle,180*d.GB])
+        if tab=='waiting':
+            cond+=ready
+            args.extend([cutoff,cycle,180*d.GB])
         count=db.execute('SELECT count(*) FROM nodes'+cond,args).fetchone()[0]
         pages=max(1,(count+49)//50)
         try:page=max(1,min(pages,int(req.query.get('page',1))))
@@ -125,10 +142,11 @@ def make_app(root,auth,pin):
             used=r['used']/d.GB if r['cycle']==cycle else None
             phase=PHASE[r['phase']]
             if r['phase']=='waiting' and (age>=180 or used is None or used>=180):phase='未解析'
+            if ny and r['phase']=='waiting' and r['ny'] not in ('ready','running'):phase='等待 NY'
             if r['failures']:phase='同步异常'
             elif r['phase']=='live' and now-r['checked']>150:phase='巡检过期'
             rows.append(dict(id=r['id'],ip=r['ip'],online=age<180,age=age,used=used,
-                        left=None if used is None else max(0,190-used),phase=phase,note=r['note']))
+                        left=None if used is None else max(0,190-used),phase=phase,note=r['note'],ny=NY_LABEL.get(r['ny'],'未知'),bbr=r['bbr']))
         cfg=get(2,{})
         return dict(rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,
                     count=count,pages=pages,page=page,limit=cfg.get('limit',10),message=last['msg'],
@@ -137,8 +155,11 @@ def make_app(root,auth,pin):
         sess=session(req)
         if not sess:return html(changed=req.query.get('changed')=='1')
         view=req.query.get('view','pool')
-        if view not in ('setup','join','pool','password'):view='pool'
+        if view not in ('setup','join','pool','password','ny'):view='pool'
         cfg=get(2,{})
+        if view=='ny':
+            settings=get(3,{})
+            return html(view=view,csrf=sess[1],enabled=settings.get('enabled'),configured='token' in settings,ok=req.query.get('ok')=='1')
         cmd=''
         if view=='join':
             cmd=f"""(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" {NODE} && echo "{DIGEST}  $f" | sha256sum -c - && bash "$f") <<< '{auth["host"]} {pin} {get(1,None)} 0'"""
@@ -153,6 +174,22 @@ def make_app(root,auth,pin):
         if req.content_type!='application/x-www-form-urlencoded':raise web.HTTPBadRequest()
         form=await req.post()
         if form.get('csrf')!=sess[1]:raise web.HTTPForbidden()
+        if req.path=='/ny':
+            cfg=get(3,{})
+            enabled=form.get('enabled')=='on'
+            try:
+                if form.get('command','').strip():
+                    cfg=parse_ny(form['command'])
+                if enabled and not cfg.get('token'):raise ValueError()
+            except ValueError:
+                prev=get(3,{})
+                return html(view='ny',csrf=sess[1],enabled=prev.get('enabled'),configured='token' in prev,
+                            error='请粘贴完整的官方 rel_nodeclient 命令，面板地址使用 HTTPS。')
+            async with gate:
+                if not session(req):raise web.HTTPUnauthorized()
+                put(3,dict(cfg,enabled=enabled))
+                wake.set()
+            return web.HTTPSeeOther('/?view=ny&ok=1')
         if req.path=='/password':
             throttle('change'+req.remote,6)
             def reject(message):
@@ -255,10 +292,21 @@ def make_app(root,auth,pin):
         row=db.execute("SELECT * FROM nodes WHERE token=? AND ip=? AND phase!='retired'",(key,ip)).fetchone()
         if not row:raise web.HTTPForbidden()
         if row['cycle']==cycle:used=max(used,row['used'])
-        db.execute('UPDATE nodes SET seen=?,used=?,cycle=? WHERE id=?',(now,used,cycle,row['id']))
+        ny=obj.get('ny','legacy')
+        bbr=obj.get('bbr')
+        if not isinstance(ny,str) or ny not in NY_LABEL or (bbr is not None and type(bbr)!=bool):
+            raise web.HTTPBadRequest()
+        db.execute('UPDATE nodes SET seen=?,used=?,cycle=?,ny=?,bbr=? WHERE id=?',(now,used,cycle,ny,bbr,row['id']))
+        if ny!=row['ny']:wake.set()
         if not row['seen'] or (row['used']<180*d.GB<=used):wake.set()
         stale=row['phase']!='waiting' and now-max(row['checked'],row['attempted'],row['joined'])>180
-        return web.json_response(dict(status=PHASE[row['phase']],failed=row['failures']>=3 or stale))
+        settings=get(3,{})
+        reply=dict(status=PHASE[row['phase']],failed=row['failures']>=3 or stale,ny_enabled=bool(settings.get('enabled')))
+        if (reply['ny_enabled'] and ny=='ready' and row['phase']=='live' and row['rid'] is not None
+                and not row['failures'] and row['cycle']==cycle and used<180*d.GB
+                and 0<=now-row['checked']<=60 and 0<row['seen']<=now and now-row['seen']<180):
+            reply['ny_start']=dict(token=settings['token'],url=settings['url'])
+        return web.json_response(reply)
     async def worker():
         def sync(cfg):
             con=d.connect(path)
@@ -270,6 +318,7 @@ def make_app(root,auth,pin):
                 cfg=get(2,None)
                 if cfg:
                     try:
+                        cfg['ny_enabled']=bool(get(3,{}).get('enabled'))
                         await asyncio.to_thread(sync,cfg)
                         last.update(msg='巡检运行中',at=int(time.time()))
                     except Exception as exc:
@@ -288,7 +337,7 @@ def make_app(root,auth,pin):
     app=web.Application(middlewares=[secure],client_max_size=8192)
     app.cleanup_ctx.append(lifecycle)
     app.add_routes([web.get('/',home),web.get('/panel.js',script),web.get('/data',data),web.post('/login',login),
-        web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
+        web.post('/ny',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
         web.post('/api/join',node),web.post('/api/beat',node)])
     return app
 

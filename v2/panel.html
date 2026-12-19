@@ -6,15 +6,26 @@
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
-<header><nav><strong>CDT</strong>{% for key,title in [('pool','节点总览'),('join','接入节点'),('setup','DNSPod 设置'),('password','修改密码')] %}<a class="{{'on' if view==key else ''}}" href="/?view={{key}}">{{title}}</a>{% endfor %}<form action="/logout" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><button>退出</button></form></nav></header>
+<header><nav><strong>CDT</strong>{% for key,title in [('pool','节点总览'),('join','接入节点'),('setup','DNSPod 设置'),('ny','NY 后端'),('password','修改密码')] %}<a class="{{'on' if view==key else ''}}" href="/?view={{key}}">{{title}}</a>{% endfor %}<form action="/logout" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><button>退出</button></form></nav></header>
 <main>
 {% if view=='pool' %}
 <div class="line"><div><h1>节点总览</h1><small id="summary">正在获取最新心跳…</small></div><small id="health"></small></div>
 <div class="cards"><div>在线 / 登记<b id="total">—</b></div><div>已解析 / 目标<b id="live">—</b></div><div>在线候补<b id="waiting">—</b></div><div>本月累计上报<b id="used">—</b></div></div>
 <div class="box panel"><form id="search" class="line tools"><input id="q" placeholder="搜索 IP 或节点编号" maxlength="45"><select id="tab"><option value="">全部节点</option><option value="active">解析调度中</option><option value="waiting">在线候补</option><option value="online">在线</option><option value="offline">失联</option><option value="errors">同步异常</option></select><button>查询</button><button class="alt right" type="button" id="refresh">刷新</button></form>
-<div class="scroll"><table><thead><tr><th>节点</th><th>公网 IPv4</th><th>在线状态</th><th>本月已用</th><th>距关机线</th><th>解析状态</th><th>最后心跳</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="scroll"><table><thead><tr><th>节点</th><th>公网 IPv4</th><th>在线状态</th><th>本月已用</th><th>距关机线</th><th>解析状态</th><th>NY 后端</th><th>BBR</th><th>最后心跳</th></tr></thead><tbody id="rows"></tbody></table></div>
 <div class="line tools"><small id="count"></small><button class="alt right" id="prev">上一页</button><button class="alt" id="next">下一页</button></div></div>
 <p class="note">180 GB 退解析 · 190 GB 或退出满 15 分钟关机 · 180 秒无心跳标为失联。剩余量按 190 GB 计算，不是云账单。候补节点也会统计流量。</p>
+{% elif view=='ny' %}
+<section class="box"><h1>NY 后端</h1><p>共用一个 NY 节点。安装完成后等待解析回查成功才启动；退解析不停止，重启后重新排队。</p>
+{% if ok %}<p class="green">设置已保存。运行中的 NY 不会立即重启或更换凭据。</p>{% endif %}
+{% if error %}<p class="red" role="alert">{{error}}</p>{% endif %}
+<form method="post" action="/ny" autocomplete="off">
+<input type="hidden" name="csrf" value="{{csrf}}">
+<label>NY 安装命令 · {{'已配置，留空沿用' if configured else '尚未配置'}}<input name="command" type="password" autocomplete="new-password" placeholder="粘贴官方 rel_nodeclient 命令"></label>
+<p class="note">仅提取令牌和 HTTPS 地址，不执行粘贴的 Shell。启动参数仅发给获得解析并通过身份验证的新版节点。请妥善保管共用注册口令。</p>
+<label style="display:flex;gap:10px;align-items:center"><input type="checkbox" name="enabled" style="width:auto;margin:0" {% if enabled %}checked{% endif %}>启用 NY 联动</label>
+<p class="note orange">请先升级节点。开启后，未升级、安装未完成或异常的节点将退出解析。关闭联动不会停止已运行的 NY。</p>
+<button>保存 NY 设置</button></form></section>
 {% elif view=='password' %}
 <section class="box" style="max-width:510px"><h1>修改管理员密码</h1>
 <p>账号：admin · 保存成功后所有设备都需重新登录。</p>

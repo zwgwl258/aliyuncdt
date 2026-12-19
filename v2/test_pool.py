@@ -67,13 +67,21 @@ def fleet(root):
         cfg['limit']=0
         sync()
         assert list(records)==[800]
+        records.clear()
+        cfg.update(ny_enabled=True,limit=2)
+        db.execute("UPDATE nodes SET ny='ready' WHERE id=14")
+        sync();sync()
+        assert [r['id'] for r in d.pool(db)]==[14]
+        db.execute("UPDATE nodes SET ny='error' WHERE id=14")
+        sync()
+        assert not records
     db.close()
     print('PASS: 5000 simulated nodes, queue, replacement, failures and ownership')
 
 async def panel(root):
     auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
     headers={'Host':'1.1.1.1:8787','Origin':'https://1.1.1.1:8787'}
-    with patch.object(dnspod,'records',return_value={}),patch.object(hub,'ipv4',return_value='1.0.0.1'):
+    with patch.object(dnspod,'records',return_value={}),patch.object(dnspod,'api',return_value={'RecordId':123}),patch.object(hub,'ipv4',return_value='1.0.0.1'):
         async with TestClient(TestServer(hub.make_app(root,auth,'a'*64))) as client:
             page=await client.get('/',headers=headers)
             assert page.status==200 and page.headers['Referrer-Policy']=='same-origin'
@@ -103,6 +111,27 @@ async def panel(root):
             assert (await client.post('/api/beat',headers=headers,json=payload)).status==200
             data=await (await client.get('/data',headers=login)).json()
             assert data['online']==1 and data['rows'][0]['left']==190
+            import uuid
+            fake=str(uuid.uuid4())
+            command=f'bash <(curl -fLSs https://dl.nyafw.com/download/nyanpass-install.sh) rel_nodeclient "-t {fake} -u https://example.com"'
+            opts=dict(csrf=csrf,enabled='on',command=command)
+            assert (await client.post('/ny',headers=login,data=dict(opts,command=command+' extra'),allow_redirects=False)).status==200
+            assert (await client.post('/ny',headers=login,data=opts,allow_redirects=False)).status==303
+            assert fake not in await (await client.get('/?view=ny',headers=login)).text()
+            async def beat(status,used=0):
+                msg=dict(payload,ny=status,bbr=True,used=used)
+                return await (await client.post('/api/beat',headers=headers,json=msg)).json()
+            assert 'ny_start' not in await beat('installing')
+            assert 'ny_start' not in await beat('ready')
+            sql=d.connect(root/'pool.sqlite')
+            sql.execute("UPDATE nodes SET phase='live',rid=123,checked=?",(int(time.time()),))
+            assert (await beat('ready'))['ny_start']['token']==fake
+            assert 'ny_start' not in await beat('running')
+            assert 'ny_start' not in await beat('ready',180*d.GB)
+            sql.execute("UPDATE nodes SET phase='waiting',rid=NULL")
+            assert 'ny_start' not in await beat('running',180*d.GB)
+            assert fake not in await (await client.get('/data',headers=login)).text()
+            sql.close()
             change=dict(current='testing',new='local-test-credential',confirm='local-test-credential')
             async def submit(h,data):
                 return await client.post('/password',headers=h,data=data,allow_redirects=False)
