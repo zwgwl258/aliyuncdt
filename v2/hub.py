@@ -1,9 +1,18 @@
+import calendar, datetime as dt
 import asyncio, sqlite3, collections, hashlib, hmac, ipaddress, json, os, re, secrets, ssl, sys, time
 from pathlib import Path
 from aiohttp import web
 from jinja2 import Environment, FileSystemLoader
 import dispatch as d
 import dnspod
+
+def estimated_expiry(joined):
+    if not joined:return '—'
+    start=dt.datetime.fromtimestamp(joined,d.TZ)
+    year=start.year+(start.month==12)
+    month=start.month%12+1
+    day=min(start.day,calendar.monthrange(year,month)[1])
+    return start.replace(year=year,month=month,day=day).strftime('%Y-%m-%d %H:%M')
 
 ROOT=Path('/var/lib/cdt-hub')
 HERE=Path(__file__).resolve().parent
@@ -136,7 +145,7 @@ def make_app(root,auth,pin):
         try:page=max(1,min(pages,int(req.query.get('page',1))))
         except ValueError:page=1
         rows=[]
-        order=d.QUEUE_ORDER if tab=='waiting' else "CASE phase WHEN 'live' THEN 0 WHEN 'adding' THEN 1 WHEN 'removing' THEN 2 ELSE 3 END,id"
+        order=d.QUEUE_ORDER
         for r in db.execute('SELECT * FROM nodes'+cond+' ORDER BY '+order+' LIMIT 50 OFFSET ?',args+[(page-1)*50]):
             age=now-r['seen']
             used=r['used']/d.GB if r['cycle']==cycle else None
@@ -145,7 +154,7 @@ def make_app(root,auth,pin):
             if ny and r['phase']=='waiting' and r['ny'] not in ('ready','running'):phase='等待 NY'
             if r['failures']:phase='同步异常'
             elif r['phase']=='live' and now-r['checked']>150:phase='巡检过期'
-            rows.append(dict(id=r['id'],ip=r['ip'],online=age<180,age=age,used=used,
+            rows.append(dict(id=r['id'],ip=r['ip'],expires=estimated_expiry(r['joined']),online=age<180,age=age,used=used,
                         left=None if used is None else max(0,190-used),phase=phase,note=r['note'],ny=NY_LABEL.get(r['ny'],'未知'),bbr=r['bbr']))
         cfg=get(2,{})
         return dict(rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,

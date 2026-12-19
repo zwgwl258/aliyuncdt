@@ -34,7 +34,7 @@ if(el('rows')){
       el('health').textContent=data.message+(data.checked?' · '+ago(data.now-data.checked):'');
       el('health').className=data.message==='巡检运行中'&&data.now-data.checked<150?'green':'orange';
       const rows=el('rows');rows.replaceChildren();
-      if(!data.rows.length)cell(rows.insertRow(),'没有匹配的节点，请检查筛选或前往「接入节点」。').colSpan=9;
+      if(!data.rows.length)cell(rows.insertRow(),'没有匹配的节点，请检查筛选或前往「接入节点」。').colSpan=10;
       for(const r of data.rows){
         const tr=rows.insertRow();
         cell(tr,'#'+r.id);cell(tr,r.ip);cell(tr,r.online?'在线':'失联',r.online?'green':'red');
@@ -48,6 +48,7 @@ if(el('rows')){
         cell(tr,r.phase,r.phase==='已解析'?'green':r.phase.includes('异常')?'red':['候补','未解析'].includes(r.phase)?'muted':'orange').title=r.note;
         cell(tr,r.online?r.ny:'—',!r.online?'muted':r.ny==='运行中'?'green':r.ny==='异常'?'red':'muted');
         cell(tr,!r.online||r.bbr==null?'—':r.bbr?'已开启':'未开启');
+        cell(tr,r.expires);
         cell(tr,r.age>=data.now?'从未上报':ago(r.age));
       }
       el('count').textContent='共 '+data.count+' 台 · 第 '+page+' / '+data.pages+' 页';

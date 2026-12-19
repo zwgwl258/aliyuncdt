@@ -12,7 +12,7 @@
 <div class="line"><div><h1>节点总览</h1><small id="summary">正在获取最新心跳…</small></div><small id="health"></small></div>
 <div class="cards"><div>在线 / 登记<b id="total">—</b></div><div>已解析 / 目标<b id="live">—</b></div><div>在线候补<b id="waiting">—</b></div><div>本月累计上报<b id="used">—</b></div></div>
 <div class="box panel"><form id="search" class="line tools"><input id="q" placeholder="搜索 IP 或节点编号" maxlength="45"><select id="tab"><option value="">全部节点</option><option value="active">解析调度中</option><option value="waiting">在线候补</option><option value="online">在线</option><option value="offline">失联</option><option value="errors">同步异常</option></select><button>查询</button><button class="alt right" type="button" id="refresh">刷新</button></form>
-<div class="scroll"><table><thead><tr><th>节点</th><th>公网 IPv4</th><th>在线状态</th><th>本月已用</th><th>距关机线</th><th>解析状态</th><th>NY 后端</th><th>BBR</th><th>最后心跳</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="scroll"><table><thead><tr><th>节点</th><th>公网 IPv4</th><th>在线状态</th><th>本月已用</th><th>距关机线</th><th>解析状态</th><th>NY 后端</th><th>BBR</th><th title="按注册时间顺延一个月，北京时间，非云厂商账单">预计到期时间</th><th>最后心跳</th></tr></thead><tbody id="rows"></tbody></table></div>
 <div class="line tools"><small id="count"></small><button class="alt right" id="prev">上一页</button><button class="alt" id="next">下一页</button></div></div>
 <p class="note">180 GB 退解析 · 190 GB 或退出满 15 分钟关机 · 180 秒无心跳标为失联。剩余量按 190 GB 计算，不是云账单。候补节点也会统计流量。</p>
 {% elif view=='ny' %}

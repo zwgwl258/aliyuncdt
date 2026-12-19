@@ -9,6 +9,8 @@ def priority(root):
     db=d.connect(root/'priority.db')
     d.init(db)
     midnight=int(d.dt.datetime(2026,2,1,tzinfo=d.TZ).timestamp())
+    assert hub.estimated_expiry(midnight-1)=='2026-02-28 23:59'
+    assert hub.estimated_expiry(0)=='—'
     assert d.month(midnight-1)=='2026-01' and d.month(midnight)=='2026-02'
     now=midnight+600
     # Beijing midnight crosses a registration day while UTC is still Jan 31.
@@ -111,6 +113,7 @@ async def panel(root):
             assert (await client.post('/api/beat',headers=headers,json=payload)).status==200
             data=await (await client.get('/data',headers=login)).json()
             assert data['online']==1 and data['rows'][0]['left']==190
+            assert data['rows'][0]['expires']!='—'
             import uuid
             fake=str(uuid.uuid4())
             command=f'bash <(curl -fLSs https://dl.nyafw.com/download/nyanpass-install.sh) rel_nodeclient "-t {fake} -u https://example.com"'
