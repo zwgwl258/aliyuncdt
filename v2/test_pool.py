@@ -56,6 +56,11 @@ async def panel(root):
     headers={'Host':'1.1.1.1:8787','Origin':'https://1.1.1.1:8787'}
     with patch.object(dnspod,'records',return_value={}),patch.object(hub,'ipv4',return_value='1.0.0.1'):
         async with TestClient(TestServer(hub.make_app(root,auth,'a'*64))) as client:
+            page=await client.get('/',headers=headers)
+            assert page.status==200 and page.headers['Referrer-Policy']=='same-origin'
+            for origin in ('null','https://example.org'):
+                res=await client.post('/login',headers=dict(headers,Origin=origin),data={'username':'admin','password':'testing'})
+                assert res.status==403
             assert (await client.get('/data',headers=headers)).status==401
             res=await client.post('/login',headers=headers,data={'username':'admin','password':'testing'},allow_redirects=False)
             assert res.status==303,res.status
