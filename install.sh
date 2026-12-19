@@ -85,6 +85,8 @@ def sync(c,s,leave):
         s['pending']=False
         if leave:
             api(c,'DeleteRecord',RecordId=s['rid'])
+            if matches(c):
+                raise RuntimeError('删除后仍查到本机记录')
             s['rid']=None
         elif r.get('Status') not in ('ENABLE','enable'):
             raise RuntimeError('记录未启用')
@@ -94,6 +96,9 @@ def sync(c,s,leave):
         s['rid']=api(c,'CreateRecord',SubDomain=c['sub'],RecordType='A',
                      RecordLine='默认',RecordLineId='0',Value=c['ip'],TTL=c['ttl'])['RecordId']
         s['pending']=False
+        check=matches(c)
+        if len(check)!=1 or check[0]['RecordId']!=s['rid'] or check[0].get('Status','').upper()!='ENABLE':
+            raise RuntimeError('新增记录尚未确认')
     return '已退出' if leave else '已加入'
 
 def sample(c):
@@ -154,7 +159,7 @@ def setup():
     c=dict(zone=zone,sub=sub,ip=str(ip),ttl=ttl,dev=dev,id=sid,key=secret)
     if matches(c):
         sys.exit('已有相同 IP 的默认 A 记录，拒绝接管；请先人工核实')
-    print(f'{name} → {ip}，网卡 {dev}，180GB 退解析，190GB 或退出计时15分钟关机。同月重启可能再次关机。')
+    print(f'{name} → {ip}，网卡 {dev}，180GB 退解析，190GB 或退出计时15分钟关机。连续3次DNS同步失败也会关机。同月重启可能再次关机。')
     if not auto and input('输入 YES 启用：')!='YES':
         sys.exit('已取消')
     b,x=sample(c)
@@ -162,39 +167,77 @@ def setup():
     save(CFG,c)
     save(STATE,dict(month=month(t),used=used,tx=x,boot=b,at=t,start=None,dns='待同步'))
 
-def timeout(*_):
-    raise TimeoutError('DNSPod 超时')
+class StopNode(BaseException):
+    pass
+
+def shutdown(s,reason):
+    print('请求关机：',reason,flush=True)
+    s['dns']='请求关机：'+reason+'；'+s['dns']
+    try:
+        save(STATE,s)
+    except OSError as e:
+        print('关机前保存失败',e)
+    while True:
+        try:
+            sp.run(['/usr/bin/systemctl','--no-block','poweroff'],timeout=5,check=True)
+        except (OSError,sp.SubprocessError) as e:
+            print('关机请求失败，将重试',e)
+        time.sleep(5)
+
+def monitor(c,s):
+    failures=0
+    next_dns=next_save=0
+    last_leave=None
+    def poll():
+        try:
+            update(s,int(time.time()),*sample(c))
+        except (OSError,ValueError) as e:
+            raise StopNode('流量采样失败 '+str(e))
+        if due(s,time.time()):
+            raise StopNode('达到190GB或退出满15分钟')
+
+    def tick(*_):
+        poll()
+        if time.monotonic()>=deadline:
+            raise TimeoutError('DNSPod 超时')
+
+    signal.signal(signal.SIGALRM,tick)
+    while True:
+        poll()
+        now=time.monotonic()
+        leave=s['start'] is not None
+        if leave!=last_leave:
+            failures=0
+            last_leave=leave
+            next_dns=next_save=0
+        if now>=next_save:
+            save(STATE,s)
+            next_save=now+30
+        if now>=next_dns:
+            deadline=now+12
+            signal.setitimer(signal.ITIMER_REAL,1,1)
+            try:
+                s['dns']=sync(c,s,leave)
+                failures=0
+            except Exception as e:
+                failures+=1
+                s['dns']=f'同步失败 {failures}/3: {e}'
+            finally:
+                signal.setitimer(signal.ITIMER_REAL,0)
+            print(s['month'],round(s['used']/GB,4),'GB',s['dns'])
+            poll()
+            if failures>=3:
+                raise StopNode('DNS连续3次未确认')
+            save(STATE,s)
+            next_dns=time.monotonic()+(15 if failures else 60)
+            continue
+        time.sleep(1)
 
 def run(c,s):
-    signal.signal(signal.SIGALRM,timeout)
-    while True:
-        tick=time.monotonic()
-        now=int(time.time())
-        try:
-            update(s,now,*sample(c))
-        except OSError as e:
-            print('网卡统计失败，尝试退出解析',e)
-            s['fault']=True
-        else:
-            s['fault']=False
-        save(STATE,s)
-        leave=s['start'] is not None or s['fault']
-        try:
-            signal.alarm(12)
-            s['dns']=sync(c,s,leave)
-        except Exception as e:
-            s['dns']='同步失败 '+str(e)
-        finally:
-            signal.alarm(0)
-        save(STATE,s)
-        print(s['month'],round(s['used']/GB,4),'GB',s['dns'])
-        if due(s,time.time()):
-            print('达到关机条件，执行 poweroff')
-            sp.run(['/usr/bin/systemctl','--no-block','poweroff'],timeout=10)
-        wait=60-(time.monotonic()-tick)
-        if s['start'] is not None and not due(s,time.time()):
-            wait=min(wait,s['start']+900-time.time())
-        time.sleep(max(1,wait))
+    try:
+        monitor(c,s)
+    except (StopNode,OSError) as e:
+        shutdown(s,str(e))
 
 if __name__=='__main__':
     os.umask(0o077)
@@ -240,4 +283,4 @@ systemctl daemon-reload
 systemctl enable --now cdt-node.service
 sleep 3
 /usr/local/sbin/cdt-node
-echo '请确认状态为已加入。日志：journalctl -u cdt-node -n 20'
+echo '请确认状态为已加入。连续3次同步失败将关机！日志：journalctl -u cdt-node -n 20'
