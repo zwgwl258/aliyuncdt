@@ -8,8 +8,8 @@ import dnspod
 ROOT=Path('/var/lib/cdt-hub')
 HERE=Path(__file__).resolve().parent
 TEMPLATE=Environment(loader=FileSystemLoader(HERE),autoescape=True).get_template('panel.html')
-NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/9da0d485b517d21b7d565ec3e0b816eec5173539/v2/node.sh'
-DIGEST='a48d2af0dd58716b82daf8ee9f94b6bc0ed6d91a0659b082eb1ef307510f10de'
+NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/7ea18575386d5bc416c92e2e9a599a9609f7210e/v2/node.sh'
+DIGEST='f190b9a6af8c2c0f200556f3efc2a7e95ec6018e91d7201ac51ca6eae0b66fe5'
 PHASE={'waiting':'候补','live':'已解析','adding':'加入中','removing':'退出中','retired':'已归档'}
 
 NY_LABEL={'legacy':'待升级','absent':'未安装','installing':'安装中','ready':'已就绪','running':'运行中','error':'异常'}
