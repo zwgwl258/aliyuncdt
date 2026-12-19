@@ -1,16 +1,47 @@
 #!/bin/bash
 set -euo pipefail
 umask 077
-. /etc/os-release
-[[ $ID == debian && $VERSION_ID == 13 && $EUID == 0 && -d /run/systemd/system ]] || { echo '需要 Debian 13 systemd 和 root'; exit 1; }
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+[[ $EUID == 0 ]] || { echo '需要 root 权限，请使用 sudo bash 运行安装器'; exit 1; }
+if [[ -r /etc/os-release ]]; then . /etc/os-release; fi
+echo "检测系统：${PRETTY_NAME:-Linux} / $(uname -m)"
+if ! command -v systemctl >/dev/null || [[ $(cat /proc/1/comm 2>/dev/null || true) != systemd ]]; then
+    echo '需要以 systemd 为 PID 1 的 Linux 主机；未检测到运行中的 systemd，无法托管服务'
+    exit 1
+fi
+if command -v apt-get >/dev/null; then pm=apt-get
+elif command -v dnf >/dev/null; then pm=dnf
+elif command -v yum >/dev/null; then pm=yum
+else echo '未找到支持的包管理器：apt-get / dnf / yum'; exit 1
+fi
 [[ $# -le 1 ]] || { echo '用法：bash manager.sh [管理端公网IPv4]'; exit 1; }
 for path in /etc/cdt-manager.json /etc/cdt-node.json /opt/cdt-hub /var/lib/cdt-hub /etc/systemd/system/cdt-hub.service; do
     [[ ! -e "$path" ]] || { echo "检测到 $path，请用独立干净管理机；未覆盖旧服务"; exit 1; }
 done
 if getent passwd cdt-hub >/dev/null; then echo 'cdt-hub 用户已存在，停止'; exit 1; fi
-export DEBIAN_FRONTEND=noninteractive
-(umask 022; apt-get update && apt-get install -y python3 python3-aiohttp python3-jinja2 ca-certificates openssl wget util-linux)
-public_ip=$(/usr/bin/python3 - "${1:-}" <<'CHECK'
+install_deps() (
+    set -e
+    umask 022
+    if [[ $pm == apt-get ]]; then
+        export DEBIAN_FRONTEND=noninteractive
+        apt-get update
+        apt-get install -y python3 python3-aiohttp python3-jinja2 ca-certificates openssl wget util-linux passwd
+    else
+        "$pm" install -y python3 ca-certificates openssl wget util-linux shadow-utils
+    fi
+)
+install_deps </dev/null
+py=/usr/bin/python3
+if ! "$py" -c 'import sys; sys.exit(sys.version_info < (3,9))'; then
+    if [[ $pm != apt-get ]]; then
+        (umask 022; "$pm" install -y python3.11 python3.11-pip)
+        py=/usr/bin/python3.11
+    else
+        echo '管理端需要 Python 3.9+，请使用 Debian 11+ 或 Ubuntu 22.04+'
+        exit 1
+    fi
+fi
+public_ip=$("$py" - "${1:-}" <<'CHECK'
 import ipaddress, socket, subprocess, sys
 
 def validate(value):
@@ -39,7 +70,7 @@ print(ip)
 CHECK
 )
 echo "管理端公网 IPv4：$public_ip"
-src=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/e6d6dd165c47bfa9334e78ff63f617596ab30d72/v2
+src=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/637e4da5d9a1a06939ba2fd513935f80120f7b37/v2
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 (
@@ -48,23 +79,33 @@ trap 'rm -rf -- "$tmp"' EXIT
         wget -qO "$f" "$src/$f"
     done
     sha256sum -c - <<'HASHES'
-9dd3e2d05641c10215b41fda76812e35d17a571eca27dbd225bd5ed3cd92727e  hub.py
+d2273005f6db7a4b4729a2bb8b98cef1de504a769a84e0907c69e14708d8bb7b  hub.py
 e2b00d9e9638cd8aae0268e6569f05862cbda74e9b7672dde9bf6c4d93bf26a5  dispatch.py
 6b1a569599c7765dfe7ad1946b7b29754f443e32626e54a30ca25deb265bb4ec  dnspod.py
 dc76ea8ded23fd752360e8fdb01a7949e65f9673f871e314a3f3722398888293  panel.js
 9f4d13bcddd850ecafc0ba9a49bf053c85ac19ec21ddb17fd97bc19aaec533fa  panel.html
 HASHES
-    /usr/bin/python3 -B -c 'import hub'
 )
-useradd --system --user-group --home-dir /var/lib/cdt-hub --shell /usr/sbin/nologin cdt-hub
+if [[ $pm != apt-get ]]; then
+    if [[ $py == /usr/bin/python3 ]]; then (umask 022; "$pm" install -y python3-pip); fi
+    (
+        umask 022
+        "$py" -m venv /opt/cdt-hub/venv
+        /opt/cdt-hub/venv/bin/python -m pip install --disable-pip-version-check 'aiohttp>=3.8,<4' 'Jinja2>=3.1,<4'
+    )
+    py=/opt/cdt-hub/venv/bin/python
+fi
+(cd "$tmp"; "$py" -B -c 'import hub')
+if [[ -x /usr/sbin/nologin ]]; then nologin=/usr/sbin/nologin; else nologin=/sbin/nologin; fi
+useradd --system --user-group --home-dir /var/lib/cdt-hub --shell "$nologin" cdt-hub
 install -d -m 755 /opt/cdt-hub
 install -m 644 "$tmp"/* /opt/cdt-hub/
 install -d -m 700 -o cdt-hub -g cdt-hub /var/lib/cdt-hub
 cd /var/lib/cdt-hub
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 -subj "/CN=$public_ip" -addext "subjectAltName=IP:$public_ip" -keyout key.pem -out cert.pem
 chown cdt-hub:cdt-hub key.pem cert.pem
-login=$(runuser -u cdt-hub -- /usr/bin/python3 -B /opt/cdt-hub/hub.py init "$public_ip")
-cat > /etc/systemd/system/cdt-hub.service <<'UNIT'
+login=$(runuser -u cdt-hub -- "$py" -B /opt/cdt-hub/hub.py init "$public_ip")
+cat > /etc/systemd/system/cdt-hub.service <<UNIT
 [Unit]
 Description=CDT node pool and HTTPS dashboard
 Wants=network-online.target
@@ -73,7 +114,7 @@ After=network-online.target
 User=cdt-hub
 Group=cdt-hub
 WorkingDirectory=/var/lib/cdt-hub
-ExecStart=/usr/bin/python3 -Bu /opt/cdt-hub/hub.py
+ExecStart=$py -Bu /opt/cdt-hub/hub.py
 Restart=always
 RestartSec=3
 UMask=0077
@@ -94,7 +135,7 @@ systemctl enable --now cdt-hub
 echo "面板地址 https://$public_ip:8787/"
 echo "$login"
 openssl x509 -in cert.pem -noout -fingerprint -sha256
-/usr/bin/python3 - "$public_ip" <<'VERIFY'
+"$py" - "$public_ip" <<'VERIFY'
 import http.client, ssl, sys, time
 ctx=ssl.create_default_context(cafile='cert.pem')
 for _ in range(20):
