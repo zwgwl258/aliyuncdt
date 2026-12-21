@@ -42,9 +42,9 @@ install_deps() (
     if [[ $pm == apt-get ]]; then
         export DEBIAN_FRONTEND=noninteractive
         apt-get update
-        apt-get install -y python3 ca-certificates iproute2 openssl procps curl unzip iputils-ping
+        apt-get install -y python3 ca-certificates iproute2 openssl procps curl unzip iputils-ping util-linux
     else
-        "$pm" install -y python3 ca-certificates iproute openssl procps-ng unzip iputils
+        "$pm" install -y python3 ca-certificates iproute openssl procps-ng unzip iputils util-linux
         command -v curl >/dev/null || "$pm" install -y curl
     fi
 )
@@ -478,3 +478,45 @@ fi
 sleep 2
 systemctl is-active --quiet "$app" || { journalctl -u "$app" -n 10; exit 1; }
 /usr/local/sbin/$app status
+enable_node_swap() (
+    local file=/cdtswap unit=/etc/systemd/system/cdtswap.swap free stage
+    if [[ -e $file || -L $file || -e $unit || -L $unit ]]; then
+        echo '已有 CDT Swap 文件或服务，未重复创建'
+        return 0
+    fi
+    free=$(df -Pk / | awk 'END {print $4}') || return 1
+    if (( free < 1012*1024 )); then
+        echo '根分区可用空间不足 1012 MiB，跳过 Swap'
+        return 0
+    fi
+    stage=$(mktemp /.cdtswap.XXXXXX) || return 1
+    trap 'rm -f -- "$stage"' EXIT
+    dd if=/dev/zero of="$stage" bs=1M count=500 status=none &&
+        chmod 600 "$stage" && mkswap "$stage" &&
+        ln -T "$stage" "$file" || return 1
+    rm -f -- "$stage" || return 1
+    if ! (set -C; cat > "$unit" <<'SWAPUNIT'
+[Unit]
+Description=CDT node 500 MiB swap
+[Swap]
+What=/cdtswap
+[Install]
+WantedBy=swap.target
+SWAPUNIT
+    ); then
+        rm -f -- "$file"
+        return 1
+    fi
+    if ! chmod 644 "$unit" || ! systemctl daemon-reload || ! systemctl start cdtswap.swap; then
+        if ! grep -q '^/cdtswap[[:space:]]' /proc/swaps; then
+            rm -f -- "$unit" "$file"
+            systemctl daemon-reload
+        fi
+        return 1
+    fi
+    systemctl enable cdtswap.swap || return 1
+    echo '已添加 500 MiB Swap，开机自动启用'
+)
+if (( !upgrade )); then
+    enable_node_swap || echo 'Swap 配置未完成，请检查磁盘和系统支持；节点服务继续运行'
+fi
