@@ -3,11 +3,11 @@ set -euo pipefail
 [[ $EUID == 0 ]] || { echo '请以 root 运行'; exit 1; }
 cd /opt/cdt-hub
 systemctl is-active --quiet cdt-hub || { echo '请确认管理端 cdt-hub 正在运行'; exit 1; }
-base=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/16041b79631916ba0f923388499d79028472634c/v2
+base=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/84986707b10c10374fa38bcea6f57d7816015e09/v2
 hash(){ sha256sum "$1" | cut -d' ' -f1; }
-if [[ $(hash hub.py) == a306709aaa95930f7d7bc46156d77c48c59f89bd3364c0f795e2b82dedc884dc && $(hash dispatch.py) == 483b0c9a183f90e3b7b7d85e2401fc1a67c7a1f2fd1c34784db3fbc7bf00db20 && $(hash panel.html) == ef52ce639025c69a6d52f79f3805997527c5ddaa8b448beed6c9ad04e6157854 && $(hash panel.js) == ac7454fbef785555fe11560c7dcbc25f0739c69f1338a16288eaec4066352e4b ]]; then echo '新节点安装命令已支持 500 MiB Swap'; exit 0; fi
+if [[ $(hash hub.py) == a3fb07205a3e648b75af4f19216482222e595b077d52786cd2b0ca942a84d8e9 && $(hash dispatch.py) == 483b0c9a183f90e3b7b7d85e2401fc1a67c7a1f2fd1c34784db3fbc7bf00db20 && $(hash panel.html) == 57eab86a5b934366e717ad61784978c394600f7dae92c38fa92c4d484dfecac9 && $(hash panel.js) == c20317f35c4ddd603ba18862a508260c43824328516301ccc4c41f85e17e47f1 ]]; then echo '已支持批量 IP 核对'; exit 0; fi
 case "$(hash hub.py)" in
-    23fb9af3fbb7395721a865dac4aa3e5d009daea03e646f555ebe475620477074|c711e62f6df3bfca59b9d4e6608533797bace4142d359a1ed58db87befeb6ba2|b3837a1802d29033a3d75bcd6a31718779375b4520e6d40aaf38688413330b09|da11df7be05941727b551ae9dabb1fb73540af1b4bda6a71af92bf5a26df9000|dd7c80a6865b7376ece1a4aa0eb66b7cdebe7c5457affcabe30662425798ea4e|b221149d4d745c7cdedd0e6b9cbc3445a7ead3ea7e5f6dcebd3600a7f91940f6|89fc1aafa6f2691521c383ad32ca22be03619f2d0298c2dbd8ae0966fd9d608f|f2dced0c352214314bc921639f432780357ac21eb3f7665719681d20b594dbf5|b12318e21ab7aa3e5d55809eeab35958791d1b5b1ffed71dbd9952d45e76868f|2fad4c9e0e4dae3ce7751bd8bf30f61bc2eacbb03f2475dfc1d29d487fd7b258|ff48f985435b142a28e287f412b9d7e28322f878fafe9432013fd7c985f1b3ad|612ae7a7cf148fe97555dc28446eb61ffe36b7633263d42deda9bd8325332cd2|1d6a59f94dea7973b4d4e17cfe27c6403c9a91f445811dee877e2473c94afca2|09fb2ad0907e41ddaf7f72f3a4da618d80132fd2541f3db137e669592632e201|ce528fb82e1d174dc7d942845b2e70fa0df6c6f65eedcc06702417ea4ee8ddaf|3f1d29f4c860cef3e5c46d5c69e231611df924c199bff1c4ed2c6bba270255d1|d2273005f6db7a4b4729a2bb8b98cef1de504a769a84e0907c69e14708d8bb7b ) ;;
+    a306709aaa95930f7d7bc46156d77c48c59f89bd3364c0f795e2b82dedc884dc|23fb9af3fbb7395721a865dac4aa3e5d009daea03e646f555ebe475620477074|c711e62f6df3bfca59b9d4e6608533797bace4142d359a1ed58db87befeb6ba2|b3837a1802d29033a3d75bcd6a31718779375b4520e6d40aaf38688413330b09|da11df7be05941727b551ae9dabb1fb73540af1b4bda6a71af92bf5a26df9000|dd7c80a6865b7376ece1a4aa0eb66b7cdebe7c5457affcabe30662425798ea4e|b221149d4d745c7cdedd0e6b9cbc3445a7ead3ea7e5f6dcebd3600a7f91940f6|89fc1aafa6f2691521c383ad32ca22be03619f2d0298c2dbd8ae0966fd9d608f|f2dced0c352214314bc921639f432780357ac21eb3f7665719681d20b594dbf5|b12318e21ab7aa3e5d55809eeab35958791d1b5b1ffed71dbd9952d45e76868f|2fad4c9e0e4dae3ce7751bd8bf30f61bc2eacbb03f2475dfc1d29d487fd7b258|ff48f985435b142a28e287f412b9d7e28322f878fafe9432013fd7c985f1b3ad|612ae7a7cf148fe97555dc28446eb61ffe36b7633263d42deda9bd8325332cd2|1d6a59f94dea7973b4d4e17cfe27c6403c9a91f445811dee877e2473c94afca2|09fb2ad0907e41ddaf7f72f3a4da618d80132fd2541f3db137e669592632e201|ce528fb82e1d174dc7d942845b2e70fa0df6c6f65eedcc06702417ea4ee8ddaf|3f1d29f4c860cef3e5c46d5c69e231611df924c199bff1c4ed2c6bba270255d1|d2273005f6db7a4b4729a2bb8b98cef1de504a769a84e0907c69e14708d8bb7b ) ;;
     *) echo "hub.py 版本不符，未修改"; exit 1 ;;
 esac
 case "$(hash dispatch.py)" in
@@ -29,7 +29,7 @@ echo "备份目录：$backup"
 for name in dispatch.py hub.py panel.html panel.js; do
     wget -O "$backup/$name.new" "$base/$name"
 done
-[[ $(hash "$backup/hub.py.new") == a306709aaa95930f7d7bc46156d77c48c59f89bd3364c0f795e2b82dedc884dc && $(hash "$backup/dispatch.py.new") == 483b0c9a183f90e3b7b7d85e2401fc1a67c7a1f2fd1c34784db3fbc7bf00db20 && $(hash "$backup/panel.html.new") == ef52ce639025c69a6d52f79f3805997527c5ddaa8b448beed6c9ad04e6157854 && $(hash "$backup/panel.js.new") == ac7454fbef785555fe11560c7dcbc25f0739c69f1338a16288eaec4066352e4b ]] || { echo '校验失败，未修改'; exit 1; }
+[[ $(hash "$backup/hub.py.new") == a3fb07205a3e648b75af4f19216482222e595b077d52786cd2b0ca942a84d8e9 && $(hash "$backup/dispatch.py.new") == 483b0c9a183f90e3b7b7d85e2401fc1a67c7a1f2fd1c34784db3fbc7bf00db20 && $(hash "$backup/panel.html.new") == 57eab86a5b934366e717ad61784978c394600f7dae92c38fa92c4d484dfecac9 && $(hash "$backup/panel.js.new") == c20317f35c4ddd603ba18862a508260c43824328516301ccc4c41f85e17e47f1 ]] || { echo '校验失败，未修改'; exit 1; }
 py=/usr/bin/python3
 if [[ -x venv/bin/python ]]; then py=venv/bin/python; fi
 "$py" -B -c 'import sys; [compile(open(f,"rb").read(),f,"exec") for f in sys.argv[1:]]' "$backup"/*.py.new
@@ -50,4 +50,4 @@ systemctl restart cdt-hub
 sleep 3
 systemctl is-active --quiet cdt-hub
 trap - ERR
-echo '管理端更新完成，新节点安装命令已支持 500 MiB Swap'
+echo '管理端更新完成，已支持批量 IP 核对'
