@@ -201,7 +201,7 @@ def make_app(root,auth,pin):
         sess=session(req)
         if not sess:return html(changed=req.query.get('changed')=='1')
         view=req.query.get('view','pool')
-        if view not in ('setup','join','pool','password','ny','access'):view='pool'
+        if view not in ('setup','join','pool','password','ny','access','compare'):view='pool'
         cfg=get(2,{})
         if view=='ny':
             settings=get(3,{})
@@ -211,6 +211,11 @@ def make_app(root,auth,pin):
             cmd=f"""(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" {NODE} && echo "{DIGEST}  $f" | sha256sum -c - && bash "$f") <<< '{auth["host"]} {pin} {get(1,None)} 0'"""
         return html(view=view,csrf=sess[1],domain=get(4,''),cmd=cmd,cfg={k:cfg[k] for k in ('zone','sub','limit','ttl') if k in cfg},
                     ok=req.query.get('ok')=='1')
+    async def inventory(req):
+        if not session(req):raise web.HTTPUnauthorized()
+        cutoff=int(time.time())-180
+        return web.json_response({r['ip']:r['seen']>cutoff for r in
+            db.execute("SELECT ip,seen FROM nodes WHERE phase!='retired'")})
     async def data(req):
         if not session(req):raise web.HTTPUnauthorized()
         return web.json_response(snapshot(req))
@@ -426,7 +431,7 @@ def make_app(root,auth,pin):
         return web.FileResponse(HERE/'panel.js')
     app=web.Application(middlewares=[secure],client_max_size=8192)
     app.cleanup_ctx.append(lifecycle)
-    app.add_routes([web.get('/',home),web.get('/panel.js',script),web.get('/data',data),web.post('/login',login),
+    app.add_routes([web.get('/',home),web.get('/panel.js',script),web.get('/data',data),web.get('/inventory',inventory),web.post('/login',login),
         web.post('/access',setting),web.post('/ny',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
         web.post('/api/join',node),web.post('/api/beat',node)])
     return app

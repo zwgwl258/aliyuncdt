@@ -230,6 +230,8 @@ async def panel(root):
             assert (await client.post('/api/join',headers=headers,json=dict(payload,invite=invite))).status==403
             assert (await client.post('/api/beat',headers=headers,json=payload)).status==200
             data=await (await client.get('/data',headers=login)).json()
+            assert (await client.get('/inventory',headers=headers)).status==401
+            assert '批量 IP 核对' in await (await client.get('/?view=compare',headers=login)).text()
             assert data['online']==1 and data['rows'][0]['left']==190
             assert data['rows'][0]['expires']!='—'
             assert (data['usable'],data['remaining'])==(1,180)
@@ -249,6 +251,9 @@ async def panel(root):
                                 [(f'10.0.0.{i}',str(i),0,d.month(now),now) for i in range(5,51)])
                 first=await (await client.get('/data',headers=login)).json()
                 last=await (await client.get('/data?page=2',headers=login)).json()
+                inventory=await (await client.get('/inventory',headers=login)).json()
+                assert len(inventory)==52 and inventory['1.0.0.1'] and not inventory['10.0.0.4']
+                assert '10.0.0.99' not in inventory
                 assert len(first['rows'])==50 and all(r['online'] for r in first['rows'])
                 assert [r['ip'] for r in last['rows']]==['10.0.0.3','10.0.0.4']
                 sql.execute("UPDATE nodes SET seen=? WHERE ip='10.0.0.4'",(now,))

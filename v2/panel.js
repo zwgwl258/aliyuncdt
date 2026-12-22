@@ -7,6 +7,51 @@ if(el('copy')){
   };
   el('rotate').onsubmit=()=>confirm('旧命令将失效，已接入节点不受影响。确定轮换？');
 }
+function compareIPs(text,inventory){
+  const seen=new Set(),missing=[],offline=[];
+  let duplicates=0,invalid=0;
+  for(const match of text.matchAll(/(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])/g)){
+    const ip=match[0];
+    if(ip.split('.').some(v=>Number(v)>255||String(Number(v))!==v)){invalid++;continue}
+    if(seen.has(ip)){duplicates++;continue}
+    seen.add(ip);
+    if(inventory[ip]===undefined)missing.push(ip);
+    else if(!inventory[ip])offline.push(ip);
+  }
+  return {total:seen.size,duplicates,invalid,missing,offline};
+}
+if(el('compare')){
+  const batch=el('batch'),button=el('compare'),result=el('result'),answers=el('answers');
+  batch.oninput=()=>{answers.hidden=true;result.textContent=''};
+  el('clearBatch').onclick=()=>{batch.value='';batch.oninput();batch.focus()};
+  button.onclick=async()=>{
+    answers.hidden=true;button.disabled=true;result.textContent='核对中…';
+    try{
+      const res=await fetch('/inventory',{cache:'no-store'});
+      if(res.status===401){location.reload();return}
+      if(!res.ok)throw Error();
+      const inventory=await res.json();
+      const {total,duplicates,invalid,missing,offline}=compareIPs(batch.value,inventory);
+      result.textContent='有效去重 '+total+' · 已对接 '+(total-missing.length)+'（失联 '+offline.length+'） · 未对接 '+missing.length+' · 重复 '+duplicates+' 次 · 无效地址 '+invalid;
+      if(!total){result.textContent+=' · 请粘贴有效 IPv4';return}
+      for(const [key,ips] of Object.entries({missing,offline})){
+        el(key).value=ips.join('\n');
+        el('copy-'+key).disabled=!ips.length;
+      }
+      answers.hidden=false;
+    }catch{result.textContent='无法读取节点列表，请刷新后重试'}
+    finally{button.disabled=false}
+  };
+  for(const key of ['missing','offline']){
+    el('copy-'+key).onclick=async()=>{
+      const field=el(key);
+      field.select();
+      try{await navigator.clipboard.writeText(field.value);el('copy-'+key).textContent='已复制'}
+      catch{el('copy-'+key).textContent='已选中，请手动复制'}
+      setTimeout(()=>{el('copy-'+key).textContent=key==='missing'?'复制未对接 IP':'复制已对接但失联 IP'},1600);
+    };
+  }
+}
 if(el('rows')){
   let page=1,seq=0;
   const gb=v=>v==null?'—':v.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})+' GB';
