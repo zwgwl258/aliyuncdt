@@ -428,10 +428,10 @@ def make_app(root,auth,pin):
         await asyncio.gather(task,return_exceptions=True)
         db.close()
     async def script(req):
-        return web.FileResponse(HERE/'panel.js')
+        return web.Response(body=(HERE/'panel.js').read_bytes(),content_type='application/javascript',charset='utf-8')
     app=web.Application(middlewares=[secure],client_max_size=8192)
     app.cleanup_ctx.append(lifecycle)
-    app.add_routes([web.get('/',home),web.get('/panel.js',script),web.get('/data',data),web.get('/inventory',inventory),web.post('/login',login),
+    app.add_routes([web.get('/',home),web.get('/panel.js',script),web.get('/panel-script',script),web.get('/data',data),web.get('/inventory',inventory),web.post('/login',login),
         web.post('/access',setting),web.post('/ny',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
         web.post('/api/join',node),web.post('/api/beat',node)])
     return app

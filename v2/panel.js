@@ -10,8 +10,10 @@ if(el('copy')){
 function compareIPs(text,inventory){
   const seen=new Set(),missing=[],offline=[];
   let duplicates=0,invalid=0;
-  for(const match of text.matchAll(/(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])/g)){
-    const ip=match[0];
+  const pattern=/(?:^|[^0-9.])((?:[0-9]{1,3}\.){3}[0-9]{1,3})(?![0-9.])/g;
+  let match;
+  while((match=pattern.exec(text))!==null){
+    const ip=match[1];
     if(ip.split('.').some(v=>Number(v)>255||String(Number(v))!==v)){invalid++;continue}
     if(seen.has(ip)){duplicates++;continue}
     seen.add(ip);
@@ -25,12 +27,19 @@ if(el('compare')){
   batch.oninput=()=>{answers.hidden=true;result.textContent=''};
   el('clearBatch').onclick=()=>{batch.value='';batch.oninput();batch.focus()};
   button.onclick=async()=>{
-    answers.hidden=true;button.disabled=true;result.textContent='核对中…';
+    answers.hidden=true;
+    if(!batch.value.trim()){result.textContent='请先粘贴 IP 地址。';batch.focus();return}
+    const clear=el('clearBatch');
+    button.disabled=clear.disabled=batch.readOnly=true;
+    button.textContent='核对中…';result.textContent='正在获取节点列表…';
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),12000);
     try{
-      const res=await fetch('/inventory',{cache:'no-store'});
-      if(res.status===401){location.reload();return}
-      if(!res.ok)throw Error();
+      const res=await fetch('/inventory',{cache:'no-store',signal:controller.signal});
+      if(res.status===401){result.textContent='登录已过期，请重新登录后核对。';return}
+      if(!res.ok){result.textContent='节点列表请求失败，HTTP '+res.status;return}
       const inventory=await res.json();
+      if(!inventory||Array.isArray(inventory)||typeof inventory!=='object')throw Error();
       const {total,duplicates,invalid,missing,offline}=compareIPs(batch.value,inventory);
       result.textContent='有效去重 '+total+' · 已对接 '+(total-missing.length)+'（失联 '+offline.length+'） · 未对接 '+missing.length+' · 重复 '+duplicates+' 次 · 无效地址 '+invalid;
       if(!total){result.textContent+=' · 请粘贴有效 IPv4';return}
@@ -39,8 +48,8 @@ if(el('compare')){
         el('copy-'+key).disabled=!ips.length;
       }
       answers.hidden=false;
-    }catch{result.textContent='无法读取节点列表，请刷新后重试'}
-    finally{button.disabled=false}
+    }catch(err){result.textContent=err.name==='AbortError'?'请求超时，请重试。':'节点列表读取失败，请检查管理端和反代。'}
+    finally{clearTimeout(timeout);button.disabled=clear.disabled=batch.readOnly=false;button.textContent='开始核对'}
   };
   for(const key of ['missing','offline']){
     el('copy-'+key).onclick=async()=>{
@@ -51,6 +60,8 @@ if(el('compare')){
       setTimeout(()=>{el('copy-'+key).textContent=key==='missing'?'复制未对接 IP':'复制已对接但失联 IP'},1600);
     };
   }
+  result.textContent='';
+  button.disabled=el('clearBatch').disabled=false;
 }
 if(el('rows')){
   let page=1,seq=0;
