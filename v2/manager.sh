@@ -70,7 +70,7 @@ print(ip)
 CHECK
 )
 echo "管理端公网 IPv4：$public_ip"
-src=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/42119b9f94e3ca66a5e2b9b07259be7ffb69f246/v2
+src=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/916f5a931f2b9d9f4f2f54551d7f20d130fbd607/v2
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 (
@@ -83,7 +83,7 @@ aa757f18135f52628605a30374ae66fe4b20024df571644b7a35acc4a9cdba6d  hub.py
 057158979b875364cf22b6a95e4281fbee8690c938b842f5cfb145f30275dc84  dispatch.py
 6b1a569599c7765dfe7ad1946b7b29754f443e32626e54a30ca25deb265bb4ec  dnspod.py
 9da8b56114152752a57c5e5f996df1066fb4bd4404184fd18dd2d43211ea4022  panel.js
-cacf43e3807f8aaa461a8a7626a68301e49ea483be803635d33fb4b3f17d402a  panel.html
+261b0cadea14e23c9754601b831aa87cac67208ac3928e88567822b3ef189db9  panel.html
 HASHES
 )
 if [[ $pm != apt-get ]]; then
