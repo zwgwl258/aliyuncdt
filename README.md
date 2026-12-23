@@ -22,12 +22,14 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 
 达到 180 GB 时，NY 后端列按管理端首次收到达标心跳的时间和当前设置估算关机倒计时。升级前已达标且无起点记录时不推算，190 GB 仍提前关机。
 
+每日用量从升级后按北京时间累计心跳增量。按最近三天内完整日均值预测到月底的需求，无完整日则使用今日至少一小时的观测值。缺口按当前可用余额计算，每新增一台按 180 GB 估算。
+
 ## 已有 V2 管理端和节点升级 NY 联动
 
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/dfbbbcdc25e7ec1369318eb57d65161e4aea9ef7/v2/upgrade-ny.sh && echo "e58dcc8ff4e127a40a39b15b2bb7c559b730afb22c660b48e9268aed94b5945a  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/7b5598ad728a0634d6d38f3d3ffd4770a2713b88/v2/upgrade-ny.sh && echo "dc01483d4fe2e0dccaf5c8e77365c0dcc24d1bc30c92e4074a6ca9093e992cee  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
@@ -54,7 +56,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/dfbbbcdc25e7ec1369318eb57d65161e4aea9ef7/v2/manager.sh && echo "25f58cd2f0bf0171c1b5fd3671c29ed3ede774e5c9c1f4306d7577cdaed19dc5  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/7b5598ad728a0634d6d38f3d3ffd4770a2713b88/v2/manager.sh && echo "15a96802b8e91a1a1c2f8800c8ebe0be72f1a65d2ecce2761d85faaafbf60943  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
