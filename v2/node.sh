@@ -20,7 +20,7 @@ if [[ ${1:-} == --upgrade ]]; then
     upgrade=1
     [[ -s /etc/cdt-node.json && -s /var/lib/cdt-node/state.json && -x /usr/local/sbin/cdt-node && -f /etc/systemd/system/cdt-node.service ]] || { echo '未发现完整 V2 节点'; exit 1; }
     case "$(sha256sum /usr/local/sbin/cdt-node | cut -d' ' -f1)" in
-        b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|96a476747f97108b9aa4005826eb1a84aeccaacc322a69a951592059c85f7d56|3acabce8664bcb7cb06542219ada72a757d2a0b7d1512b6d71c051225ccb8b17|486198c9e50b593369039035574b522cbdb3a39e4825275306a6d90121575134|36f71dfae2502371c184dc80ba9f4d1d69f88cf6b0228f103e4b0d1a5a88a092|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
+        b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|64887d6bdc34eb78017b5c11a3cb15fc96c9f15bfa43f808885b1836f34660f5|96a476747f97108b9aa4005826eb1a84aeccaacc322a69a951592059c85f7d56|3acabce8664bcb7cb06542219ada72a757d2a0b7d1512b6d71c051225ccb8b17|486198c9e50b593369039035574b522cbdb3a39e4825275306a6d90121575134|36f71dfae2502371c184dc80ba9f4d1d69f88cf6b0228f103e4b0d1a5a88a092|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
         *) echo '节点版本不同或已升级，未修改'; exit 1 ;;
     esac
 else
@@ -99,8 +99,14 @@ def update(s,now,boot,tx):
     if s['used']>=180*GB and s['start'] is None:
         s['start']=now
 
+def minutes(value,default=30):
+    return value if type(value) is int and 5<=value<=120 else default
+
+def deadline(s):
+    return s['start']+60*minutes(s.get('shutdown_minutes'))
+
 def due(s,now):
-    return s['used']>=190*GB or (s['start'] is not None and now>=s['start']+900)
+    return s['used']>=190*GB or (s['start'] is not None and now>=deadline(s))
 
 def shutdown(s,reason):
     print('请求关机：',reason,flush=True)
@@ -305,7 +311,7 @@ def setup():
     t=int(time.time())
     ROOT.mkdir(mode=0o700)
     save(CFG,c)
-    save(STATE,dict(month=month(t),used=used,tx=x,boot=b,at=t,start=None,dns='待同步'))
+    save(STATE,dict(month=month(t),used=used,tx=x,boot=b,at=t,start=None,shutdown_minutes=minutes(ans.get('shutdown_minutes')),dns='待同步'))
 
 def heartbeat(c,s,wake,failed,health):
     errors=0
@@ -327,6 +333,7 @@ def heartbeat(c,s,wake,failed,health):
                 stopped=stop_ny(ny)
                 if not stopped:failed.set()
             ans=report(c,used,ny=ny.status,link=link)
+            health['minutes']=minutes(ans.get('shutdown_minutes'),health['minutes'])
             if ans.get('ip')!=link.ip:
                 link=Link(ans.get('ip'))
                 wake.set()
@@ -361,18 +368,21 @@ def heartbeat(c,s,wake,failed,health):
 def run(c,s):
     wake=threading.Event()
     failed=threading.Event()
-    health={'tick':time.monotonic()}
+    health={'tick':time.monotonic(),'minutes':minutes(s.get('shutdown_minutes'))}
     thread=None
     next_save=0
     while True:
         try:
             prev=s['start']
+            interval=health['minutes']
+            changed=s.get('shutdown_minutes')!=interval
+            s['shutdown_minutes']=interval
             update(s,int(time.time()),*sample(c))
             if due(s,time.time()):
-                shutdown(s,'190GB 或退出满15分钟')
+                shutdown(s,'达到190GB' if s['used']>=190*GB else f'达到180GB已满{interval}分钟')
             if failed.is_set() or time.monotonic()-health['tick']>90 or (thread and not thread.is_alive()):
                 shutdown(s,'管理端或DNS连续异常')
-            if time.monotonic()>=next_save or prev!=s['start']:
+            if changed or time.monotonic()>=next_save or prev!=s['start']:
                 save(STATE,s)
                 next_save=time.monotonic()+10
             if thread is None:
@@ -393,8 +403,9 @@ if __name__=='__main__':
     else:
         s=load(STATE)
         print(s['month'],round(s['used']/GB,5),'GB',s['dns'])
+        print('180GB 兜底关机分钟数',minutes(s.get('shutdown_minutes')))
         if s['start'] is not None:
-            print('计划关机时间',dt.datetime.fromtimestamp(s['start']+900,TZ))
+            print('计划关机时间',dt.datetime.fromtimestamp(deadline(s),TZ))
 PY
 if (( upgrade )); then
     backup=$(mktemp -d /var/lib/cdt-node/backup-XXXXXX)
