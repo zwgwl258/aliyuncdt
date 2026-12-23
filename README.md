@@ -31,7 +31,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/c9ecaf72b09b9b7c2843588d22327b4a2c064713/v2/upgrade-ny.sh && echo "a1af78ac4302811db10362bab891c9178124ce6f4518d55466f9ec6ccc314bc4  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/4c49ef8844e1eed09a4c4bd67ac7f3fd87a1b203/v2/upgrade-ny.sh && echo "eb48841900449dead667b9b2a18c62d7b8c77c0ca0ae77d58582087b69e46946  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
@@ -58,7 +58,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/c9ecaf72b09b9b7c2843588d22327b4a2c064713/v2/manager.sh && echo "ab5e79aa1047cc9008c841855cc59822db768a82dbe72e97ccae61365cf50462  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/4c49ef8844e1eed09a4c4bd67ac7f3fd87a1b203/v2/manager.sh && echo "5faabfda40c7a5f52c52da97e6624433b934c2b330bb6c6c0c48b13c528317d0  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
