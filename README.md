@@ -22,7 +22,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 
 达到 180 GB 时，NY 后端列按管理端首次收到达标心跳的时间和当前设置估算关机倒计时。升级前已达标且无起点记录时不推算，190 GB 仍提前关机。
 
-每日用量从升级后按北京时间累计心跳增量。保留历史日汇总。近56天24个小时段均有完整样本后，按同星期同小时均值预测；无样本时参考工作日或周末，再回退至所有同小时。缺口按当前可用余额计算，每新增一台按 180 GB 估算。
+每日用量从升级后按北京时间累计心跳增量。保留历史日汇总。近56天24个小时段均有完整样本后，按同星期同小时均值预测；无样本时参考工作日或周末，再回退至所有同小时。缺口按当前可用余额计算，每新增一台按 180 GB 估算。展开预测查看分批建议：本月优先最少台数，在现在及后续整点中按提前两小时准备选择尽量晚到期的批次。假设次月跨月节点恢复，按到期顺序估算新增额度利用率，不保证用完。未接入的采购不计入库存，不自动下单。
 
 预计注册满一个月到期。按分时需求、先用早到期额度估算到期损耗，次月按仍未到期且未归档机器每台重新获得 180 GB 单列，待恢复机器需重新上线。
 
@@ -31,7 +31,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/d8a67b5a2e0b78b69dda28ada88b25e8fc4f95b6/v2/upgrade-ny.sh && echo "d099b324d8ebb70027d0b8150f047e87448bb273c89cc0492f46d49478bc714d  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/b6bd034faf20afba767cfd211f2a66c47f1b2810/v2/upgrade-ny.sh && echo "5815053e2ac8faf161620cff1af35c56114f5d78eacffdf44e7bbe145347cde0  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
@@ -58,7 +58,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/d8a67b5a2e0b78b69dda28ada88b25e8fc4f95b6/v2/manager.sh && echo "9aee7aee1bf6a54fdbcf1482264cdc72f0691202aa96d8a759d62d8581b2d49e  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/b6bd034faf20afba767cfd211f2a66c47f1b2810/v2/manager.sh && echo "92a1ae0e73dd5b67dc75c04b48737a276c0a1b4d6d340afa8d3ece2c7cb9c9a4  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
