@@ -12,11 +12,12 @@ body:has(.overview){background:white}
 .headline,.headline div{display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap}
 .headline{justify-content:space-between}
 .headline h1{margin:0;font-size:23px}
-.cards{grid-template-columns:repeat(6,minmax(0,1fr));gap:0;margin:14px 0 18px}
-.cards div{border:0;border-radius:0;border-left:1px solid #d6e2ea;padding:0 0 0 10%;font-size:14px}
-.cards div:first-child{border:0;padding-left:6px}
-.cards b{font-size:clamp(18px,1.9vw,27px);white-space:nowrap;line-height:1.25;margin-top:4px}
-#remaining,#renew,#balance{color:#007653}
+.cards{grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin:12px 0}
+.cards div{padding:11px clamp(10px,1.2vw,16px);font-size:13px;border-radius:12px}
+.cards b{font-size:clamp(18px,1.85vw,24px);white-space:nowrap;line-height:1.25;margin-top:4px}
+.cards div:last-child{background:#103c46;color:#c6ede8;border-color:#103c46}
+#remaining{color:white}
+#renew,#balance{color:#007653}
 #balance.short{color:#b34806}
 .forecast{background:#e7f8f3;border-radius:10px}
 .forecast summary{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;cursor:pointer;flex-wrap:wrap}
@@ -41,8 +42,8 @@ body:has(.overview){background:white}
 .overview .pill{padding:2px 8px}
 .overview .track{height:4px;margin-top:2px}
 @media(max-width:1199px){.stats{order:1;flex-basis:100%;justify-content:space-between}.stats>span:first-child{border:0;padding-left:0}}
-@media(max-width:960px){.cards{grid-template-columns:repeat(3,1fr);row-gap:14px}.cards div:nth-child(4){border:0;padding-left:6px}}
-@media(max-width:740px){.stats,.cards{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}.cards div:nth-child(n),.stats>span,.reset{padding:0;border:0}.stats>span{display:block}.stats b{display:block}.forecast summary{padding:12px}.forecast summary:after{margin-left:auto}.headline div{gap:4px 12px}#basis{order:2;flex-basis:100%}.forecast summary:before{display:none}}
+@media(max-width:960px){.cards{grid-template-columns:repeat(3,1fr);row-gap:10px}}
+@media(max-width:740px){.stats,.cards{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}.stats>span,.reset{padding:0;border:0}.stats>span{display:block}.stats b{display:block}.forecast summary{padding:12px}.forecast summary:after{margin-left:auto}.headline div{gap:4px 12px}#basis{order:2;flex-basis:100%}.forecast summary:before{display:none}}
 </style><script src="/panel-script?v=6" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
