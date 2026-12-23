@@ -6,7 +6,32 @@
 .batch-actions button{min-width:92px}
 #result:not(:empty){display:block;margin-top:16px;padding:12px 14px;background:#edf4f7;border-radius:8px}
 #answers{margin-top:18px}#answers button{margin-top:10px}
-</style><script src="/panel-script?v=5" defer></script></head><body>
+
+.cards{grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin:18px 0 14px}
+.cards div{padding:16px;font-size:13px;border-radius:12px}
+.cards b{font-size:clamp(18px,1.85vw,24px);white-space:nowrap;letter-spacing:-.4px}
+.cards div:last-child{background:#103c46;color:#c6ede8;border-color:#103c46}
+#remaining{color:white}
+.forecast{margin-bottom:20px;overflow:hidden}
+.outlook{display:grid;grid-template-columns:2fr 1fr}
+.outlook article{padding:20px 22px;min-width:0}
+.outlook h2{font-size:16px;margin:0;display:flex;align-items:center;gap:9px}
+.outlook h2:before{content:"";width:4px;height:16px;background:#078574;border-radius:3px}
+#basis{font-size:12px;color:#546c80;background:#f2f6f9;padding:4px 10px;border-radius:16px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:20px 0 16px}
+.stats span{font-size:13px;color:#607688}
+.stats b{display:block;color:#162f44;font-size:19px;margin-top:4px;white-space:nowrap}
+#balance{color:#007763}
+#balance.short{color:#ba5108}
+.outlook aside{background:#eef8f6;border-left:1px solid #dcebe8;padding:20px 22px}
+#renew{display:block;color:#06695d;font-size:26px;margin:10px 0 2px}
+.outlook small{display:block;line-height:1.8}
+.forecast details{border-top:1px solid #e4ebef;padding:12px 22px}
+.forecast summary{cursor:pointer;font-weight:600;color:#116c62}
+#historyDays p{margin:0;padding:8px 0;border-top:1px solid #edf1f4}
+@media(max-width:1050px){.cards{grid-template-columns:repeat(3,1fr)}.outlook{grid-template-columns:1fr}.outlook aside{border:0;padding:14px 22px}#renew{font-size:22px;margin:4px 0}}
+@media(max-width:660px){.cards,.stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.cards div{padding:12px}.outlook article,.outlook aside,.forecast details{padding:14px}.outlook .line{gap:8px}.stats b{font-size:17px}.stats{margin:14px 0}}
+</style><script src="/panel-script?v=6" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -15,10 +40,20 @@
 {% if view=='pool' %}
 <div class="line"><div><h1>节点总览</h1><small id="summary">正在获取最新心跳…</small></div><small id="health"></small></div>
 <div class="cards"><div>在线 / 登记<b id="total">—</b></div><div>已解析 / 目标<b id="live">—</b></div><div>在线候补<b id="waiting">—</b></div><div>本月累计上报<b id="used">—</b></div><div title="按在线、IP 正常、符合条件的已解析和候补节点计算">总额度 · <span id="usable">—</span> 台<b id="quota">—</b></div><div title="逐台按 180 GB 减去本月已用后汇总，不含关机缓冲">剩余可用流量<b id="remaining">—</b></div></div>
-<div class="box panel">
-<div class="line"><strong>月底流量预测</strong><span id="basis"></span></div>
-<p>今日新增 <b id="dailyToday">—</b>　日均 <b id="dailyRate">—</b>　到月底还需 <b id="dailyNeed">—</b>　<strong id="balance">等待数据</strong></p>
-<p id="loss"></p><p id="renew"></p>
+<div class="box panel forecast">
+<div class="outlook">
+<article>
+<div class="line"><h2>月底流量预测</h2><span id="basis">正在统计</span></div>
+<div class="stats">
+<span>今日新增<b id="dailyToday">—</b></span>
+<span>日均用量<b id="dailyRate">—</b></span>
+<span>到月底还需<b id="dailyNeed">—</b></span>
+<span><span id="balanceLabel">预计结余</span><b id="balance">—</b></span>
+</div>
+<small id="loss"></small>
+</article>
+<aside><h2>次月 1 日重置</h2><b id="renew">—</b><small id="machines"></small><small id="afterExpiry"></small></aside>
+</div>
 <details><summary>每日用量 · 近 31 天（北京时间）</summary>
 <p>按心跳上报日记录新增出网量，不补算升级前用量。按注册时间推算一个月到期，假设匀速消耗、优先使用早到期节点。次月假设跨月节点均恢复可用，每台重置为 180 GB，余额不结转。待恢复台数包含失联及未就绪节点。</p><div id="historyDays"></div></details></div>
 <div class="box panel"><form id="search" class="line tools"><input id="q" placeholder="搜索 IP 或节点编号" maxlength="45"><select id="tab"><option value="">全部节点</option><option value="active">解析调度中</option><option value="waiting">在线候补</option><option value="online">在线</option><option value="offline">失联</option><option value="errors">同步异常</option></select><button>查询</button><button class="alt right" type="button" id="refresh">刷新</button></form>
