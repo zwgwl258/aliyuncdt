@@ -177,6 +177,7 @@ def make_app(root,auth,pin):
         try:page=max(1,min(pages,int(req.query.get('page',1))))
         except ValueError:page=1
         rows=[]
+        duration=get(5,30)*60
         order=d.QUEUE_ORDER
         if not tab:
             order='CASE WHEN seen>? THEN 0 WHEN cycle=? AND used>=? THEN 2 ELSE 1 END,'+order
@@ -191,7 +192,8 @@ def make_app(root,auth,pin):
             if r['failures']:phase='同步异常'
             elif r['phase']=='live' and now-r['checked']>150:phase='巡检过期'
             if r['net']=='bad' and r['phase']=='waiting':phase='等待换 IP'
-            rows.append(dict(ny_until=r['ny_until'] if r['ny']=='running' and r['net']!='bad' and used is not None and used<180 else 0,net=r['net'],id=r['id'],ip=r['ip'],expires=estimated_expiry(r['joined']),online=age<180,age=age,used=used,
+            rows.append(dict(shutdown_at=r['reached_at']+duration if r['reached_at'] and used is not None and used>=180 else None,
+                        ny_until=r['ny_until'] if r['ny']=='running' and r['net']!='bad' and used is not None and used<180 else 0,net=r['net'],id=r['id'],ip=r['ip'],expires=estimated_expiry(r['joined']),online=age<180,age=age,used=used,
                         left=None if used is None else max(0,190-used),phase=phase,note=r['note'],ny=NY_LABEL.get(r['ny'],'未知'),bbr=r['bbr']))
         cfg=get(2,{})
         return dict(usable=usable,remaining=remaining/d.GB,rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,
@@ -386,7 +388,11 @@ def make_app(root,auth,pin):
             raise web.HTTPBadRequest()
         if obj.get('probe_ip')!=ip:net='unknown'
         if row['net']=='bad':net='bad'
-        db.execute('UPDATE nodes SET seen=?,used=?,cycle=?,ny=?,bbr=?,net=? WHERE id=?',(now,used,cycle,ny,bbr,net,row['id']))
+        reached=None
+        if used>=180*d.GB:
+            reached=now if row['cycle']!=cycle or row['used']<180*d.GB else row['reached_at']
+        db.execute('UPDATE nodes SET seen=?,used=?,cycle=?,ny=?,bbr=?,net=?,reached_at=? WHERE id=?',
+                   (now,used,cycle,ny,bbr,net,reached,row['id']))
         if ny!=row['ny'] or net!=row['net']:wake.set()
         if not row['seen'] or (row['used']<180*d.GB<=used):wake.set()
         stale=row['phase']!='waiting' and now-max(row['checked'],row['attempted'],row['joined'])>180

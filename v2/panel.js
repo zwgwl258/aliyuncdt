@@ -75,6 +75,11 @@ if(el('rows')){
     td.append(span);return td
   }
   function tick(){
+    for(const span of document.querySelectorAll('[data-shutdown]')){
+      const left=Math.ceil((Number(span.dataset.shutdown)-Date.now())/1000);
+      const pad=n=>String(n).padStart(2,'0');
+      span.textContent=left>0?'预计关机 '+[Math.floor(left/3600),Math.floor(left/60)%60,left%60].map(pad).join(':'):'预计已到时';
+    }
     for(const span of document.querySelectorAll('[data-ny-end]')){
       const left=Math.ceil((Number(span.dataset.nyEnd)-Date.now())/1000);
       span.textContent=left>0?'过渡中 '+Math.floor(left/60)+':'+String(left%60).padStart(2,'0'):'等待 NY 停止确认';
@@ -117,7 +122,11 @@ if(el('rows')){
         }
         cell(tr,gb(r.left));
         cell(tr,r.phase,r.phase==='已解析'?'green':r.phase.includes('异常')?'red':['候补','未解析'].includes(r.phase)?'muted':'orange').title=r.note;
-        if(r.online && r.ny_until>0){
+        if(r.online && r.used>=180){
+          const td=cell(tr,'关机时间未知','orange');
+          td.title='NY：'+r.ny+' · 按管理端首次收到达标心跳估算，190 GB 提前关机';
+          if(r.shutdown_at!=null)td.firstChild.dataset.shutdown=Date.now()+(r.shutdown_at-data.now)*1000;
+        }else if(r.online && r.ny_until>0){
           cell(tr,'','orange').firstChild.dataset.nyEnd=Date.now()+(r.ny_until-data.now)*1000;
         }else cell(tr,r.online?r.ny:'—',!r.online?'muted':r.ny==='运行中'?'green':r.ny==='异常'?'red':'muted');
         cell(tr,!r.online||r.bbr==null?'—':r.bbr?'已开启':'未开启');

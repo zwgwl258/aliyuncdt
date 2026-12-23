@@ -45,6 +45,8 @@ def init(db):
         db.execute("ALTER TABLE nodes ADD COLUMN net TEXT NOT NULL DEFAULT 'unknown'")
 
     # -1: manual removal pending DNS confirmation; positive: NY stop deadline.
+    if 'reached_at' not in columns:
+        db.execute('ALTER TABLE nodes ADD COLUMN reached_at INTEGER')
     if 'ny_until' not in columns:
         db.execute('ALTER TABLE nodes ADD COLUMN ny_until INTEGER NOT NULL DEFAULT 0')
 

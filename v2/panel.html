@@ -6,7 +6,7 @@
 .batch-actions button{min-width:92px}
 #result:not(:empty){display:block;margin-top:16px;padding:12px 14px;background:#edf4f7;border-radius:8px}
 #answers{margin-top:18px}#answers button{margin-top:10px}
-</style><script src="/panel-script?v=2" defer></script></head><body>
+</style><script src="/panel-script?v=3" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}

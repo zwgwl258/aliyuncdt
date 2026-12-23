@@ -302,6 +302,17 @@ async def panel(root):
             sql.execute("UPDATE nodes SET phase='waiting',rid=NULL,old_ip=NULL")
             assert 'ny_start' not in await beat('running',180*d.GB)
             assert fake not in await (await client.get('/data',headers=login)).text()
+            async def timer_row():
+                return (await (await client.get('/data',headers=login)).json())['rows'][0]
+            item=await timer_row()
+            started=sql.execute('SELECT reached_at FROM nodes').fetchone()[0]
+            assert item['shutdown_at']==started+1440*60 and item['ny_until']==0
+            assert await timer('30')==303
+            await beat('running',180*d.GB)
+            assert (await timer_row())['shutdown_at']==started+1800
+            sql.execute('UPDATE nodes SET reached_at=NULL')
+            await beat('running',180*d.GB)
+            assert (await timer_row())['shutdown_at'] is None
             payload['net']='bad'
             assert (await beat('ready',180*d.GB))['blocked']
             payload['net']='ok'
