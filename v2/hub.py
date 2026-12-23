@@ -1,4 +1,4 @@
-import calendar, datetime as dt
+import calendar, datetime as dt, math
 import asyncio, sqlite3, collections, hashlib, hmac, ipaddress, json, os, re, secrets, ssl, sys, time
 from pathlib import Path
 from aiohttp import web
@@ -65,6 +65,46 @@ def expiry_loss(pool,start,end,demand):
         lost+=amount-take
     return lost
 
+def purchase_plan(now,boundary,following,demand,available,renew,next_loss):
+    if demand is None:return None
+    # Buy the minimum cumulative count needed before the next order can be ready.
+    lead=2*3600
+    shortfall=max(0,demand(boundary)-available)
+    if shortfall<1e-8:return dict(count=0)
+    batches=[]
+    added=[]
+    best=None
+    count=0
+    at=now
+    while at<boundary:
+        tick=(int(at)//3600+1)*3600
+        target=demand(min(boundary,tick+lead))-available
+        required=math.ceil((target-1e-8)/180)
+        # Month-end date clipping can make an earlier order expire later.
+        candidate=(expiry(at).timestamp(),at)
+        if best is None or candidate>best:best=candidate
+        if required>count:
+            deadline,order=best
+            qty=required-count
+            if batches and batches[-1][0]==order:
+                batches[-1][1]+=qty
+            else:
+                batches.append([order,qty])
+            if deadline>boundary:added.append((deadline,qty*180))
+            count=required
+        if tick+lead>=boundary:break
+        at=tick
+    extra=sum(amount for _,amount in added)
+    lost=expiry_loss(renew+added,boundary,following,demand)-next_loss
+    next_used=min(extra,max(0,extra-lost))
+    quota=count*180+extra
+    return dict(count=count,
+                batches=[('现在' if ts==now else dt.datetime.fromtimestamp(ts,d.TZ).strftime('%m-%d %H:%M'),qty)
+                         for ts,qty in batches],
+                urgent=demand(min(boundary,now+lead))>available+1e-8,
+                used=shortfall,next_used=next_used,unused=max(0,quota-shortfall-next_used),
+                percent=100*(shortfall+next_used)/quota)
+
 def traffic(db,now,pool):
     today=dt.datetime.fromtimestamp(now,d.TZ).replace(hour=0,minute=0,second=0,microsecond=0)
     end=today+dt.timedelta(days=calendar.monthrange(today.year,today.month)[1]-today.day+1)
@@ -98,7 +138,8 @@ def traffic(db,now,pool):
     remaining=sum(amount for _,amount in current_pool)
     loss=expiry_loss(current_pool,now,boundary,demand)
     next_loss=expiry_loss(renew,boundary,following,demand)
-    return dict(usable=len(current_pool),remaining=remaining,loss=loss,renew=len(renew),
+    plan=purchase_plan(now,boundary,following,demand,remaining-(loss or 0),renew,next_loss)
+    return dict(plan=plan,usable=len(current_pool),remaining=remaining,loss=loss,renew=len(renew),
                 pending=pending,unknown=unknown,next_loss=next_loss,days=days,today=current,rate=rate,count=count,coverage=coverage,need=need,
                 gap=None if need is None else need-remaining+loss)
 

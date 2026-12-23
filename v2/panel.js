@@ -114,7 +114,19 @@ if(el('rows')){
         el('balanceLabel').textContent=short?'预计缺口':'预计结余';
         el('balance').classList.toggle('short',short);
         el('balance').textContent=t.gap==null?'—':capacity(Math.abs(t.gap));
-        el('loss').textContent=(short?'建议补充约 '+Math.ceil(t.gap/180)+' 台 · ':'')+(t.loss==null?'数据积累中，暂无法估算到期损耗。':'预计到期未用 '+capacity(t.loss)+' · 有效余额 '+capacity(Math.max(0,t.remaining-t.loss)));
+        const plan=t.plan;
+        el('purchase').textContent=!plan?'补机计划 · 等待分时数据':!plan.count?'本月预计无需补机':
+          '本月预计补 '+plan.count+' 台 · 首批 '+plan.batches[0][0]+' 购买 '+plan.batches[0][1]+' 台'+
+          (plan.urgent?' · 预计 2 小时内额度不足':'');
+        el('orders').hidden=!plan?.count;
+        el('utilization').textContent=plan?.count?'新增机器预计用量：本月 '+capacity(plan.used)+' · 次月 '+capacity(plan.next_used)+
+          ' · 两月未用 '+capacity(plan.unused)+' · 利用率 '+plan.percent.toFixed(1)+'%':'';
+        el('batches').replaceChildren(...(plan?.batches||[]).map(([when,qty])=>{
+          const row=document.createElement('span');
+          row.textContent=when+' · '+qty+' 台';
+          return row;
+        }));
+        el('loss').textContent=(t.loss==null?'数据积累中，暂无法估算到期损耗。':'预计到期未用 '+capacity(t.loss)+' · 有效余额 '+capacity(Math.max(0,t.remaining-t.loss)));
         el('renew').textContent=capacity(t.renew*180);
         el('machines').textContent='理论额度 · '+t.renew+' 台可重置，含待恢复 '+t.pending+' 台';
         el('afterExpiry').textContent=(t.next_loss==null?'扣除到期损耗后可用量待估算':'扣除到期损耗后预计可用 '+capacity(Math.max(0,t.renew*180-t.next_loss)))+(t.unknown?' · 另有 '+t.unknown+' 台到期未知未计入':'');

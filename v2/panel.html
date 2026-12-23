@@ -32,6 +32,9 @@
 #renew{font-size:21px}
 .more{padding:12px 20px;border-top:1px solid #c2e5db}
 .more small{display:block}
+#batches{max-height:210px;overflow:auto;display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:6px}
+#orders summary{justify-content:flex-start;padding:6px 0}
+#orders[hidden]{display:none}
 #historyDays summary{display:block;padding:8px 0;border-top:1px solid #c2e5db}
 #historyDays summary:before{content:"▸ ";color:#087664}
 #historyDays details[open] summary:before{content:"▾ "}
@@ -42,7 +45,7 @@
 @media(max-width:1199px){.stats{order:1;flex-basis:100%;justify-content:space-between}.stats>span:first-child{border:0;padding-left:0}}
 @media(max-width:960px){.cards{grid-template-columns:repeat(3,1fr);row-gap:10px}}
 @media(max-width:740px){.stats,.cards{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}.stats>span,.reset{padding:0;border:0}.stats>span{display:block}.stats b{display:block}.forecast summary{padding:12px}.forecast summary:after{margin-left:auto}.headline div{gap:4px 12px}#basis{order:2;flex-basis:100%}.forecast summary:before{display:none}}
-</style><script src="/panel-script?v=7" defer></script></head><body>
+</style><script src="/panel-script?v=8" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -62,6 +65,10 @@
 </span>
 <span class="reset">次月 1 日重置<b id="renew">—</b></span>
 </summary><div class="more">
+<strong id="purchase"></strong><small id="utilization"></small>
+<details id="orders" hidden><summary>查看本月分批购买时间（北京时间）</summary>
+<div id="batches"></div>
+<small>按每台每月 180 GB、提前 2 小时准备、优先使用早到期额度模拟。假设次月跨月机器均恢复可用，不考虑单机带宽限制。仅供参考，不自动下单。已购未接入的机器请勿重复购买。</small></details>
 <small id="loss"></small><small id="machines"></small><small id="afterExpiry"></small>
 <strong>每日用量 · 近 31 天（北京时间）</strong>
 <p>按北京时间上报小时累计。近 56 天优先取同星期、同小时均值；样本不足时用工作日或周末，再用全部同小时。缺测不计作零。</p>

@@ -28,6 +28,17 @@ def daily(root):
     assert hub.expiry_loss([(50,10),(50,30),(100,50)],0,100,lambda x:x/2)==15
     assert hub.traffic(db,now,[(ts-30*86400,0,True,True)])['usable']==0
     assert (t['today'],t['need'],t['gap'])==(0,15,12)
+    assert t['plan']['count']==1 and t['plan']['batches']==[('12-31 13:00',1)]
+    end=ts+172800
+    later=end+31*86400
+    demand=lambda x:(x-now)/3600*30
+    assert hub.purchase_plan(now,end,later,demand,360,[],0)==dict(count=0)
+    plan=hub.purchase_plan(now,end,later,demand,0,[],0)
+    assert plan['urgent'] and plan['batches']==[('现在',1),('12-31 16:00',1)]
+    assert plan['percent']==100 and plan['unused']==0
+    slow=lambda x:min(360,demand(x))+max(0,(x-end)/86400)
+    plan=hub.purchase_plan(now,end,later,slow,179,[],0)
+    assert plan['count']==2 and plan['used']==181 and plan['next_used']<31
     assert hub.day_kind(d.dt.date(2027,1,1))=='周五'
     assert hub.day_kind(d.dt.date(2027,1,31))=='周日'
     for days,amount in [(3,5),(11,2),(7,7),(8,9)]:
