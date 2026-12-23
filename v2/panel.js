@@ -110,6 +110,8 @@ if(el('rows')){
         el('dailyNeed').textContent=capacity(t.need);
         el('basis').textContent=t.count?'近 3 天内 '+t.count+' 个完整日均值':t.rate==null?'等待今日至少 1 小时有效记录':'按今日已观测时段粗估';
         el('balance').textContent=t.gap==null?'暂无法预测':t.gap>0?'预计缺口 '+capacity(t.gap)+'（约补 '+Math.ceil(t.gap/180)+' 台）':'预计结余 '+capacity(-t.gap);
+        el('loss').textContent=(t.loss==null?'本月到期损耗待估算':'本月预计到期未用 '+capacity(t.loss)+' · 有效余额 '+capacity(Math.max(0,t.remaining-t.loss)))+(t.unknown?' · '+t.unknown+' 台到期未知，未计入次月':'');
+        el('renew').textContent='次月 1 日可重置 '+t.renew+' 台（含待恢复 '+t.pending+' 台） · 理论额度 '+capacity(t.renew*180)+(t.next_loss==null?'':' · 考虑到期后预计可用 '+capacity(Math.max(0,t.renew*180-t.next_loss)));
         el('historyDays').replaceChildren(...t.days.map(([day,value,full])=>{
           const line=document.createElement('p');
           line.textContent=day+'　'+gb(value)+(full?'':' · 部分时段');

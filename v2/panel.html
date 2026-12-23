@@ -6,7 +6,7 @@
 .batch-actions button{min-width:92px}
 #result:not(:empty){display:block;margin-top:16px;padding:12px 14px;background:#edf4f7;border-radius:8px}
 #answers{margin-top:18px}#answers button{margin-top:10px}
-</style><script src="/panel-script?v=4" defer></script></head><body>
+</style><script src="/panel-script?v=5" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -18,8 +18,9 @@
 <div class="box panel">
 <div class="line"><strong>月底流量预测</strong><span id="basis"></span></div>
 <p>今日新增 <b id="dailyToday">—</b>　日均 <b id="dailyRate">—</b>　到月底还需 <b id="dailyNeed">—</b>　<strong id="balance">等待数据</strong></p>
+<p id="loss"></p><p id="renew"></p>
 <details><summary>每日用量 · 近 31 天（北京时间）</summary>
-<p>按心跳上报日记录新增出网量，不补算升级前用量。缺口按当前剩余可用流量估算，不含未来增减机器。</p><div id="historyDays"></div></details></div>
+<p>按心跳上报日记录新增出网量，不补算升级前用量。按注册时间推算一个月到期，假设匀速消耗、优先使用早到期节点。次月假设跨月节点均恢复可用，每台重置为 180 GB，余额不结转。待恢复台数包含失联及未就绪节点。</p><div id="historyDays"></div></details></div>
 <div class="box panel"><form id="search" class="line tools"><input id="q" placeholder="搜索 IP 或节点编号" maxlength="45"><select id="tab"><option value="">全部节点</option><option value="active">解析调度中</option><option value="waiting">在线候补</option><option value="online">在线</option><option value="offline">失联</option><option value="errors">同步异常</option></select><button>查询</button><button class="alt right" type="button" id="refresh">刷新</button></form>
 <div class="scroll"><table><thead><tr><th>节点</th><th>公网 IPv4</th><th title="节点出站自检，不代表国内入站可达性">IP 状态</th><th>在线状态</th><th>本月已用</th><th>距关机线</th><th>解析状态</th><th>NY 后端</th><th>BBR</th><th title="按注册时间顺延一个月，北京时间，非云厂商账单">预计到期时间</th><th>最后心跳</th></tr></thead><tbody id="rows"></tbody></table></div>
 <div class="line tools"><small id="count"></small><button class="alt right" id="prev">上一页</button><button class="alt" id="next">下一页</button></div></div>

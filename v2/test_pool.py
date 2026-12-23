@@ -13,15 +13,18 @@ def daily(root):
     def beat(offset,gb):
         db.execute("UPDATE nodes SET seen=?,used=?,cycle=?",(ts+offset,gb*d.GB,d.month(ts+offset)))
     beat(0,90)
-    assert hub.traffic(db,ts,0)['need'] is None
+    assert hub.traffic(db,ts,[])['need'] is None
     beat(3600,91)
-    assert hub.traffic(db,ts+3600,0)['rate']==24
+    assert hub.traffic(db,ts+3600,[])['rate']==24
     beat(86399,100)
     beat(86400,100)
-    t=hub.traffic(db,ts+129600,3*d.GB)
+    t=hub.traffic(db,ts+129600,[(ts,177*d.GB,True,True),(ts,183*d.GB,False,False)])
+    assert (t['renew'],t['pending'],t['next_loss'])==(2,1,70)
+    assert hub.expiry_loss([(50,10),(50,30),(100,50)],0,100,43200)==15
+    assert hub.traffic(db,ts+129600,[(ts-30*86400,0,True,True)])['usable']==0
     assert (t['today'],t['need'],t['gap'])==(0,5,2)
     beat(172800,2)
-    assert hub.traffic(db,ts+172800,0)['today']==2
+    assert hub.traffic(db,ts+172800,[])['today']==2
     db.close()
 
 def priority(root):
