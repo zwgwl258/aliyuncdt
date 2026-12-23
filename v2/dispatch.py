@@ -29,6 +29,15 @@ def init(db):
     CREATE INDEX IF NOT EXISTS address ON nodes(ip);
     CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, data TEXT);
     CREATE TABLE IF NOT EXISTS daily_usage(day TEXT PRIMARY KEY, amount INTEGER, first_seen INTEGER, last_seen INTEGER);
+    CREATE TABLE IF NOT EXISTS hourly_usage(
+        slot INTEGER PRIMARY KEY, amount INTEGER, first_seen INTEGER, last_seen INTEGER, max_gap INTEGER);
+    CREATE TRIGGER IF NOT EXISTS hourly_delta AFTER UPDATE OF used ON nodes
+    WHEN NEW.seen>0 AND NEW.phase!='retired' BEGIN
+        INSERT INTO hourly_usage VALUES(NEW.seen/3600,
+            max(0,NEW.used-CASE WHEN NEW.cycle=OLD.cycle THEN OLD.used ELSE 0 END),NEW.seen,NEW.seen,0)
+        ON CONFLICT(slot) DO UPDATE SET amount=amount+excluded.amount,
+            max_gap=max(max_gap,excluded.last_seen-last_seen),last_seen=max(last_seen,excluded.last_seen);
+    END;
     CREATE TRIGGER IF NOT EXISTS daily_delta AFTER UPDATE OF used ON nodes
     WHEN NEW.seen>0 AND NEW.phase!='retired' BEGIN
         INSERT INTO daily_usage VALUES(date(NEW.seen,'unixepoch','+8 hours'),

@@ -109,7 +109,7 @@ if(el('rows')){
         el('dailyToday').textContent=capacity(t.today);
         el('dailyRate').textContent=capacity(t.rate);
         el('dailyNeed').textContent=capacity(t.need);
-        el('basis').textContent=t.count?'近 3 天内 '+t.count+' 个完整日均值':t.rate==null?'等待今日至少 1 小时有效记录':'按今日已观测时段粗估';
+        el('basis').textContent=t.rate==null?'采样 '+t.coverage+'/24 时段':t.count<7?'分时初估 · 不足一周':'按星期和时段预测';
         const short=t.gap>0;
         el('balanceLabel').textContent=short?'预计缺口':'预计结余';
         el('balance').classList.toggle('short',short);
@@ -118,10 +118,25 @@ if(el('rows')){
         el('renew').textContent=capacity(t.renew*180);
         el('machines').textContent='理论额度 · '+t.renew+' 台可重置，含待恢复 '+t.pending+' 台';
         el('afterExpiry').textContent=(t.next_loss==null?'扣除到期损耗后可用量待估算':'扣除到期损耗后预计可用 '+capacity(Math.max(0,t.renew*180-t.next_loss)))+(t.unknown?' · 另有 '+t.unknown+' 台到期未知未计入':'');
-        el('historyDays').replaceChildren(...t.days.map(([day,value,full])=>{
-          const line=document.createElement('p');
-          line.textContent=day+'　'+gb(value)+(full?'':' · 部分时段');
-          return line;
+        const history=el('historyDays');
+        const expanded=new Set([...history.querySelectorAll('details[open]')].map(x=>x.dataset.day));
+        history.replaceChildren(...t.days.map(([day,value,full,kind,hours])=>{
+          const item=document.createElement('details'),label=document.createElement('summary');
+          item.dataset.day=day;
+          item.open=expanded.has(day);
+          const valid=(hours||[]).filter(x=>x[2]);
+          const peak=valid.reduce((a,b)=>!a||b[1]>a[1]?b:a,null);
+          label.textContent=day+' '+kind+'　'+gb(value)+(full?'':' · 部分时段')+
+            (peak?' · 已记录峰值 '+peak[0]+':00 '+gb(peak[1]):'');
+          const grid=document.createElement('div');
+          for(const [hour,amount,ok] of hours||[]){
+            const cell=document.createElement('span');
+            cell.textContent=String(hour).padStart(2,'0')+':00  '+gb(amount)+(ok?'':' (部分)');
+            grid.append(cell);
+          }
+          if(!hours?.length)grid.textContent='仅有每日汇总';
+          item.append(label,grid);
+          return item;
         }));
       }
       el('summary').textContent=data.cycle+' · 北京时间 · 每 15 秒刷新';

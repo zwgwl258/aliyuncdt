@@ -15,14 +15,27 @@ def daily(root):
     beat(0,90)
     assert hub.traffic(db,ts,[])['need'] is None
     beat(3600,91)
-    assert hub.traffic(db,ts+3600,[])['rate']==24
-    beat(86399,100)
-    beat(86400,100)
-    t=hub.traffic(db,ts+129600,[(ts,177*d.GB,True,True),(ts,183*d.GB,False,False)])
-    assert (t['renew'],t['pending'],t['next_loss'])==(2,1,70)
-    assert hub.expiry_loss([(50,10),(50,30),(100,50)],0,100,43200)==15
-    assert hub.traffic(db,ts+129600,[(ts-30*86400,0,True,True)])['usable']==0
-    assert (t['today'],t['need'],t['gap'])==(0,5,2)
+    assert hub.traffic(db,ts+3600,[])['rate'] is None
+    for offset in range(0,86400,60):
+        if offset<3600:continue
+        beat(offset,90+offset//3600+(3 if offset>=21*3600 else 0))
+    beat(86400,116)
+    now=ts+129600
+    assert hub.traffic(db,now,[])['need'] is None  # first hour incomplete
+    db.execute("UPDATE hourly_usage SET first_seen=?,last_seen=?,max_gap=60 WHERE slot=?",(ts,ts+3540,ts//3600))
+    t=hub.traffic(db,now,[(ts,177*d.GB,True,True),(ts,183*d.GB,False,False)])
+    assert (t['renew'],t['pending'])==(2,1)
+    assert hub.expiry_loss([(50,10),(50,30),(100,50)],0,100,lambda x:x/2)==15
+    assert hub.traffic(db,now,[(ts-30*86400,0,True,True)])['usable']==0
+    assert (t['today'],t['need'],t['gap'])==(0,15,12)
+    assert hub.day_kind(d.dt.date(2027,1,1))=='节假日'
+    assert hub.day_kind(d.dt.date(2027,1,31))=='调休上班'
+    for days,amount in [(3,5),(11,2),(7,7),(8,9)]:
+        slot=(ts+days*86400)//3600+21
+        db.execute('INSERT INTO hourly_usage VALUES(?,?,?,?,60)',(slot,amount*d.GB,slot*3600,slot*3600+3540))
+    _,profile,_,_=hub.hourly_profile(db,ts+12*86400)
+    assert profile['节假日'][21]==5 and profile['周日'][21]==2
+    assert profile['周三'][21]==5.5 and profile['周四'][21]==9
     beat(172800,2)
     assert hub.traffic(db,ts+172800,[])['today']==2
     db.close()

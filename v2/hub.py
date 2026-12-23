@@ -6,12 +6,73 @@ from jinja2 import Environment, FileSystemLoader
 import dispatch as d
 import dnspod
 
-def expiry_loss(pool,start,end,rate):
-    if rate is None:return None
+# State Council holiday periods (MMDD ranges) and weekend workdays.
+CALENDAR={
+    2026: ([(101,103),(215,223),(404,406),(501,505),(619,621),(925,927),(1001,1007)],
+           {104,214,228,509,920,1010}),
+    2027: ([(101,103),(205,213),(403,405),(501,505),(609,609),(915,915),(1001,1007)],
+           {131,214,508,926,1009}),
+}
+
+def day_kind(day):
+    breaks,work=CALENDAR.get(day.year,([],set()))
+    key=day.month*100+day.day
+    if key in work:return '调休上班'
+    if any(a<=key<=b for a,b in breaks):return '节假日'
+    return '周'+'一二三四五六日'[day.weekday()]
+
+def hourly_profile(db,now):
+    history={}
+    values=collections.defaultdict(list)
+    slot=int(now//3600)
+    for i,amount,first,last,gap in db.execute(
+            'SELECT * FROM hourly_usage WHERE slot BETWEEN ? AND ? ORDER BY slot',(slot-56*24,slot)):
+        start=i*3600
+        day=dt.datetime.fromtimestamp(start,d.TZ)
+        kind=day_kind(day)
+        full=i<slot and first-start<=90 and last-start>=3510 and gap<=120
+        gb=amount/d.GB
+        history.setdefault(day.date().isoformat(),[]).append((day.hour,gb,full))
+        if not full:continue
+        for group in (kind,'全部'):
+            values[group,day.hour].append(gb)
+        if kind!='节假日':
+            group='周末' if kind in ('周六','周日') else '工作日'
+            values[group,day.hour].append(gb)
+    counts=[len(values['全部',h]) for h in range(24)]
+    coverage=sum(n>0 for n in counts)
+    if coverage<24:return history,{},coverage,0
+    profiles={}
+    for kind in ['周'+w for w in '一二三四五六日']+['节假日','调休上班']:
+        fallback='周末' if kind in ('周六','周日','节假日') else '工作日'
+        profile=[]
+        for h in range(24):
+            samples=values[kind,h] or values[fallback,h] or values['全部',h]
+            profile.append(sum(samples)/len(samples))
+        profiles[kind]=profile
+    return history,profiles,coverage,min(counts)
+
+def demand_curve(profiles,start,end):
+    # Prefix sums allow interpolation at each node expiry without rescanning the month.
+    if not profiles:return None
+    base=int(start//3600)
+    prefix=[0]
+    for i in range(base,int(end//3600)):
+        hour=dt.datetime.fromtimestamp(i*3600,d.TZ)
+        prefix.append(prefix[-1]+profiles[day_kind(hour)][hour.hour])
+    def total(ts):
+        index=int(ts//3600)-base
+        if index>=len(prefix)-1:return prefix[-1]
+        return prefix[index]+(prefix[index+1]-prefix[index])*(ts%3600)/3600
+    offset=total(start)
+    return lambda ts:total(ts)-offset
+
+def expiry_loss(pool,start,end,demand):
+    if demand is None:return None
     allocated=lost=0
     for deadline,amount in sorted(pool):
         if deadline>=end:break
-        available=max(0,rate*(deadline-start)/86400-allocated)
+        available=max(0,demand(deadline)-demand(start)-allocated)
         take=min(amount,available)
         allocated+=take
         lost+=amount-take
@@ -21,25 +82,21 @@ def traffic(db,now,pool):
     today=dt.datetime.fromtimestamp(now,d.TZ).replace(hour=0,minute=0,second=0,microsecond=0)
     end=today+dt.timedelta(days=calendar.monthrange(today.year,today.month)[1]-today.day+1)
     days=[]
-    samples=[]
-    rate=None
+    history,profiles,coverage,count=hourly_profile(db,now)
     current=None
     for day,amount,first,last in db.execute("SELECT * FROM daily_usage WHERE day BETWEEN ? AND ? ORDER BY day DESC",
             ((today.date()-dt.timedelta(days=30)).isoformat(),today.date().isoformat())):
         start=dt.datetime.fromisoformat(day).replace(tzinfo=d.TZ)
         gb=amount/d.GB
-        complete=first<=start.timestamp()+300 and last>=start.timestamp()+86400-300 and start<today
-        days.append((day,gb,complete))
-        if start==today:
-            current=gb
-            if last-first>=3600 and now-last<=300:
-                rate=gb*86400/(last-first)
-        elif complete and (today-start).days<=3:
-            samples.append(gb)
-    if samples:rate=sum(samples)/len(samples)
-    need=None if rate is None else rate*(end.timestamp()-now)/86400
+        hours=history.get(day,[])
+        complete=sum(full for _,_,full in hours)==24
+        days.append((day,gb,complete,day_kind(start),hours))
+        if start==today:current=gb
     boundary=end.timestamp()
     following=(end+dt.timedelta(days=calendar.monthrange(end.year,end.month)[1])).timestamp()
+    demand=demand_curve(profiles,now,following)
+    need=demand(boundary) if demand else None
+    rate=need*86400/(boundary-now) if demand else None
     current_pool=[]
     renew=[]
     pending=unknown=0
@@ -52,10 +109,10 @@ def traffic(db,now,pool):
             renew.append((deadline,180))
             if not ready:pending+=1
     remaining=sum(amount for _,amount in current_pool)
-    loss=expiry_loss(current_pool,now,boundary,rate)
-    next_loss=expiry_loss(renew,boundary,following,rate)
+    loss=expiry_loss(current_pool,now,boundary,demand)
+    next_loss=expiry_loss(renew,boundary,following,demand)
     return dict(usable=len(current_pool),remaining=remaining,loss=loss,renew=len(renew),
-                pending=pending,unknown=unknown,next_loss=next_loss,days=days,today=current,rate=rate,count=len(samples),need=need,
+                pending=pending,unknown=unknown,next_loss=next_loss,days=days,today=current,rate=rate,count=count,coverage=coverage,need=need,
                 gap=None if need is None else need-remaining+loss)
 
 def expiry(joined):
