@@ -20,7 +20,7 @@ if [[ ${1:-} == --upgrade ]]; then
     upgrade=1
     [[ -s /etc/cdt-node.json && -s /var/lib/cdt-node/state.json && -x /usr/local/sbin/cdt-node && -f /etc/systemd/system/cdt-node.service ]] || { echo '未发现完整 V2 节点'; exit 1; }
     case "$(sha256sum /usr/local/sbin/cdt-node | cut -d' ' -f1)" in
-        b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|64887d6bdc34eb78017b5c11a3cb15fc96c9f15bfa43f808885b1836f34660f5|96a476747f97108b9aa4005826eb1a84aeccaacc322a69a951592059c85f7d56|3acabce8664bcb7cb06542219ada72a757d2a0b7d1512b6d71c051225ccb8b17|486198c9e50b593369039035574b522cbdb3a39e4825275306a6d90121575134|36f71dfae2502371c184dc80ba9f4d1d69f88cf6b0228f103e4b0d1a5a88a092|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
+        b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|64887d6bdc34eb78017b5c11a3cb15fc96c9f15bfa43f808885b1836f34660f5|6e0a74f62cba993602c4cb895257fcc212a3930ac4a2509f4b6bc88c5d851b6c|96a476747f97108b9aa4005826eb1a84aeccaacc322a69a951592059c85f7d56|3acabce8664bcb7cb06542219ada72a757d2a0b7d1512b6d71c051225ccb8b17|486198c9e50b593369039035574b522cbdb3a39e4825275306a6d90121575134|36f71dfae2502371c184dc80ba9f4d1d69f88cf6b0228f103e4b0d1a5a88a092|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
         *) echo '节点版本不同或已升级，未修改'; exit 1 ;;
     esac
 else
@@ -100,7 +100,7 @@ def update(s,now,boot,tx):
         s['start']=now
 
 def minutes(value,default=30):
-    return value if type(value) is int and 5<=value<=120 else default
+    return value if type(value) is int and 5<=value<=1440 else default
 
 def deadline(s):
     return s['start']+60*minutes(s.get('shutdown_minutes'))
