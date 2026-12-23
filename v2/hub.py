@@ -37,8 +37,8 @@ def archive_expired(db,cfg,now):
 ROOT=Path('/var/lib/cdt-hub')
 HERE=Path(__file__).resolve().parent
 TEMPLATE=Environment(loader=FileSystemLoader(HERE),autoescape=True).get_template('panel.html')
-NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/02c81459dce8159af442d9cd3c06fbcf83f7e7ed/v2/node.sh'
-DIGEST='380b1246758d654a22b2f607fd075fcd0a67ab8557c8ad8cad59d77598fa2046'
+NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/96273bb66e2c7067e2ebae89dce33866bd7d37e5/v2/node.sh'
+DIGEST='8e9631038fc786b61eccf02eb042aeb6dd26711f0862d129176486541a730f41'
 PHASE={'waiting':'候补','live':'已解析','adding':'加入中','removing':'退出中','retired':'已归档'}
 
 NY_LABEL={'legacy':'待升级','absent':'未安装','installing':'安装中','ready':'已就绪','running':'运行中','error':'异常'}
@@ -129,7 +129,7 @@ def make_app(root,auth,pin):
         s=sessions.get(req.cookies.get('cdt',''))
         return s if s and s[0]>time.monotonic() else None
     def html(**kw):
-        return web.Response(text=TEMPLATE.render(**kw),content_type='text/html')
+        return web.Response(text=TEMPLATE.render(shutdown_minutes=get(5,30),**kw),content_type='text/html')
     login_slots=asyncio.Semaphore(2)
     async def login(req):
         throttle('login'+req.remote,6)
@@ -225,6 +225,12 @@ def make_app(root,auth,pin):
         if req.content_type!='application/x-www-form-urlencoded':raise web.HTTPBadRequest()
         form=await req.post()
         if form.get('csrf')!=sess[1]:raise web.HTTPForbidden()
+        if req.path=='/shutdown-time':
+            raw=form.get('shutdown_minutes','').strip()
+            if not re.fullmatch('[0-9]{1,3}',raw) or not 5<=int(raw)<=120:
+                raise web.HTTPBadRequest(text='请输入 5～120 的整数分钟数，原设置未修改')
+            put(5,int(raw))
+            return web.HTTPSeeOther('/?view=setup&ok=1')
         if req.path=='/access':
             if 'domain' not in form:raise web.HTTPBadRequest()
             domain=form['domain'].strip().lower()
@@ -355,7 +361,7 @@ def make_app(root,auth,pin):
             except Exception:
                 db.execute('ROLLBACK')
                 raise
-            return web.json_response(dict(ip=ip))
+            return web.json_response(dict(ip=ip,shutdown_minutes=get(5,30)))
         lookup="SELECT * FROM nodes WHERE token=? AND phase!='retired'"
         row=db.execute(lookup,(key,)).fetchone()
         if not row:raise web.HTTPForbidden()
@@ -385,7 +391,7 @@ def make_app(root,auth,pin):
         if not row['seen'] or (row['used']<180*d.GB<=used):wake.set()
         stale=row['phase']!='waiting' and now-max(row['checked'],row['attempted'],row['joined'])>180
         settings=get(3,{})
-        reply=dict(ip=ip,blocked=net=='bad',status='IP 异常，等待换址' if net=='bad' else '换址中' if row['old_ip'] else PHASE[row['phase']],failed=row['failures']>=3 or stale,ny_enabled=bool(settings.get('enabled')))
+        reply=dict(ip=ip,shutdown_minutes=get(5,30),blocked=net=='bad',status='IP 异常，等待换址' if net=='bad' else '换址中' if row['old_ip'] else PHASE[row['phase']],failed=row['failures']>=3 or stale,ny_enabled=bool(settings.get('enabled')))
         if row['ny_until']>0:
             if net=='bad' or used>=180*d.GB or ny in ('ready','absent','installing'):
                 db.execute('UPDATE nodes SET ny_until=0 WHERE id=? AND ny_until=?',(row['id'],row['ny_until']))
@@ -432,7 +438,7 @@ def make_app(root,auth,pin):
     app=web.Application(middlewares=[secure],client_max_size=8192)
     app.cleanup_ctx.append(lifecycle)
     app.add_routes([web.get('/',home),web.get('/panel.js',script),web.get('/panel-script',script),web.get('/data',data),web.get('/inventory',inventory),web.post('/login',login),
-        web.post('/access',setting),web.post('/ny',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
+        web.post('/shutdown-time',setting),web.post('/access',setting),web.post('/ny',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
         web.post('/api/join',node),web.post('/api/beat',node)])
     return app
 

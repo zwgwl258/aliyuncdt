@@ -226,6 +226,17 @@ async def panel(root):
             assert (await client.post('/api/join',headers=headers,json=payload)).status==403
             assert (await client.post('/api/join',headers=headers,json=dict(payload,invite=invite))).status==200
             assert (await client.post('/api/beat',headers=headers,json=payload)).status==200
+            async def timer(value,token=csrf):
+                return (await client.post('/shutdown-time',headers=login,data=dict(csrf=token,shutdown_minutes=value),allow_redirects=False)).status
+            async def reported():
+                return (await (await client.post('/api/beat',headers=headers,json=payload)).json())['shutdown_minutes']
+            assert await reported()==30
+            assert await timer('10','bad')==403
+            for value in ('5','120'):
+                assert await timer(value)==303 and await reported()==int(value)
+            for value in ('4','121','2.5',''):
+                assert await timer(value)==400
+            assert await reported()==120
             await client.post('/rotate',headers=login,data=dict(csrf=csrf),allow_redirects=False)
             assert (await client.post('/api/join',headers=headers,json=dict(payload,invite=invite))).status==403
             assert (await client.post('/api/beat',headers=headers,json=payload)).status==200

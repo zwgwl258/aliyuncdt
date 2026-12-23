@@ -18,7 +18,7 @@
 <div class="box panel"><form id="search" class="line tools"><input id="q" placeholder="搜索 IP 或节点编号" maxlength="45"><select id="tab"><option value="">全部节点</option><option value="active">解析调度中</option><option value="waiting">在线候补</option><option value="online">在线</option><option value="offline">失联</option><option value="errors">同步异常</option></select><button>查询</button><button class="alt right" type="button" id="refresh">刷新</button></form>
 <div class="scroll"><table><thead><tr><th>节点</th><th>公网 IPv4</th><th title="节点出站自检，不代表国内入站可达性">IP 状态</th><th>在线状态</th><th>本月已用</th><th>距关机线</th><th>解析状态</th><th>NY 后端</th><th>BBR</th><th title="按注册时间顺延一个月，北京时间，非云厂商账单">预计到期时间</th><th>最后心跳</th></tr></thead><tbody id="rows"></tbody></table></div>
 <div class="line tools"><small id="count"></small><button class="alt right" id="prev">上一页</button><button class="alt" id="next">下一页</button></div></div>
-<p class="note">180 GB 退解析 · 190 GB 或退出满 15 分钟关机 · 180 秒无心跳标为失联。剩余量按 190 GB 计算，不是云账单。候补节点也会统计流量。</p>
+<p class="note">180 GB 退解析 · 190 GB 或达到 180 GB 满 {{shutdown_minutes}} 分钟关机 · 180 秒无心跳标为失联。剩余量按 190 GB 计算，不是云账单。候补节点也会统计流量。</p>
 {% elif view=='compare' %}
 <section class="box"><h1>批量 IP 核对</h1>
 <p>粘贴公网 IPv4 列表或含 IP 的文本。仅在浏览器内比对当前未归档节点，不会修改节点。换过 IP 的机器请使用新地址。</p>
@@ -74,6 +74,11 @@
 <label>SecretId<input name="id" type="password" autocomplete="new-password"></label>
 <label>SecretKey<input name="key" type="password" autocomplete="new-password"></label></div>
 <p class="note">{% if cfg %}密钥已保存，两项留空即可沿用。{% endif %}目标为 0 会清退本系统的解析，不关闭节点。修改域名或 TTL 前请先清退。</p><button>验证并保存</button></form></section>
+<section class="box" style="margin-top:18px"><h2>流量关机保护</h2>
+<form action="/shutdown-time" method="post"><input type="hidden" name="csrf" value="{{csrf}}">
+<label>达到 180 GB 后兜底关机时间（分钟）<input name="shutdown_minutes" type="number" min="5" max="120" step="1" required value="{{shutdown_minutes}}"></label>
+<p class="note">默认 30 分钟，可设 5～120 分钟。下次心跳同步，已计时节点从原起点计算，缩短后可能立即关机。190 GB 立即关机及手动缩减解析后 NY 的 15 分钟过渡不变。</p>
+<button>保存关机时间</button></form></section>
 {% else %}
 <section class="box"><h1>共用接入命令</h1><p>在每台新节点的 Debian 13 root Bash 中执行同一行。末尾 0 是本月已用 GB，非新机要修改。不需要 DNSPod 密钥。</p>
 {% if ok %}<p class="green">已轮换注册口令，已注册的节点不受影响。</p>{% endif %}
