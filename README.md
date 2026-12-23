@@ -25,13 +25,13 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/649266cdead270a52294f48a6421d77811460928/v2/upgrade-ny.sh && echo "81cef5aadd17c7cd1e7ae321eecb5e015a9198c8815684e5fc9aa04649b79d0e  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/ffec4d21de3e312b218ba197af4276a993da518a/v2/upgrade-ny.sh && echo "54c5054c5826b50a9d26f2845a062c163fb7bd05b6f7c3c92a920c886dfb1de4  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/96273bb66e2c7067e2ebae89dce33866bd7d37e5/v2/node.sh && echo "8e9631038fc786b61eccf02eb042aeb6dd26711f0862d129176486541a730f41  $f" | sha256sum -c - && bash "$f" --upgrade)
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/7c752afaee6c40a2fd4db469977542af8a3e1138/v2/node.sh && echo "f36a92c72c11889f2f66b68e24ec648959acabdccafcc2517ce5d5db3d198d10  $f" | sha256sum -c - && bash "$f" --upgrade)
 ```
 
 3. **先升级节点，再启用 NY**。在管理端「NY 后端」粘贴官方 rel_nodeclient 安装命令（-t UUID，-u HTTPS 面板地址），勾选启用并保存。仅提取经校验的参数，不执行网页输入的 Shell，不回显令牌。所有参与调度的节点共用该 NY 身份，请确认服务端支持并发连接。启用后旧节点、未完成安装或异常的节点将退出解析，已有业务请安排维护窗口。
@@ -52,7 +52,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/649266cdead270a52294f48a6421d77811460928/v2/manager.sh && echo "51f5039dc3cf9b6963f320b842698c712341313e407298ff2bd5d2afdc05a0b4  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/ffec4d21de3e312b218ba197af4276a993da518a/v2/manager.sh && echo "66f5ceaf85a6913b0ee4d7d5db219dc0808243a224e5be632846a1d9402258f4  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
@@ -63,7 +63,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 ### 调度与故障行为
 
 - 管理端用 SQLite WAL 保存节点和配置，统一巡检该主机记录，不为每个候补节点调用 DNS API。在线、当月未到 180 GB 的节点按北京时间注册日期从早到晚补位。同一天注册的，优先使用本月已用流量多的节点；流量相同则按注册时间、ID 升序。面板选择「在线候补」查看队列。仅补空位，不抢占已有解析，每月 1 日仍按北京时间清零；默认同时解析 10 台，可设 0–10。仅移除已记录的匹配 ID 和 IP。删除未确认时保留名额，DNS 索引延迟、解析缓存及冲突记录可能延迟补位。若新增响应丢失产生未知 ID，请到 DNSPod 核对，不自动接管。
-- 节点约 30 秒心跳，每秒本地检查。180 GB 起退出并计时，190 GB 或计时到期先到即请求关机。DNSPod 设置 → 流量关机保护，默认 30 分钟，5～120 分钟可调，节点心跳同步并本地保存。更改不重置计时起点，缩短可能立即关机。失联 180 秒管理端尝试清理。上报连续 3 次失败、收到连续 3 次 DNS 同步错误、巡检过期或本地统计失败也可能提前关机。**管理端故障可能导致所有节点停机，含候补。** 计划维护前妥善安排业务与节点。
+- 节点约 30 秒心跳，每秒本地检查。180 GB 起退出并计时，190 GB 或计时到期先到即请求关机。DNSPod 设置 → 流量关机保护，默认 30 分钟，5～1440 分钟可调，节点心跳同步并本地保存。更改不重置计时起点，缩短可能立即关机。失联 180 秒管理端尝试清理。上报连续 3 次失败、收到连续 3 次 DNS 同步错误、巡检过期或本地统计失败也可能提前关机。**管理端故障可能导致所有节点停机，含候补。** 计划维护前妥善安排业务与节点。
 - 候补机保持运行，必须预先部署好业务。系统不创建、购买、开机或销毁云主机；需自行持续提供新节点。已失联记录保留，同月同 IP 再注册不能降低已上报用量。北京时间跨月重计。200 GB 是预期额度，余量按 190 GB 关机线算。网卡 TX、缓存、关机延迟和云计费差异意味着不能保证账单不超额。
 - 保存前确认密钥、域名与额度。修改主机名或 TTL 前先将目标调为 0 并等待清退，再更改配置。设为 0 会移除解析，不会停止业务进程。
 - 已用 5000 条模拟登记数据测试队列和 10 条解析上限；并非 5000 台真实并发压测或生产容量承诺。建议分批接入并观察负载、心跳延时与 DNSPod 配额。
