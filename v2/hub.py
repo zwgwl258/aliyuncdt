@@ -6,6 +6,30 @@ from jinja2 import Environment, FileSystemLoader
 import dispatch as d
 import dnspod
 
+def traffic(db,now,remaining):
+    today=dt.datetime.fromtimestamp(now,d.TZ).replace(hour=0,minute=0,second=0,microsecond=0)
+    end=today+dt.timedelta(days=calendar.monthrange(today.year,today.month)[1]-today.day+1)
+    days=[]
+    samples=[]
+    rate=None
+    current=None
+    for day,amount,first,last in db.execute("SELECT * FROM daily_usage WHERE day BETWEEN ? AND ? ORDER BY day DESC",
+            ((today.date()-dt.timedelta(days=30)).isoformat(),today.date().isoformat())):
+        start=dt.datetime.fromisoformat(day).replace(tzinfo=d.TZ)
+        gb=amount/d.GB
+        complete=first<=start.timestamp()+300 and last>=start.timestamp()+86400-300 and start<today
+        days.append((day,gb,complete))
+        if start==today:
+            current=gb
+            if last-first>=3600 and now-last<=300:
+                rate=gb*86400/(last-first)
+        elif complete and (today-start).days<=3:
+            samples.append(gb)
+    if samples:rate=sum(samples)/len(samples)
+    need=None if rate is None else rate*(end.timestamp()-now)/86400
+    return dict(days=days,today=current,rate=rate,count=len(samples),need=need,
+                gap=None if need is None else need-remaining/d.GB)
+
 def expiry(joined):
     start=dt.datetime.fromtimestamp(joined,d.TZ)
     year=start.year+(start.month==12)
@@ -196,7 +220,7 @@ def make_app(root,auth,pin):
                         ny_until=r['ny_until'] if r['ny']=='running' and r['net']!='bad' and used is not None and used<180 else 0,net=r['net'],id=r['id'],ip=r['ip'],expires=estimated_expiry(r['joined']),online=age<180,age=age,used=used,
                         left=None if used is None else max(0,190-used),phase=phase,note=r['note'],ny=NY_LABEL.get(r['ny'],'未知'),bbr=r['bbr']))
         cfg=get(2,{})
-        return dict(usable=usable,remaining=remaining/d.GB,rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,
+        return dict(traffic=traffic(db,now,remaining),usable=usable,remaining=remaining/d.GB,rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,
                     count=count,pages=pages,page=page,limit=cfg.get('limit',10),message=last['msg'],
                     checked=last['at'],now=now,cycle=cycle)
     async def home(req):

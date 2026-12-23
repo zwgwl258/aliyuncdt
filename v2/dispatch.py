@@ -28,6 +28,13 @@ def init(db):
     CREATE INDEX IF NOT EXISTS pool ON nodes(phase,id);
     CREATE INDEX IF NOT EXISTS address ON nodes(ip);
     CREATE TABLE IF NOT EXISTS settings(id INTEGER PRIMARY KEY, data TEXT);
+    CREATE TABLE IF NOT EXISTS daily_usage(day TEXT PRIMARY KEY, amount INTEGER, first_seen INTEGER, last_seen INTEGER);
+    CREATE TRIGGER IF NOT EXISTS daily_delta AFTER UPDATE OF used ON nodes
+    WHEN NEW.seen>0 AND NEW.phase!='retired' BEGIN
+        INSERT INTO daily_usage VALUES(date(NEW.seen,'unixepoch','+8 hours'),
+            max(0,NEW.used-CASE WHEN NEW.cycle=OLD.cycle THEN OLD.used ELSE 0 END),NEW.seen,NEW.seen)
+        ON CONFLICT(day) DO UPDATE SET amount=amount+excluded.amount,last_seen=max(last_seen,excluded.last_seen);
+    END;
     """)
 
     columns={r[1] for r in db.execute('PRAGMA table_info(nodes)')}

@@ -103,6 +103,19 @@ if(el('rows')){
       el('quota').textContent=capacity(data.usable*180);
       el('remaining').textContent=capacity(data.remaining);
       el('remaining').title=gb(data.remaining);
+      const t=data.traffic;
+      if(t && el('dailyToday')){
+        el('dailyToday').textContent=capacity(t.today);
+        el('dailyRate').textContent=capacity(t.rate);
+        el('dailyNeed').textContent=capacity(t.need);
+        el('basis').textContent=t.count?'近 3 天内 '+t.count+' 个完整日均值':t.rate==null?'等待今日至少 1 小时有效记录':'按今日已观测时段粗估';
+        el('balance').textContent=t.gap==null?'暂无法预测':t.gap>0?'预计缺口 '+capacity(t.gap)+'（约补 '+Math.ceil(t.gap/180)+' 台）':'预计结余 '+capacity(-t.gap);
+        el('historyDays').replaceChildren(...t.days.map(([day,value,full])=>{
+          const line=document.createElement('p');
+          line.textContent=day+'　'+gb(value)+(full?'':' · 部分时段');
+          return line;
+        }));
+      }
       el('summary').textContent=data.cycle+' · 北京时间 · 每 15 秒刷新';
       el('health').textContent=data.message+(data.checked?' · '+ago(data.now-data.checked):'');
       el('health').className=data.message==='巡检运行中'&&data.now-data.checked<150?'green':'orange';

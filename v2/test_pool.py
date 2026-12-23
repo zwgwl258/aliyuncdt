@@ -5,6 +5,25 @@ from aiohttp.test_utils import TestServer, TestClient
 import dispatch as d
 import hub, dnspod
 
+def daily(root):
+    db=d.connect(root/'daily.db')
+    d.init(db)
+    ts=int(d.dt.datetime(2026,12,30,tzinfo=d.TZ).timestamp())
+    db.execute("INSERT INTO nodes(ip,token,used,cycle) VALUES ('a','a',?,'2026-12')",(90*d.GB,))
+    def beat(offset,gb):
+        db.execute("UPDATE nodes SET seen=?,used=?,cycle=?",(ts+offset,gb*d.GB,d.month(ts+offset)))
+    beat(0,90)
+    assert hub.traffic(db,ts,0)['need'] is None
+    beat(3600,91)
+    assert hub.traffic(db,ts+3600,0)['rate']==24
+    beat(86399,100)
+    beat(86400,100)
+    t=hub.traffic(db,ts+129600,3*d.GB)
+    assert (t['today'],t['need'],t['gap'])==(0,5,2)
+    beat(172800,2)
+    assert hub.traffic(db,ts+172800,0)['today']==2
+    db.close()
+
 def priority(root):
     db=d.connect(root/'priority.db')
     d.init(db)
@@ -347,6 +366,7 @@ async def panel(root):
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
         archive(Path(tmp))
+        daily(Path(tmp))
         priority(Path(tmp))
         migration(Path(tmp))
         fleet(Path(tmp))
