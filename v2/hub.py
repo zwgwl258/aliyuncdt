@@ -37,8 +37,8 @@ def archive_expired(db,cfg,now):
 ROOT=Path('/var/lib/cdt-hub')
 HERE=Path(__file__).resolve().parent
 TEMPLATE=Environment(loader=FileSystemLoader(HERE),autoescape=True).get_template('panel.html')
-NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/96273bb66e2c7067e2ebae89dce33866bd7d37e5/v2/node.sh'
-DIGEST='8e9631038fc786b61eccf02eb042aeb6dd26711f0862d129176486541a730f41'
+NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/7c752afaee6c40a2fd4db469977542af8a3e1138/v2/node.sh'
+DIGEST='f36a92c72c11889f2f66b68e24ec648959acabdccafcc2517ce5d5db3d198d10'
 PHASE={'waiting':'候补','live':'已解析','adding':'加入中','removing':'退出中','retired':'已归档'}
 
 NY_LABEL={'legacy':'待升级','absent':'未安装','installing':'安装中','ready':'已就绪','running':'运行中','error':'异常'}
@@ -227,8 +227,8 @@ def make_app(root,auth,pin):
         if form.get('csrf')!=sess[1]:raise web.HTTPForbidden()
         if req.path=='/shutdown-time':
             raw=form.get('shutdown_minutes','').strip()
-            if not re.fullmatch('[0-9]{1,3}',raw) or not 5<=int(raw)<=120:
-                raise web.HTTPBadRequest(text='请输入 5～120 的整数分钟数，原设置未修改')
+            if not re.fullmatch('[0-9]{1,4}',raw) or not 5<=int(raw)<=1440:
+                raise web.HTTPBadRequest(text='请输入 5～1440 的整数分钟数，原设置未修改')
             put(5,int(raw))
             return web.HTTPSeeOther('/?view=setup&ok=1')
         if req.path=='/access':

@@ -76,8 +76,8 @@
 <p class="note">{% if cfg %}密钥已保存，两项留空即可沿用。{% endif %}目标为 0 会清退本系统的解析，不关闭节点。修改域名或 TTL 前请先清退。</p><button>验证并保存</button></form></section>
 <section class="box" style="margin-top:18px"><h2>流量关机保护</h2>
 <form action="/shutdown-time" method="post"><input type="hidden" name="csrf" value="{{csrf}}">
-<label>达到 180 GB 后兜底关机时间（分钟）<input name="shutdown_minutes" type="number" min="5" max="120" step="1" required value="{{shutdown_minutes}}"></label>
-<p class="note">默认 30 分钟，可设 5～120 分钟。下次心跳同步，已计时节点从原起点计算，缩短后可能立即关机。190 GB 立即关机及手动缩减解析后 NY 的 15 分钟过渡不变。</p>
+<label>达到 180 GB 后兜底关机时间（分钟）<input name="shutdown_minutes" type="number" min="5" max="1440" step="1" required value="{{shutdown_minutes}}"></label>
+<p class="note">默认 30 分钟，可设 5～1440 分钟（最长 24 小时）。下次心跳同步，已计时节点从原起点计算，缩短后可能立即关机。190 GB 立即关机及手动缩减解析后 NY 的 15 分钟过渡不变。</p>
 <button>保存关机时间</button></form></section>
 {% else %}
 <section class="box"><h1>共用接入命令</h1><p>在每台新节点的 Debian 13 root Bash 中执行同一行。末尾 0 是本月已用 GB，非新机要修改。不需要 DNSPod 密钥。</p>
