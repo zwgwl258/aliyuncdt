@@ -64,7 +64,7 @@
 </summary><div class="more">
 <small id="loss"></small><small id="machines"></small><small id="afterExpiry"></small>
 <strong>每日用量 · 近 31 天（北京时间）</strong>
-<p>按北京时间上报小时累计。近 56 天优先取同星期、同小时均值；样本不足时用工作日或周末，再用全部同小时。节假日单算，无样本参考周末；调休上班参考工作日。内置 2026–2027 年中国放假调休表，其他年份按星期。缺测不计作零。</p>
+<p>按北京时间上报小时累计。近 56 天优先取同星期、同小时均值；样本不足时用工作日或周末，再用全部同小时。缺测不计作零。</p>
 <p>先用早到期额度，次月假设跨月节点恢复可用。预测日均为本月剩余时段折算值，缺口按当前可用余额估算。点击日期查看各小时用量。</p><div id="historyDays"></div></div></details>
 <div class="box panel"><form id="search" class="line tools"><input id="q" placeholder="搜索 IP 或节点编号" maxlength="45"><select id="tab"><option value="">全部节点</option><option value="active">解析调度中</option><option value="waiting">在线候补</option><option value="online">在线</option><option value="offline">失联</option><option value="errors">同步异常</option></select><button>查询</button><button class="alt right" type="button" id="refresh">刷新</button></form>
 <div class="scroll"><table><thead><tr><th>节点</th><th>公网 IPv4</th><th title="节点出站自检，不代表国内入站可达性">IP 状态</th><th>在线状态</th><th>本月已用</th><th>距关机线</th><th>解析状态</th><th>NY 后端</th><th>BBR</th><th title="按注册时间顺延一个月，北京时间，非云厂商账单">预计到期时间</th><th>最后心跳</th></tr></thead><tbody id="rows"></tbody></table></div>

@@ -6,19 +6,7 @@ from jinja2 import Environment, FileSystemLoader
 import dispatch as d
 import dnspod
 
-# State Council holiday periods (MMDD ranges) and weekend workdays.
-CALENDAR={
-    2026: ([(101,103),(215,223),(404,406),(501,505),(619,621),(925,927),(1001,1007)],
-           {104,214,228,509,920,1010}),
-    2027: ([(101,103),(205,213),(403,405),(501,505),(609,609),(915,915),(1001,1007)],
-           {131,214,508,926,1009}),
-}
-
 def day_kind(day):
-    breaks,work=CALENDAR.get(day.year,([],set()))
-    key=day.month*100+day.day
-    if key in work:return '调休上班'
-    if any(a<=key<=b for a,b in breaks):return '节假日'
     return '周'+'一二三四五六日'[day.weekday()]
 
 def hourly_profile(db,now):
@@ -36,15 +24,14 @@ def hourly_profile(db,now):
         if not full:continue
         for group in (kind,'全部'):
             values[group,day.hour].append(gb)
-        if kind!='节假日':
-            group='周末' if kind in ('周六','周日') else '工作日'
-            values[group,day.hour].append(gb)
+        group='周末' if day.weekday()>=5 else '工作日'
+        values[group,day.hour].append(gb)
     counts=[len(values['全部',h]) for h in range(24)]
     coverage=sum(n>0 for n in counts)
     if coverage<24:return history,{},coverage,0
     profiles={}
-    for kind in ['周'+w for w in '一二三四五六日']+['节假日','调休上班']:
-        fallback='周末' if kind in ('周六','周日','节假日') else '工作日'
+    for kind in ['周'+w for w in '一二三四五六日']:
+        fallback='周末' if kind in ('周六','周日') else '工作日'
         profile=[]
         for h in range(24):
             samples=values[kind,h] or values[fallback,h] or values['全部',h]

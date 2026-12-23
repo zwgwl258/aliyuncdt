@@ -28,13 +28,13 @@ def daily(root):
     assert hub.expiry_loss([(50,10),(50,30),(100,50)],0,100,lambda x:x/2)==15
     assert hub.traffic(db,now,[(ts-30*86400,0,True,True)])['usable']==0
     assert (t['today'],t['need'],t['gap'])==(0,15,12)
-    assert hub.day_kind(d.dt.date(2027,1,1))=='节假日'
-    assert hub.day_kind(d.dt.date(2027,1,31))=='调休上班'
+    assert hub.day_kind(d.dt.date(2027,1,1))=='周五'
+    assert hub.day_kind(d.dt.date(2027,1,31))=='周日'
     for days,amount in [(3,5),(11,2),(7,7),(8,9)]:
         slot=(ts+days*86400)//3600+21
         db.execute('INSERT INTO hourly_usage VALUES(?,?,?,?,60)',(slot,amount*d.GB,slot*3600,slot*3600+3540))
     _,profile,_,_=hub.hourly_profile(db,ts+12*86400)
-    assert profile['节假日'][21]==5 and profile['周日'][21]==2
+    assert profile['周六'][21]==5 and profile['周日'][21]==2
     assert profile['周三'][21]==5.5 and profile['周四'][21]==9
     beat(172800,2)
     assert hub.traffic(db,ts+172800,[])['today']==2
