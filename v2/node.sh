@@ -20,13 +20,16 @@ if [[ ${1:-} == --upgrade ]]; then
     upgrade=1
     [[ -s /etc/cdt-node.json && -s /var/lib/cdt-node/state.json && -x /usr/local/sbin/cdt-node && -f /etc/systemd/system/cdt-node.service ]] || { echo '未发现完整 V2 节点'; exit 1; }
     case "$(sha256sum /usr/local/sbin/cdt-node | cut -d' ' -f1)" in
-        b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|64887d6bdc34eb78017b5c11a3cb15fc96c9f15bfa43f808885b1836f34660f5|6e0a74f62cba993602c4cb895257fcc212a3930ac4a2509f4b6bc88c5d851b6c|96a476747f97108b9aa4005826eb1a84aeccaacc322a69a951592059c85f7d56|3acabce8664bcb7cb06542219ada72a757d2a0b7d1512b6d71c051225ccb8b17|486198c9e50b593369039035574b522cbdb3a39e4825275306a6d90121575134|36f71dfae2502371c184dc80ba9f4d1d69f88cf6b0228f103e4b0d1a5a88a092|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
+        297918aeb29c2695efb28c57d6cadb07268a8e51b20c782ccd50c07871437572|b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|64887d6bdc34eb78017b5c11a3cb15fc96c9f15bfa43f808885b1836f34660f5|6e0a74f62cba993602c4cb895257fcc212a3930ac4a2509f4b6bc88c5d851b6c|96a476747f97108b9aa4005826eb1a84aeccaacc322a69a951592059c85f7d56|3acabce8664bcb7cb06542219ada72a757d2a0b7d1512b6d71c051225ccb8b17|486198c9e50b593369039035574b522cbdb3a39e4825275306a6d90121575134|36f71dfae2502371c184dc80ba9f4d1d69f88cf6b0228f103e4b0d1a5a88a092|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
         *) echo '节点版本不同或已升级，未修改'; exit 1 ;;
     esac
 else
     for path in /etc/$app.json /var/lib/$app /usr/local/sbin/$app /etc/systemd/system/$app.service; do
         [[ ! -e "$path" ]] || { echo "已存在 $path，拒绝覆盖"; exit 1; }
     done
+fi
+if [[ -e /etc/systemd/system/cdt-guard.service ]] || systemctl cat cdt-guard.service >/dev/null 2>&1; then
+    echo '已有 cdt-guard.service，未覆盖，请核实是否已升级'; exit 1
 fi
 ny_unit=/etc/systemd/system/cdt-ny.service
 if [[ -e $ny_unit ]] && { (( !upgrade )) || [[ $(sha256sum "$ny_unit" | cut -d' ' -f1) != fac1aa8e533a06a87b7a8e671895e84bd1f4635bc89b87a37409905b0c824f90 ]]; }; then
@@ -75,6 +78,22 @@ def public(ip):
 
 GB=10**9
 TZ=dt.timezone(dt.timedelta(hours=8))
+DEFAULT_POLICY=[190,193,'02:00','09:00']
+
+def valid_policy(v):
+    return (isinstance(v,list) and len(v)==4 and all(type(n) is int and 1<=n<195 for n in v[:2])
+            and all(isinstance(x,str) and re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]',x) for x in v[2:])
+            and v[2]!=v[3])
+
+def threshold(policy,now):
+    normal,quiet,start,end=policy
+    clock=dt.datetime.fromtimestamp(now,TZ).strftime('%H:%M')
+    low=start<=clock<end if start<end else clock>=start or clock<end
+    return quiet if low else normal
+
+HARD=195*GB
+TRIP=ROOT/'hard-stop.json'
+
 def month(t):
     return dt.datetime.fromtimestamp(t,TZ).strftime('%Y-%m')
 
@@ -96,7 +115,7 @@ def update(s,now,boot,tx):
         s.update(month=month(now),used=0,start=None)
     delta=tx-s['tx'] if boot==s['boot'] and tx>=s['tx'] else tx
     s.update(used=s['used']+delta,tx=tx,boot=boot,at=now)
-    if s['used']>=180*GB and s['start'] is None:
+    if s['start'] is None and s['used']>=threshold(s.get('policy',DEFAULT_POLICY),now)*GB:
         s['start']=now
 
 def minutes(value,default=30):
@@ -106,7 +125,45 @@ def deadline(s):
     return s['start']+60*minutes(s.get('shutdown_minutes'))
 
 def due(s,now):
-    return s['used']>=190*GB or (s['start'] is not None and now>=deadline(s))
+    return s['used']>=HARD or (s['start'] is not None and now>=deadline(s))
+
+def hard_stop(cycle):
+    # Stop only the managed service; no DNS, manager or remote shell dependency.
+    try:print('195 GB 硬保护触发',cycle,flush=True)
+    except OSError:pass
+    for args in (['--no-block','stop','cdt-ny.service'],['kill','--signal=KILL','cdt-ny.service']):
+        try:sp.run(['/usr/bin/systemctl']+args,timeout=1,check=False)
+        except (OSError,sp.SubprocessError):pass
+    try:
+        marker=TRIP.with_name('hard-'+str(os.getpid())+'.json')
+        save(marker,cycle)
+        marker.replace(TRIP)
+    except OSError:pass
+    while True:
+        shutdown_request()
+        time.sleep(3)
+
+def guard(c):
+    # Keep counting independently even if the main service stops saving STATE.
+    s=load(STATE)
+    while True:
+        now=int(time.time())
+        if TRIP.exists() and load(TRIP)==month(now):hard_stop(month(now))
+        try:
+            main=load(STATE)
+            boot,tx=sample(c)
+            update(s,now,boot,tx)
+            if main['month']==s['month']:
+                update(main,now,boot,tx)
+                s['used']=max(s['used'],main['used'])
+        except (OSError,ValueError,KeyError):
+            shutdown_request()
+        if s['used']>=HARD:hard_stop(s['month'])
+        time.sleep(1)
+
+def shutdown_request():
+    try:sp.run(['/usr/bin/systemctl','--no-block','poweroff'],timeout=3,check=True)
+    except (OSError,sp.SubprocessError):pass
 
 def shutdown(s,reason):
     print('请求关机：',reason,flush=True)
@@ -215,7 +272,7 @@ class NY:
                 return
             if active():
                 self.status='running'
-            elif ans.get('ny_start') and ans.get('status')=='已解析' and not ans.get('failed') and s['start'] is None and s['used']<180*GB:
+            elif ans.get('ny_start') and ans.get('status')=='已解析' and not ans.get('failed') and s['start'] is None and s['used']<HARD:
                 start_ny(ans['ny_start'])
                 self.status='running'
             elif previous=='running' or previous=='error' and time.monotonic()<self.retry:
@@ -268,7 +325,7 @@ def stop_ny(ny):
         print('NY 停止失败')
         return False
 
-def report(c,used=None,invite=None,ny=None,link=None):
+def report(c,used=None,invite=None,ny=None,link=None,cycle=None,started=None):
     # Pin the manager certificate before sending registration or heartbeat data.
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname=False
@@ -280,7 +337,7 @@ def report(c,used=None,invite=None,ny=None,link=None):
         fp=hashlib.sha256(conn.sock.getpeercert(binary_form=True)).hexdigest()
         if not hmac.compare_digest(fp,c['pin']):
             raise ValueError('管理端证书指纹不匹配')
-        data=dict(token=c['token'],used=used)
+        data=dict(token=c['token'],used=used,guard195=True,cycle=cycle,exited=started is not None)
         if ny is not None:data.update(ny=ny,bbr=bbr_status())
         if link:data.update(net=link.state,probe_ip=link.ip)
         if invite:data['invite']=invite
@@ -300,8 +357,8 @@ def setup():
     if not all(re.fullmatch('[0-9a-f]{64}',v) for v in (pin,token)):
         sys.exit('指纹或令牌格式错误')
     used=int(Decimal(fields[3] if len(fields)==4 else '0')*GB)
-    if not 0<=used<180*GB:
-        sys.exit('首次安装需低于180GB')
+    if not 0<=used<HARD:
+        sys.exit('首次安装需低于195GB')
     host=public(host)
     dev=json.loads(sp.check_output(['ip','-j','route','get','1.1.1.1']))[0]['dev']
     c=dict(manager=host,pin=pin,token=secrets.token_hex(32),dev=dev)
@@ -311,7 +368,7 @@ def setup():
     t=int(time.time())
     ROOT.mkdir(mode=0o700)
     save(CFG,c)
-    save(STATE,dict(month=month(t),used=used,tx=x,boot=b,at=t,start=None,shutdown_minutes=minutes(ans.get('shutdown_minutes')),dns='待同步'))
+    save(STATE,dict(month=month(t),used=used,tx=x,boot=b,at=t,start=None,policy=ans.get('policy',DEFAULT_POLICY),shutdown_minutes=minutes(ans.get('shutdown_minutes')),dns='待同步'))
 
 def heartbeat(c,s,wake,failed,health):
     errors=0
@@ -324,7 +381,6 @@ def heartbeat(c,s,wake,failed,health):
     while True:
         health['tick']=time.monotonic()
         wake.clear()
-        used=s['used']
         grace=None
         try:
             link.check()
@@ -332,7 +388,11 @@ def heartbeat(c,s,wake,failed,health):
             if link.state=='bad':
                 stopped=stop_ny(ny)
                 if not stopped:failed.set()
-            ans=report(c,used,ny=ny.status,link=link)
+            snap=s.copy()
+            used=snap['used']
+            ans=report(c,used,ny=ny.status,link=link,cycle=snap['month'],started=snap['start'])
+            if valid_policy(ans.get('policy')):health['policy']=ans['policy']
+            if ans.get('exit_cycle')==snap['month']:health['exit_cycle']=snap['month']
             health['minutes']=minutes(ans.get('shutdown_minutes'),health['minutes'])
             if ans.get('ip')!=link.ip:
                 link=Link(ans.get('ip'))
@@ -348,14 +408,14 @@ def heartbeat(c,s,wake,failed,health):
             s['dns']=ans['status']
             if link.state!='bad':
                 grace=ans.get('ny_grace')
-                if grace==0 and s['start'] is None and s['used']<180*GB:
+                if grace==0 and s['start'] is None and s['used']<HARD:
                     if stop_ny(ny):wake.set()
                 else:
                     ny.apply(ans,s)
         except Exception as e:
             errors+=1
             s['dns']=f'心跳或DNS异常 {errors}/3: {e}'
-        print(s['dns'],round(used/GB,4),'GB')
+        print(s['dns'],round(s['used']/GB,4),'GB')
         if errors>=3:
             failed.set()
             return
@@ -366,20 +426,27 @@ def heartbeat(c,s,wake,failed,health):
         wake.wait(delay)
 
 def run(c,s):
+    cycle=month(time.time())
+    if TRIP.exists() and load(TRIP)==cycle:hard_stop(cycle)
+    if s['month']==cycle and s['used']>=HARD:hard_stop(cycle)
+    if not valid_policy(s.get('policy')):s['policy']=DEFAULT_POLICY
     wake=threading.Event()
     failed=threading.Event()
-    health={'tick':time.monotonic(),'minutes':minutes(s.get('shutdown_minutes'))}
+    health={'policy':s['policy'],'tick':time.monotonic(),'minutes':minutes(s.get('shutdown_minutes'))}
     thread=None
     next_save=0
     while True:
         try:
             prev=s['start']
             interval=health['minutes']
-            changed=s.get('shutdown_minutes')!=interval
+            changed=s.get('shutdown_minutes')!=interval or s['policy']!=health['policy']
+            s['policy']=health['policy']
             s['shutdown_minutes']=interval
             update(s,int(time.time()),*sample(c))
+            if s['used']>=HARD:hard_stop(s['month'])
+            if s['start'] is None and health.get('exit_cycle')==s['month']:s['start']=s['at']
             if due(s,time.time()):
-                shutdown(s,'达到190GB' if s['used']>=190*GB else f'达到180GB已满{interval}分钟')
+                shutdown(s,f'退出解析已满{interval}分钟')
             if failed.is_set() or time.monotonic()-health['tick']>90 or (thread and not thread.is_alive()):
                 shutdown(s,'管理端或DNS连续异常')
             if changed or time.monotonic()>=next_save or prev!=s['start']:
@@ -398,12 +465,17 @@ if __name__=='__main__':
     os.umask(0o077)
     if sys.argv[1:]==['setup']:
         setup()
+    elif sys.argv[1:]==['guard']:
+        try:guard(load(CFG))
+        except (OSError,ValueError,KeyError):
+            shutdown_request()
+            raise
     elif sys.argv[1:]==['run']:
         run(load(CFG),load(STATE))
     else:
         s=load(STATE)
         print(s['month'],round(s['used']/GB,5),'GB',s['dns'])
-        print('180GB 兜底关机分钟数',minutes(s.get('shutdown_minutes')))
+        print('本地硬关机 195 GB，当前退解析 GB',threshold(s.get('policy',DEFAULT_POLICY),time.time()),'延迟分钟',minutes(s.get('shutdown_minutes')))
         if s['start'] is not None:
             print('计划关机时间',dt.datetime.fromtimestamp(deadline(s),TZ))
 PY
@@ -480,13 +552,31 @@ ReadWritePaths=/var/lib/$app
 WantedBy=multi-user.target
 UNIT
 chmod 644 /etc/systemd/system/$app.service
+cat > /etc/systemd/system/cdt-guard.service <<'GUARD'
+[Unit]
+Description=CDT independent 195 GB egress guard
+After=network.target time-sync.target
+[Service]
+ExecStart=/usr/bin/python3 -u /usr/local/sbin/cdt-node guard
+Restart=always
+RestartSec=2
+UMask=0077
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/cdt-node
+[Install]
+WantedBy=multi-user.target
+GUARD
+chmod 644 /etc/systemd/system/cdt-guard.service
 systemctl daemon-reload
+systemctl enable --now cdt-guard
 if (( upgrade )); then
     systemctl restart "$app"
 else
     systemctl enable --now "$app"
 fi
 sleep 2
+systemctl is-active --quiet cdt-guard || { echo "独立流量保护未运行"; exit 1; }
 systemctl is-active --quiet "$app" || { journalctl -u "$app" -n 10; exit 1; }
 /usr/local/sbin/$app status
 enable_node_swap() (
