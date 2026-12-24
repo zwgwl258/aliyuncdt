@@ -101,7 +101,7 @@ if(el('rows')){
       el('used').textContent=capacity(data.used);
       el('used').title=gb(data.used);
       el('usable').textContent=data.usable;
-      el('quota').textContent=capacity(data.usable*180);
+      el('quota').textContent=capacity(data.traffic.quota);
       el('remaining').textContent=capacity(data.remaining);
       el('remaining').title=gb(data.remaining);
       const t=data.traffic;
@@ -127,9 +127,9 @@ if(el('rows')){
           return row;
         }));
         el('loss').textContent=(t.loss==null?'数据积累中，暂无法估算到期损耗。':'预计到期未用 '+capacity(t.loss)+' · 有效余额 '+capacity(Math.max(0,t.remaining-t.loss)));
-        el('renew').textContent=capacity(t.renew*180);
+        el('renew').textContent=capacity(t.renew_quota);
         el('machines').textContent='理论额度 · '+t.renew+' 台可重置，含待恢复 '+t.pending+' 台';
-        el('afterExpiry').textContent=(t.next_loss==null?'扣除到期损耗后可用量待估算':'扣除到期损耗后预计可用 '+capacity(Math.max(0,t.renew*180-t.next_loss)))+(t.unknown?' · 另有 '+t.unknown+' 台到期未知未计入':'');
+        el('afterExpiry').textContent=(t.next_loss==null?'扣除到期损耗后可用量待估算':'扣除到期损耗后预计可用 '+capacity(Math.max(0,t.renew_quota-t.next_loss)))+(t.unknown?' · 另有 '+t.unknown+' 台到期未知未计入':'');
         const history=el('historyDays');
         const expanded=new Set([...history.querySelectorAll('details[open]')].map(x=>x.dataset.day));
         history.replaceChildren(...t.days.map(([day,value,full,kind,hours])=>{
@@ -163,16 +163,17 @@ if(el('rows')){
         cell(tr,net==='bad'?'异常':net==='ok'?'正常':'未知',net==='bad'?'red':net==='ok'?'green':'orange');
         cell(tr,r.online?'在线':'失联',r.online?'green':'red');
         const used=cell(tr,gb(r.used));
+        used.title='退解析 '+r.exit_gb+' GB · 硬关机 '+r.hard+' GB';
         if(r.used!=null){
           const track=document.createElement('div'),bar=document.createElement('i');
-          track.className='track '+(r.used>=190?'red':r.used>=180?'orange':'green');
-          bar.style.width=Math.min(100,r.used/1.9)+'%';track.append(bar);used.append(track)
+          track.className='track '+(r.used>=r.hard?'red':r.exited?'orange':'green');
+          bar.style.width=Math.min(100,r.used*100/r.hard)+'%';track.append(bar);used.append(track)
         }
         cell(tr,gb(r.left));
         cell(tr,r.phase,r.phase==='已解析'?'green':r.phase.includes('异常')?'red':['候补','未解析'].includes(r.phase)?'muted':'orange').title=r.note;
-        if(r.online && r.used>=180){
+        if(r.online && r.exited){
           const td=cell(tr,'关机时间未知','orange');
-          td.title='NY：'+r.ny+' · 按管理端首次收到达标心跳估算，190 GB 提前关机';
+          td.title='NY：'+r.ny+' · 按管理端首次收到达标心跳估算，'+r.hard+' GB 提前关机';
           if(r.shutdown_at!=null)td.firstChild.dataset.shutdown=Date.now()+(r.shutdown_at-data.now)*1000;
         }else if(r.online && r.ny_until>0){
           cell(tr,'','orange').firstChild.dataset.nyEnd=Date.now()+(r.ny_until-data.now)*1000;

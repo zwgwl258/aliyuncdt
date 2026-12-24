@@ -65,7 +65,7 @@ def expiry_loss(pool,start,end,demand):
         lost+=amount-take
     return lost
 
-def purchase_plan(now,boundary,following,demand,available,renew,next_loss):
+def purchase_plan(now,boundary,following,demand,available,renew,next_loss,unit=180):
     if demand is None:return None
     # Buy the minimum cumulative count needed before the next order can be ready.
     lead=2*3600
@@ -79,7 +79,7 @@ def purchase_plan(now,boundary,following,demand,available,renew,next_loss):
     while at<boundary:
         tick=(int(at)//3600+1)*3600
         target=demand(min(boundary,tick+lead))-available
-        required=math.ceil((target-1e-8)/180)
+        required=math.ceil((target-1e-8)/unit)
         # Month-end date clipping can make an earlier order expire later.
         candidate=(expiry(at).timestamp(),at)
         if best is None or candidate>best:best=candidate
@@ -90,14 +90,14 @@ def purchase_plan(now,boundary,following,demand,available,renew,next_loss):
                 batches[-1][1]+=qty
             else:
                 batches.append([order,qty])
-            if deadline>boundary:added.append((deadline,qty*180))
+            if deadline>boundary:added.append((deadline,qty*unit))
             count=required
         if tick+lead>=boundary:break
         at=tick
     extra=sum(amount for _,amount in added)
     lost=expiry_loss(renew+added,boundary,following,demand)-next_loss
     next_used=min(extra,max(0,extra-lost))
-    quota=count*180+extra
+    quota=count*unit+extra
     return dict(count=count,
                 batches=[('现在' if ts==now else dt.datetime.fromtimestamp(ts,d.TZ).strftime('%m-%d %H:%M'),qty)
                          for ts,qty in batches],
@@ -105,7 +105,7 @@ def purchase_plan(now,boundary,following,demand,available,renew,next_loss):
                 used=shortfall,next_used=next_used,unused=max(0,quota-shortfall-next_used),
                 percent=100*(shortfall+next_used)/quota)
 
-def traffic(db,now,pool):
+def traffic(db,now,pool,unit=180):
     today=dt.datetime.fromtimestamp(now,d.TZ).replace(hour=0,minute=0,second=0,microsecond=0)
     end=today+dt.timedelta(days=calendar.monthrange(today.year,today.month)[1]-today.day+1)
     days=[]
@@ -127,19 +127,23 @@ def traffic(db,now,pool):
     current_pool=[]
     renew=[]
     pending=unknown=0
-    for joined,used,eligible,ready in pool:
+    quota=0
+    for joined,used,eligible,ready,*version in pool:
+        capacity=unit if version and version[0] else 180
         deadline=expiry(joined).timestamp() if joined else boundary
         if not joined:unknown+=1
         if deadline<=now:continue
-        if eligible:current_pool.append((deadline,180-used/d.GB))
+        if eligible:
+            quota+=capacity
+            current_pool.append((deadline,max(0,capacity-used/d.GB)))
         if deadline>boundary:
-            renew.append((deadline,180))
+            renew.append((deadline,capacity))
             if not ready:pending+=1
     remaining=sum(amount for _,amount in current_pool)
     loss=expiry_loss(current_pool,now,boundary,demand)
     next_loss=expiry_loss(renew,boundary,following,demand)
-    plan=purchase_plan(now,boundary,following,demand,remaining-(loss or 0),renew,next_loss)
-    return dict(plan=plan,usable=len(current_pool),remaining=remaining,loss=loss,renew=len(renew),
+    plan=purchase_plan(now,boundary,following,demand,remaining-(loss or 0),renew,next_loss,unit)
+    return dict(quota=quota,renew_quota=sum(amount for _,amount in renew),unit=unit,plan=plan,usable=len(current_pool),remaining=remaining,loss=loss,renew=len(renew),
                 pending=pending,unknown=unknown,next_loss=next_loss,days=days,today=current,rate=rate,count=count,coverage=coverage,need=need,
                 gap=None if need is None else need-remaining+loss)
 
@@ -169,8 +173,8 @@ def archive_expired(db,cfg,now):
 ROOT=Path('/var/lib/cdt-hub')
 HERE=Path(__file__).resolve().parent
 TEMPLATE=Environment(loader=FileSystemLoader(HERE),autoescape=True).get_template('panel.html')
-NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/7c752afaee6c40a2fd4db469977542af8a3e1138/v2/node.sh'
-DIGEST='f36a92c72c11889f2f66b68e24ec648959acabdccafcc2517ce5d5db3d198d10'
+NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/0ff9f51a43701a5caacbc02b66adb0e916987205/v2/node.sh'
+DIGEST='c13b8abc3e815589fc657b419c7ba33cff1c187481ada01d277240cbf004d553'
 PHASE={'waiting':'候补','live':'已解析','adding':'加入中','removing':'退出中','retired':'已归档'}
 
 NY_LABEL={'legacy':'待升级','absent':'未安装','installing':'安装中','ready':'已就绪','running':'运行中','error':'异常'}
@@ -261,7 +265,7 @@ def make_app(root,auth,pin):
         s=sessions.get(req.cookies.get('cdt',''))
         return s if s and s[0]>time.monotonic() else None
     def html(**kw):
-        return web.Response(text=TEMPLATE.render(shutdown_minutes=get(5,30),**kw),content_type='text/html')
+        return web.Response(text=TEMPLATE.render(policy=get(7,d.DEFAULT_POLICY),shutdown_minutes=get(5,30),**kw),content_type='text/html')
     login_slots=asyncio.Semaphore(2)
     async def login(req):
         throttle('login'+req.remote,6)
@@ -287,24 +291,24 @@ def make_app(root,auth,pin):
         ready=" AND ny IN ('ready','running')" if ny else ''
         ready+=f" AND failures<3 AND net='ok' AND expires(joined)>{int(now)}"
         totals=db.execute(f"""SELECT count(*),coalesce(sum(seen>?),0),coalesce(sum(phase='live'),0),
-              coalesce(sum(phase='waiting' AND seen>? AND cycle=? AND used<?{ready}),0),
+              coalesce(sum(phase='waiting' AND seen>? AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000{ready}),0),
               coalesce(sum(CASE WHEN cycle=? THEN used ELSE 0 END),0)+
               (SELECT coalesce(sum(used),0) FROM nodes WHERE archived_at IS NOT NULL AND cycle=?)
-              FROM nodes WHERE phase!='retired'""",(cutoff,cutoff,cycle,180*d.GB,cycle,cycle)).fetchone()
+              FROM nodes WHERE phase!='retired'""",(cutoff,cutoff,cycle,cycle,cycle)).fetchone()
         pool=db.execute(f"""SELECT joined,used,
-              (phase IN ('live','waiting') AND seen>? AND cycle=? AND used<?{ready}),
-              (seen>?{ready}) FROM nodes WHERE phase!='retired'""",(cutoff,cycle,180*d.GB,cutoff))
-        forecast=traffic(db,now,pool)
+              (phase IN ('live','waiting') AND seen>? AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000{ready}),
+              (seen>?{ready}),guard195 FROM nodes WHERE phase!='retired'""",(cutoff,cycle,cutoff))
+        forecast=traffic(db,now,pool,min(get(7,d.DEFAULT_POLICY)[:2]))
         q=req.query.get('q','').strip()[:45]
         tab=req.query.get('tab','')
         filters={'online':' AND seen>?','offline':' AND seen<=?', 'active':" AND phase IN ('adding','live','removing')",
-                 'waiting':" AND phase='waiting' AND seen>? AND cycle=? AND used<?",'errors':" AND failures>0"}
+                 'waiting':" AND phase='waiting' AND seen>? AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000",'errors':" AND failures>0"}
         cond=" WHERE phase!='retired' AND (instr(ip,?) OR cast(id AS TEXT)=?)"+filters.get(tab,'')
         args=[q,q]
         if tab in ('online','offline'):args.append(cutoff)
         if tab=='waiting':
             cond+=ready
-            args.extend([cutoff,cycle,180*d.GB])
+            args.extend([cutoff,cycle])
         count=db.execute('SELECT count(*) FROM nodes'+cond,args).fetchone()[0]
         pages=max(1,(count+49)//50)
         try:page=max(1,min(pages,int(req.query.get('page',1))))
@@ -313,21 +317,23 @@ def make_app(root,auth,pin):
         duration=get(5,30)*60
         order=d.QUEUE_ORDER
         if not tab:
-            order='CASE WHEN seen>? THEN 0 WHEN cycle=? AND used>=? THEN 2 ELSE 1 END,'+order
-            args.extend([cutoff,cycle,180*d.GB])
+            order='CASE WHEN seen>? THEN 0 WHEN cycle=? AND (reached_at IS NOT NULL OR used>=exit_gb*1000000000) THEN 2 ELSE 1 END,'+order
+            args.extend([cutoff,cycle])
         for r in db.execute('SELECT * FROM nodes'+cond+' ORDER BY '+order+' LIMIT 50 OFFSET ?',args+[(page-1)*50]):
             age=now-r['seen']
             used=r['used']/d.GB if r['cycle']==cycle else None
+            hard=195 if r['guard195'] else 190
+            exited=used is not None and (r['reached_at'] is not None or used>=r['exit_gb'])
             phase=PHASE[r['phase']]
-            if r['phase']=='waiting' and (age>=180 or used is None or used>=180):phase='未解析'
+            if r['phase']=='waiting' and (age>=180 or used is None or exited):phase='未解析'
             if ny and r['phase']=='waiting' and r['ny'] not in ('ready','running'):phase='等待 NY'
             if r['old_ip'] and r['phase']=='live':phase='换址中'
             if r['failures']:phase='同步异常'
             elif r['phase']=='live' and now-r['checked']>150:phase='巡检过期'
             if r['net']=='bad' and r['phase']=='waiting':phase='等待换 IP'
-            rows.append(dict(shutdown_at=r['reached_at']+duration if r['reached_at'] and used is not None and used>=180 else None,
-                        ny_until=r['ny_until'] if r['ny']=='running' and r['net']!='bad' and used is not None and used<180 else 0,net=r['net'],id=r['id'],ip=r['ip'],expires=estimated_expiry(r['joined']),online=age<180,age=age,used=used,
-                        left=None if used is None else max(0,190-used),phase=phase,note=r['note'],ny=NY_LABEL.get(r['ny'],'未知'),bbr=r['bbr']))
+            rows.append(dict(hard=hard,exit_gb=r['exit_gb'],exited=exited,shutdown_at=r['reached_at']+duration if r['reached_at'] and exited else None,
+                        ny_until=r['ny_until'] if r['ny']=='running' and r['net']!='bad' and used is not None and not exited else 0,net=r['net'],id=r['id'],ip=r['ip'],expires=estimated_expiry(r['joined']),online=age<180,age=age,used=used,
+                        left=None if used is None else max(0,hard-used),phase=phase,note=r['note'],ny=NY_LABEL.get(r['ny'],'未知'),bbr=r['bbr']))
         cfg=get(2,{})
         return dict(traffic=forecast,usable=forecast["usable"],remaining=forecast["remaining"],rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,
                     count=count,pages=pages,page=page,limit=cfg.get('limit',10),message=last['msg'],
@@ -364,8 +370,15 @@ def make_app(root,auth,pin):
             raw=form.get('shutdown_minutes','').strip()
             if not re.fullmatch('[0-9]{1,4}',raw) or not 5<=int(raw)<=1440:
                 raise web.HTTPBadRequest(text='请输入 5～1440 的整数分钟数，原设置未修改')
+            policy=get(7,d.DEFAULT_POLICY)
+            if any(k in form for k in ('normal','quiet','begin','end')):
+                try:policy=[int(form['normal']),int(form['quiet']),form['begin'],form['end']]
+                except (KeyError,ValueError,TypeError):raise web.HTTPBadRequest(text='请完整填写退解析设置')
+                if not d.valid_policy(policy):
+                    raise web.HTTPBadRequest(text='退解析阈值须为 1～194 GB 整数，时段起止不能相同')
             db.execute('BEGIN IMMEDIATE')
             with db:
+                put(7,policy)
                 delta=(int(raw)-get(5,30))*60
                 put(5,int(raw))
                 db.execute('UPDATE nodes SET ny_until=ny_until+? WHERE ny_until>?',(delta,int(time.time())))
@@ -481,10 +494,13 @@ def make_app(root,auth,pin):
         key=hashlib.sha256(token.encode()).hexdigest()
         now=int(time.time())
         cycle=d.month(now)
+        modern=obj.get('guard195') is True
+        policy=get(7,d.DEFAULT_POLICY)
+        limit=d.threshold(policy,now) if modern else 180
         if join:
             invite=obj.get('invite')
             if not isinstance(invite,str) or not hmac.compare_digest(invite.encode(),get(1,'').encode()):raise web.HTTPForbidden()
-            if used>=180*d.GB:raise web.HTTPBadRequest()
+            if used>=limit*d.GB:raise web.HTTPBadRequest()
             if not get(2,None):raise web.HTTPConflict(text='请先配置 DNSPod')
             if db.execute("SELECT 1 FROM nodes WHERE old_ip=?",(ip,)).fetchone():raise web.HTTPConflict()
             prior=db.execute("SELECT * FROM nodes WHERE ip=? AND phase!='retired'",(ip,)).fetchone()
@@ -501,7 +517,7 @@ def make_app(root,auth,pin):
             except Exception:
                 db.execute('ROLLBACK')
                 raise
-            return web.json_response(dict(ip=ip,shutdown_minutes=get(5,30)))
+            return web.json_response(dict(ip=ip,policy=policy,shutdown_minutes=get(5,30)))
         lookup="SELECT * FROM nodes WHERE token=? AND phase!='retired'"
         row=db.execute(lookup,(key,)).fetchone()
         if not row:raise web.HTTPForbidden()
@@ -516,6 +532,8 @@ def make_app(root,auth,pin):
                 now=int(time.time())
                 cycle=d.month(now)
                 wake.set()
+        if modern and obj.get('cycle',cycle)!=cycle:
+            return web.json_response(dict(ip=ip,policy=policy,status='月份同步中',failed=False,shutdown_minutes=get(5,30)))
         if row['cycle']!=cycle and row['phase']=='waiting' and row['failures']>=3:
             db.execute("UPDATE nodes SET failures=0,note='' WHERE id=?",(row['id'],))
             row=db.execute(lookup,(key,)).fetchone()
@@ -526,23 +544,24 @@ def make_app(root,auth,pin):
             raise web.HTTPBadRequest()
         if obj.get('probe_ip')!=ip:net='unknown'
         if row['net']=='bad':net='bad'
-        reached=None
-        if used>=180*d.GB:
-            reached=now if row['cycle']!=cycle or row['used']<180*d.GB else row['reached_at']
-        db.execute('UPDATE nodes SET seen=?,used=?,cycle=?,ny=?,bbr=?,net=?,reached_at=? WHERE id=?',
-                   (now,used,cycle,ny,bbr,net,reached,row['id']))
-        if ny!=row['ny'] or net!=row['net']:wake.set()
-        if not row['seen'] or (row['used']<180*d.GB<=used):wake.set()
+        reached=row['reached_at'] if row['cycle']==cycle else None
+        exited=bool(reached) or used>=limit*d.GB or (modern and obj.get('exited') is True)
+        if exited and not reached and (modern or row['cycle']!=cycle or row['used']<limit*d.GB):
+            reached=now
+        db.execute('UPDATE nodes SET seen=?,used=?,cycle=?,ny=?,bbr=?,net=?,reached_at=?,guard195=?,exit_gb=? WHERE id=?',
+                   (now,used,cycle,ny,bbr,net,reached,modern,limit,row['id']))
+        if ny!=row['ny'] or net!=row['net'] or not row['seen'] or reached!=row['reached_at']:wake.set()
         stale=row['phase']!='waiting' and now-max(row['checked'],row['attempted'],row['joined'])>180
         settings=get(3,{})
-        reply=dict(ip=ip,shutdown_minutes=get(5,30),blocked=net=='bad',status='IP 异常，等待换址' if net=='bad' else '换址中' if row['old_ip'] else PHASE[row['phase']],failed=row['failures']>=3 or stale,ny_enabled=bool(settings.get('enabled')))
+        reply=dict(ip=ip,policy=policy,shutdown_minutes=get(5,30),blocked=net=='bad',status='IP 异常，等待换址' if net=='bad' else '换址中' if row['old_ip'] else PHASE[row['phase']],failed=row['failures']>=3 or stale,ny_enabled=bool(settings.get('enabled')))
+        if modern and exited:reply['exit_cycle']=cycle
         if row['ny_until']>0:
-            if net=='bad' or used>=180*d.GB or ny in ('ready','absent','installing'):
+            if net=='bad' or exited or ny in ('ready','absent','installing'):
                 db.execute('UPDATE nodes SET ny_until=0 WHERE id=? AND ny_until=?',(row['id'],row['ny_until']))
             elif row['phase']!='live':
                 reply['ny_grace']=max(0,row['ny_until']-now)
         if (net=='ok' and not row['old_ip'] and reply['ny_enabled'] and ny=='ready' and row['phase']=='live' and row['rid'] is not None
-                and not row['failures'] and row['cycle']==cycle and used<180*d.GB
+                and not row['failures'] and row['cycle']==cycle and not exited
                 and 0<=now-row['checked']<=60 and 0<row['seen']<=now and now-row['seen']<180):
             reply['ny_start']=dict(token=settings['token'],url=settings['url'])
         return web.json_response(reply)

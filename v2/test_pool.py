@@ -5,6 +5,50 @@ from aiohttp.test_utils import TestServer, TestClient
 import dispatch as d
 import hub, dnspod
 
+def node_guard(root):
+    code=Path(__file__).with_name('node.sh').read_text().split("<<'PY'\n")[1].split('\nPY\n')[0]
+    ns={'__name__':'guard_test'}
+    exec(compile(code,'node.sh','exec'),ns)
+    ts=int(d.dt.datetime(2027,1,1,tzinfo=d.TZ).timestamp())
+    for policy in (d.DEFAULT_POLICY,[185,192,'22:00','06:00']):
+        for minute in range(1440):
+            t=ts+minute*60
+            assert ns['threshold'](policy,t)==d.threshold(policy,t)
+    db=d.connect(root/'guard.db')
+    d.init(db)
+    db.execute("INSERT INTO nodes(ip,token,used,cycle,seen,net,guard195,exit_gb) VALUES('1','1',?,'2027-01',?,'ok',1,193)",(192*d.GB,ts))
+    assert len(d.candidates(db,ts,'2027-01',False,1))==1
+    db.execute("UPDATE nodes SET reached_at=?,exit_gb=194",(ts,))
+    assert not d.candidates(db,ts,'2027-01',False,1)
+    db.close()
+    assert not ns['valid_policy']([195,193,'02:00','09:00'])
+    def state():
+        return dict(used=189*d.GB,boot='a',tx=0,month='2027-01',start=None)
+    s=state()
+    ns['update'](s,ts+7199,'a',d.GB)
+    ns['update'](s,ts+7200,'a',d.GB)
+    assert s['start']==ts+7199
+    s=state()
+    ns['update'](s,ts+7200,'a',3*d.GB)
+    assert s['start'] is None
+    ns['update'](s,ts+32400,'a',3*d.GB)
+    assert s['start']==ts+32400
+    s['shutdown_minutes']=1440
+    ns['update'](s,ts+32401,'a',6*d.GB)
+    assert ns['due'](s,ts+32401)
+    ns['update'](s,ts+31*86400,'a',6*d.GB)
+    assert s['used']==0 and s['start'] is None
+    ns.update(STATE=root/'sim.json',TRIP=root/'trip.json',sample=lambda c:('a',6*d.GB))
+    ns['save'](ns['STATE'],state())
+    with patch.object(ns['sp'],'run') as command,patch.object(time,'time',return_value=ts),patch.object(time,'sleep',side_effect=InterruptedError):
+        for fn,args in [('guard',({},)),('run',({},state()))]:
+            command.reset_mock()
+            try:ns[fn](*args)
+            except InterruptedError:pass
+            assert command.call_args_list[-1].args[0][-1]=='poweroff'
+            assert ns['load'](ns['TRIP'])=='2027-01'
+    print('PASS: hourly thresholds, latch, independent 195 GB trip, same-month reboot and reset')
+
 def daily(root):
     db=d.connect(root/'daily.db')
     d.init(db)
@@ -409,6 +453,20 @@ async def panel(root):
                 payload['probe_ip']='1.0.0.3'
                 await beat('ready')
                 assert tuple(sql.execute('SELECT net,used FROM nodes').fetchone())==('ok',180*d.GB)
+            async def configure_limit(n):
+                opts=dict(csrf=csrf,shutdown_minutes='30',normal=str(n),quiet=str(n),begin='02:00',end='09:00')
+                return (await client.post('/shutdown-time',headers=login,data=opts,allow_redirects=False)).status
+            assert await configure_limit(195)==400
+            assert await configure_limit(190)==303
+            sql.execute("UPDATE nodes SET used=0,reached_at=NULL,net='ok',ip='1.0.0.1',old_ip=NULL")
+            payload.update(probe_ip='1.0.0.1',guard195=True,cycle=d.month(time.time()))
+            assert 'exit_cycle' not in await beat('ready',189*d.GB)
+            item=await timer_row()
+            assert (item['left'],item['exit_gb'],item['hard'])==(6,190,195)
+            assert (await beat('ready',190*d.GB))['exit_cycle']==payload['cycle']
+            assert await configure_limit(194)==303
+            assert 'exit_cycle' in await beat('ready',190*d.GB)
+            assert (await timer_row())['exited']
             sql.close()
             change=dict(current='testing',new='local-test-credential',confirm='local-test-credential')
             async def submit(h,data):
@@ -433,6 +491,7 @@ async def panel(root):
 if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
         archive(Path(tmp))
+        node_guard(Path(tmp))
         daily(Path(tmp))
         handoff(Path(tmp))
         priority(Path(tmp))

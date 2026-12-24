@@ -1,4 +1,4 @@
-import calendar, functools, sqlite3
+import calendar, functools, sqlite3, re
 import datetime as dt
 import time
 import dnspod
@@ -17,6 +17,19 @@ def expiry(joined):
 @functools.lru_cache(maxsize=16384)
 def expires(joined):
     return int(expiry(joined).timestamp()) if joined else 253402214400
+
+DEFAULT_POLICY=[190,193,'02:00','09:00']
+
+def valid_policy(v):
+    return (isinstance(v,list) and len(v)==4 and all(type(n) is int and 1<=n<195 for n in v[:2])
+            and all(isinstance(x,str) and re.fullmatch(r'(?:[01][0-9]|2[0-3]):[0-5][0-9]',x) for x in v[2:])
+            and v[2]!=v[3])
+
+def threshold(policy,now):
+    normal,quiet,start,end=policy
+    clock=dt.datetime.fromtimestamp(now,TZ).strftime('%H:%M')
+    low=start<=clock<end if start<end else clock>=start or clock<end
+    return quiet if low else normal
 
 def month(now):
     return dt.datetime.fromtimestamp(now,TZ).strftime('%Y-%m')
@@ -58,6 +71,10 @@ def init(db):
     """)
 
     columns={r[1] for r in db.execute('PRAGMA table_info(nodes)')}
+    if 'guard195' not in columns:
+        db.execute('ALTER TABLE nodes ADD COLUMN guard195 INTEGER NOT NULL DEFAULT 0')
+    if 'exit_gb' not in columns:
+        db.execute('ALTER TABLE nodes ADD COLUMN exit_gb INTEGER NOT NULL DEFAULT 180')
     if 'archived_at' not in columns:
         db.execute('ALTER TABLE nodes ADD COLUMN archived_at INTEGER')
     if 'ny' not in columns:
@@ -102,8 +119,8 @@ def fail(db,row,now,msg):
 
 def candidates(db,now,cycle,ny,limit):
     return db.execute(f"""SELECT * FROM nodes WHERE phase='waiting' AND net='ok' AND failures<3 AND seen>?
-        AND cycle=? AND used<? AND (?=0 OR ny IN ('ready','running')) AND expires(joined)>?
-        ORDER BY {QUEUE_ORDER} LIMIT ?""",(now-180,cycle,180*GB,ny,now,limit)).fetchall()
+        AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000 AND (?=0 OR ny IN ('ready','running')) AND expires(joined)>?
+        ORDER BY {QUEUE_ORDER} LIMIT ?""",(now-180,cycle,ny,now,limit)).fetchall()
 
 def refresh(db,c,now=None):
     now=int(time.time()) if now is None else now
@@ -123,7 +140,7 @@ def refresh(db,c,now=None):
     settling=local.day==1 and local.hour==0 and local.minute<5
     previous=month(now-300)
     eligible=[r for r in active if r['net']!='bad' and r['phase']!='removing' and not (r['old_ip'] and r['failures']>=3) and now-r['seen']<180
-              and expires(r['joined'])>now and r['used']<180*GB
+              and expires(r['joined'])>now and r['reached_at'] is None and r['used']<r['exit_gb']*GB
               and (r['cycle']==cycle or (settling and r['cycle']==previous and r['phase']=='live'))
               and (not ny or r['ny'] in ('ready','running'))]
     keep={r['id'] for r in eligible[:c['limit']]}
@@ -184,9 +201,9 @@ def refresh(db,c,now=None):
                 elif row['attempted'] and now-row['attempted']<45 and rid is None:
                     continue
                 db.execute("""UPDATE nodes SET phase='waiting',rid=NULL,old_ip=NULL,
-                    ny_until=CASE WHEN net='bad' OR used>=? THEN 0 WHEN ny_until=-1 THEN ?+60*coalesce((SELECT data FROM settings WHERE id=5),30) ELSE ny_until END,
+                    ny_until=CASE WHEN net='bad' OR reached_at IS NOT NULL OR used>=exit_gb*1000000000 THEN 0 WHEN ny_until=-1 THEN ?+60*coalesce((SELECT data FROM settings WHERE id=5),30) ELSE ny_until END,
                     failures=CASE WHEN old_ip IS NOT NULL AND failures>=3 THEN 3 ELSE 0 END,
-                    note=CASE WHEN old_ip IS NOT NULL AND failures>=3 THEN '换址失败，本月暂停' ELSE '' END,checked=?,attempted=0 WHERE id=?""",(180*GB,int(time.time()),now,i))
+                    note=CASE WHEN old_ip IS NOT NULL AND failures>=3 THEN '换址失败，本月暂停' ELSE '' END,checked=?,attempted=0 WHERE id=?""",(int(time.time()),now,i))
                 continue
             if rid in matches and records[rid]['Status'].upper()=='ENABLE':
                 db.execute("UPDATE nodes SET phase='live',ny_until=0,failures=0,checked=?,note='' WHERE id=?",(now,i))
@@ -220,7 +237,7 @@ def refresh(db,c,now=None):
 def create(db,c,row,now):
     i=row['id']
     fresh=db.execute('SELECT * FROM nodes WHERE id=?',(i,)).fetchone()
-    if (expires(fresh['joined'])<=now or fresh['cycle']!=month(now) or fresh['net']!='ok' or fresh['used']>=180*GB or now-fresh['seen']>=180 or
+    if (expires(fresh['joined'])<=now or fresh['cycle']!=month(now) or fresh['net']!='ok' or fresh['reached_at'] is not None or fresh['used']>=fresh['exit_gb']*GB or now-fresh['seen']>=180 or
             (c.get('ny_enabled') and fresh['ny'] not in ('ready','running'))):
         db.execute("UPDATE nodes SET phase='waiting' WHERE id=?",(i,))
         return
