@@ -1,18 +1,29 @@
-import sqlite3
+import calendar, functools, sqlite3
 import datetime as dt
 import time
 import dnspod
 
 GB=10**9
 TZ=dt.timezone(dt.timedelta(hours=8))
-# Group by Beijing calendar date, not by the exact registration time.
-QUEUE_ORDER="date(joined,'unixepoch','+8 hours') ASC, used DESC, joined ASC, id ASC"
+QUEUE_ORDER="date(expires(joined),'unixepoch','+8 hours') ASC, used DESC, joined ASC, id ASC"
+
+def expiry(joined):
+    start=dt.datetime.fromtimestamp(joined,TZ)
+    year=start.year+(start.month==12)
+    month=start.month%12+1
+    day=min(start.day,calendar.monthrange(year,month)[1])
+    return start.replace(year=year,month=month,day=day)
+
+@functools.lru_cache(maxsize=16384)
+def expires(joined):
+    return int(expiry(joined).timestamp()) if joined else 253402214400
 
 def month(now):
     return dt.datetime.fromtimestamp(now,TZ).strftime('%Y-%m')
 
 def connect(path):
     db=sqlite3.connect(path,isolation_level=None,timeout=5)
+    db.create_function('expires',1,expires,deterministic=True)
     db.row_factory=sqlite3.Row
     db.execute('PRAGMA synchronous=NORMAL')
     return db
@@ -60,11 +71,18 @@ def init(db):
     if 'net' not in columns:
         db.execute("ALTER TABLE nodes ADD COLUMN net TEXT NOT NULL DEFAULT 'unknown'")
 
-    # -1: manual removal pending DNS confirmation; positive: NY stop deadline.
+    # -1: scheduled removal pending DNS confirmation; positive: NY stop deadline.
     if 'reached_at' not in columns:
         db.execute('ALTER TABLE nodes ADD COLUMN reached_at INTEGER')
     if 'ny_until' not in columns:
         db.execute('ALTER TABLE nodes ADD COLUMN ny_until INTEGER NOT NULL DEFAULT 0')
+
+    # Migrate outstanding legacy 15-minute deadlines once, preserving their start.
+    db.execute('BEGIN IMMEDIATE')
+    with db:
+        if db.execute("INSERT OR IGNORE INTO settings VALUES(6,'true')").rowcount:
+            db.execute("""UPDATE nodes SET ny_until=ny_until+
+                (coalesce((SELECT data FROM settings WHERE id=5),30)-15)*60 WHERE ny_until>?""",(int(time.time()),))
 
 def move(db,row,ip):
     if db.execute("SELECT 1 FROM nodes WHERE id!=? AND phase!='retired' AND (ip=? OR old_ip=?)",
@@ -82,6 +100,11 @@ def pool(db):
 def fail(db,row,now,msg):
     db.execute("UPDATE nodes SET failures=failures+1,note=?,checked=? WHERE id=?",(msg[:120],now,row['id']))
 
+def candidates(db,now,cycle,ny,limit):
+    return db.execute(f"""SELECT * FROM nodes WHERE phase='waiting' AND net='ok' AND failures<3 AND seen>?
+        AND cycle=? AND used<? AND (?=0 OR ny IN ('ready','running')) AND expires(joined)>?
+        ORDER BY {QUEUE_ORDER} LIMIT ?""",(now-180,cycle,180*GB,ny,now,limit)).fetchall()
+
 def refresh(db,c,now=None):
     now=int(time.time()) if now is None else now
     cycle=month(now)
@@ -96,10 +119,28 @@ def refresh(db,c,now=None):
     # Never delete an IP match without the exact ID returned on creation.
     # A pending operation reserves its slot even while DNSPod indexing lags.
     ny=c.get('ny_enabled',False)
+    local=dt.datetime.fromtimestamp(now,TZ)
+    settling=local.day==1 and local.hour==0 and local.minute<5
+    previous=month(now-300)
     eligible=[r for r in active if r['net']!='bad' and r['phase']!='removing' and not (r['old_ip'] and r['failures']>=3) and now-r['seen']<180
-              and r['used']<180*GB and r['cycle']==cycle and (not ny or r['ny'] in ('ready','running'))]
+              and expires(r['joined'])>now and r['used']<180*GB
+              and (r['cycle']==cycle or (settling and r['cycle']==previous and r['phase']=='live'))
+              and (not ny or r['ny'] in ('ready','running'))]
     keep={r['id'] for r in eligible[:c['limit']]}
     shrink={r['id'] for r in eligible[c['limit']:]}
+    # Exchange only one confirmed record per pass. Same-day usage never causes churn.
+    if (not settling and len(keep)==len(active)==len(records)==c['limit'] and keep
+            and all(r['phase']=='live' and not r['old_ip'] and not r['failures']
+                    and records.get(r['rid'],{}).get('Value')==r['ip']
+                    and records[r['rid']]['Status'].upper()=='ENABLE'
+                    and (not ny or r['ny']=='running') for r in active)):
+        ips={r['ip'] for r in active}
+        first=next((r for r in candidates(db,now,cycle,ny,len(ips)+1) if r['ip'] not in ips),None)
+        last=eligible[-1]
+        if (first and first['joined'] and last['joined'] and last['net']=='ok'
+                and expiry(first['joined']).date()<expiry(last['joined']).date()):
+            keep.remove(last['id'])
+            shrink.add(last['id'])
     for row in active:
         i=row['id']
         rid=row['rid']
@@ -107,7 +148,8 @@ def refresh(db,c,now=None):
         matches=[k for k,v in records.items() if v['Value']==ip]
         leave=i not in keep
         if leave:
-            pending=-1 if i in shrink and not row['ny_until'] else row['ny_until']
+            scheduled=i in shrink or (row['phase']=='live' and expires(row['joined'])<=now)
+            pending=-1 if scheduled and not row['ny_until'] else row['ny_until']
             db.execute("UPDATE nodes SET phase='removing',ny_until=? WHERE id=?",(pending,i))
         try:
             if row['old_ip']:
@@ -134,16 +176,17 @@ def refresh(db,c,now=None):
             if leave:
                 if rid in matches:
                     dnspod.api(c,'DeleteRecord',RecordId=rid)
-                    if rid in dnspod.records(c):
+                    records=dnspod.records(c)
+                    if rid in records:
                         raise RuntimeError('删除待确认')
                 elif matches:
                     raise RuntimeError('存在非本系统记录')
                 elif row['attempted'] and now-row['attempted']<45 and rid is None:
                     continue
                 db.execute("""UPDATE nodes SET phase='waiting',rid=NULL,old_ip=NULL,
-                    ny_until=CASE WHEN net='bad' OR used>=? THEN 0 WHEN ny_until=-1 THEN ? ELSE ny_until END,
+                    ny_until=CASE WHEN net='bad' OR used>=? THEN 0 WHEN ny_until=-1 THEN ?+60*coalesce((SELECT data FROM settings WHERE id=5),30) ELSE ny_until END,
                     failures=CASE WHEN old_ip IS NOT NULL AND failures>=3 THEN 3 ELSE 0 END,
-                    note=CASE WHEN old_ip IS NOT NULL AND failures>=3 THEN '换址失败，本月暂停' ELSE '' END,checked=?,attempted=0 WHERE id=?""",(180*GB,int(time.time())+900,now,i))
+                    note=CASE WHEN old_ip IS NOT NULL AND failures>=3 THEN '换址失败，本月暂停' ELSE '' END,checked=?,attempted=0 WHERE id=?""",(180*GB,int(time.time()),now,i))
                 continue
             if rid in matches and records[rid]['Status'].upper()=='ENABLE':
                 db.execute("UPDATE nodes SET phase='live',ny_until=0,failures=0,checked=?,note='' WHERE id=?",(now,i))
@@ -157,14 +200,13 @@ def refresh(db,c,now=None):
             create(db,c,row,now)
         except Exception as exc:
             fail(db,row,now,str(exc))
-    # A stale snapshot after removals only delays replacements until the next pass.
+    # Reuse the confirmed DNS snapshot to fill freed slots in this pass.
     active=pool(db)
     reserved=len(records)+sum(r['rid'] not in records for r in active)
     vacant=c['limit']-reserved
     if vacant<=0:return
     ips={v['Value'] for v in records.values()}
-    queue=db.execute(f"""SELECT * FROM nodes WHERE phase='waiting' AND net='ok' AND failures<3 AND seen>?
-        AND cycle=? AND used<? AND (?=0 OR ny IN ('ready','running')) ORDER BY {QUEUE_ORDER} LIMIT ?""",(now-180,cycle,180*GB,ny,vacant+len(ips))).fetchall()
+    queue=candidates(db,now,cycle,ny,vacant+len(ips))
     for row in queue:
         if vacant<=0:break
         if row['ip'] in ips:continue
@@ -178,7 +220,7 @@ def refresh(db,c,now=None):
 def create(db,c,row,now):
     i=row['id']
     fresh=db.execute('SELECT * FROM nodes WHERE id=?',(i,)).fetchone()
-    if (fresh['net']!='ok' or fresh['used']>=180*GB or now-fresh['seen']>=180 or
+    if (expires(fresh['joined'])<=now or fresh['cycle']!=month(now) or fresh['net']!='ok' or fresh['used']>=180*GB or now-fresh['seen']>=180 or
             (c.get('ny_enabled') and fresh['ny'] not in ('ready','running'))):
         db.execute("UPDATE nodes SET phase='waiting' WHERE id=?",(i,))
         return

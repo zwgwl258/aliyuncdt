@@ -51,6 +51,42 @@ def daily(root):
     assert hub.traffic(db,ts+172800,[])['today']==2
     db.close()
 
+def handoff(root):
+    db=d.connect(root/'handoff.db')
+    d.init(db)
+    midnight=int(d.dt.datetime(2027,1,1,tzinfo=d.TZ).timestamp())
+    db.execute("INSERT INTO settings VALUES(5,'45')")
+    cfg=dict(limit=1,ny_enabled=True,sub='test',ttl=60)
+    for i,day in enumerate((28,5,5),1):
+        joined=int(d.dt.datetime(2026,12,day,tzinfo=d.TZ).timestamp())
+        db.execute("INSERT INTO nodes(ip,token,joined,used,cycle,seen,net,ny) VALUES (?,?,?,0,'2026-12',?,'ok','ready')",
+                   (str(i),str(i),joined,midnight-10))
+    db.execute("UPDATE nodes SET phase='live',rid=8,ny='running' WHERE id=1")
+    records={8:dict(Value='1',Status='ENABLE')}
+    def api(c,action,**args):
+        if action=='DeleteRecord':
+            del records[args['RecordId']]
+        else:
+            assert action=='CreateRecord' and not records
+            records[9]=dict(Value=args['Value'],Status='ENABLE')
+            return dict(RecordId=9)
+    with patch.object(dnspod,'records',side_effect=lambda c:dict(records)),patch.object(dnspod,'api',side_effect=api):
+        d.refresh(db,cfg,midnight+10)
+        assert 8 in records
+        db.execute("UPDATE nodes SET cycle='2027-01',seen=?",(midnight+280,))
+        d.refresh(db,cfg,midnight+299)
+        assert 8 in records
+        with patch.object(time,'time',return_value=midnight+300):
+            d.refresh(db,cfg,midnight+300)
+        assert records[9]['Value']=='2'
+        assert db.execute('SELECT ny_until FROM nodes WHERE id=1').fetchone()[0]==midnight+300+45*60
+        d.refresh(db,cfg,midnight+310)
+        db.execute("UPDATE nodes SET ny='running' WHERE id=2")
+        db.execute("UPDATE nodes SET used=100 WHERE id=3")
+        d.refresh(db,cfg,midnight+320)
+        assert records[9]['Value']=='2'
+    db.close()
+
 def priority(root):
     db=d.connect(root/'priority.db')
     d.init(db)
@@ -104,10 +140,10 @@ def fleet(root):
             return db.execute('SELECT ny_until FROM nodes WHERE id=9').fetchone()[0]
         assert grace()==-1
         with patch.object(time,'time',return_value=now+5):sync()
-        assert grace()==now+905 and len(records)==9
+        assert grace()==now+1805 and len(records)==9
         cfg['limit']=10
         sync()
-        assert grace()==now+905
+        assert grace()==now+1805
         sync()
         assert grace()==0 and len(records)==10
         db.execute("UPDATE nodes SET used=0,ny='legacy' WHERE id IN (9,10)")
@@ -313,7 +349,7 @@ async def panel(root):
                 assert '10.0.0.99' not in inventory
                 assert len(first['rows'])==50 and all(r['online'] for r in first['rows'])
                 assert [r['ip'] for r in last['rows']]==['10.0.0.3','10.0.0.4']
-                sql.execute("UPDATE nodes SET seen=? WHERE ip='10.0.0.4'",(now,))
+                sql.execute("UPDATE nodes SET seen=?,joined=(SELECT joined FROM nodes WHERE ip='1.0.0.1') WHERE ip='10.0.0.4'",(now,))
                 first=await (await client.get('/data',headers=login)).json()
                 assert first['rows'][0]['ip']=='10.0.0.4'
             finally:
@@ -332,8 +368,12 @@ async def panel(root):
             assert 'ny_start' not in await beat('installing')
             assert 'ny_start' not in await beat('ready')
             sql=d.connect(root/'pool.sqlite')
-            sql.execute("UPDATE nodes SET ny_until=?",(int(time.time())+900,))
-            assert 890<=(await beat('running'))['ny_grace']<=900
+            original=int(time.time())-120
+            sql.execute("UPDATE nodes SET ny_until=?",(original+1440*60,))
+            assert await timer('45')==303
+            assert 2570<=(await beat('running'))['ny_grace']<=2580
+            assert await timer('1440')==303
+            assert sql.execute("SELECT ny_until FROM nodes").fetchone()[0]==original+1440*60
             sql.execute("UPDATE nodes SET ny_until=?",(int(time.time())-1,))
             assert (await beat('running'))['ny_grace']==0
             assert 'ny_grace' not in await beat('ready')
@@ -394,6 +434,7 @@ if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
         archive(Path(tmp))
         daily(Path(tmp))
+        handoff(Path(tmp))
         priority(Path(tmp))
         migration(Path(tmp))
         fleet(Path(tmp))

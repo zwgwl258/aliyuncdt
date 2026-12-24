@@ -143,12 +143,7 @@ def traffic(db,now,pool):
                 pending=pending,unknown=unknown,next_loss=next_loss,days=days,today=current,rate=rate,count=count,coverage=coverage,need=need,
                 gap=None if need is None else need-remaining+loss)
 
-def expiry(joined):
-    start=dt.datetime.fromtimestamp(joined,d.TZ)
-    year=start.year+(start.month==12)
-    month=start.month%12+1
-    day=min(start.day,calendar.monthrange(year,month)[1])
-    return start.replace(year=year,month=month,day=day)
+expiry=d.expiry
 
 def estimated_expiry(joined):
     return expiry(joined).strftime('%Y-%m-%d %H:%M') if joined else '—'
@@ -290,7 +285,7 @@ def make_app(root,auth,pin):
         cutoff=now-180
         ny=get(3,{}).get('enabled',False)
         ready=" AND ny IN ('ready','running')" if ny else ''
-        ready+=" AND failures<3 AND net='ok'"
+        ready+=f" AND failures<3 AND net='ok' AND expires(joined)>{int(now)}"
         totals=db.execute(f"""SELECT count(*),coalesce(sum(seen>?),0),coalesce(sum(phase='live'),0),
               coalesce(sum(phase='waiting' AND seen>? AND cycle=? AND used<?{ready}),0),
               coalesce(sum(CASE WHEN cycle=? THEN used ELSE 0 END),0)+
@@ -369,7 +364,12 @@ def make_app(root,auth,pin):
             raw=form.get('shutdown_minutes','').strip()
             if not re.fullmatch('[0-9]{1,4}',raw) or not 5<=int(raw)<=1440:
                 raise web.HTTPBadRequest(text='请输入 5～1440 的整数分钟数，原设置未修改')
-            put(5,int(raw))
+            db.execute('BEGIN IMMEDIATE')
+            with db:
+                delta=(int(raw)-get(5,30))*60
+                put(5,int(raw))
+                db.execute('UPDATE nodes SET ny_until=ny_until+? WHERE ny_until>?',(delta,int(time.time())))
+            wake.set()
             return web.HTTPSeeOther('/?view=setup&ok=1')
         if req.path=='/access':
             if 'domain' not in form:raise web.HTTPBadRequest()
