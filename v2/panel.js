@@ -155,7 +155,7 @@ if(el('rows')){
       el('health').textContent=data.message+(data.checked?' · '+ago(data.now-data.checked):'');
       el('health').className=data.message==='巡检运行中'&&data.now-data.checked<150?'green':'orange';
       const rows=el('rows');rows.replaceChildren();
-      if(!data.rows.length)cell(rows.insertRow(),'没有匹配的节点，请检查筛选或前往「接入节点」。').colSpan=11;
+      if(!data.rows.length)cell(rows.insertRow(),'没有匹配的节点，请检查筛选或前往「接入节点」。').colSpan=12;
       for(const r of data.rows){
         const tr=rows.insertRow();
         cell(tr,'#'+r.id);cell(tr,r.ip);
@@ -171,6 +171,7 @@ if(el('rows')){
         }
         cell(tr,gb(r.left));
         cell(tr,r.phase,r.phase==='已解析'?'green':r.phase.includes('异常')?'red':['候补','未解析'].includes(r.phase)?'muted':'orange').title=r.note;
+        cell(tr,r.carrier);
         if(r.online && r.exited){
           const td=cell(tr,'关机时间未知','orange');
           td.title='NY：'+r.ny+' · 按管理端首次收到达标心跳估算，'+r.hard+' GB 提前关机';

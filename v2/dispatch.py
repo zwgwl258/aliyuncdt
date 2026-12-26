@@ -71,6 +71,10 @@ def init(db):
     """)
 
     columns={r[1] for r in db.execute('PRAGMA table_info(nodes)')}
+    if 'carrier' not in columns:
+        db.execute("ALTER TABLE nodes ADD COLUMN carrier TEXT NOT NULL DEFAULT '默认'")
+    if 'alias_id' not in columns:
+        db.execute('ALTER TABLE nodes ADD COLUMN alias_id INTEGER')
     if 'guard195' not in columns:
         db.execute('ALTER TABLE nodes ADD COLUMN guard195 INTEGER NOT NULL DEFAULT 0')
     if 'exit_gb' not in columns:
@@ -122,13 +126,70 @@ def candidates(db,now,cycle,ny,limit):
         AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000 AND (?=0 OR ny IN ('ready','running')) AND expires(joined)>?
         ORDER BY {QUEUE_ORDER} LIMIT ?""",(now-180,cycle,ny,now,limit)).fetchall()
 
+CARRIERS=('电信','联通','移动')
+
+def snapshot(c):
+    if not c.get('lines'):return dnspod.records(c)
+    rows=dnspod.api(c,'DescribeRecordList',SubDomain=c['sub'],RecordType='A',Limit=3000)['RecordList']
+    if len(rows)>=3000:raise RuntimeError('记录过多，暂停同步')
+    return {int(r['RecordId']):r for r in rows if r['Name'].lower()==c['sub']
+            and r['Type']=='A' and r['Line'] in (*CARRIERS,'默认')}
+
+def primary(c,records):
+    if not c.get('lines'):return records
+    return {k:v for k,v in records.items() if v['Line']!='默认'}
+
+def drop_alias(db,c,row,records):
+    rid=row['alias_id']
+    rec=records.get(rid)
+    if rec:
+        if rec['Line']!='默认' or rec['Value'] not in (row['ip'],row['old_ip']):
+            raise RuntimeError('默认记录归属变化，请人工核对')
+        dnspod.api(c,'DeleteRecord',RecordId=rid)
+        if rid in snapshot(c):raise RuntimeError('默认记录删除待确认')
+    db.execute('UPDATE nodes SET alias_id=NULL WHERE id=?',(row['id'],))
+
+def sync_defaults(db,c,now):
+    records=snapshot(c)
+    active=pool(db)
+    owners={r['alias_id'] for r in active if r['alias_id']}
+    if any(k not in owners and v['Line']=='默认' for k,v in records.items()):
+        raise RuntimeError('默认线路存在非本系统记录，请核对')
+    errors=[]
+    for line in CARRIERS:
+        group=[r for r in active if r['carrier']==line]
+        owner=next((r for r in group if r['alias_id']),None)
+        if owner and owner['alias_id'] not in records:
+            # Confirm absence before replacing a missing secondary record.
+            if owner['alias_id'] in snapshot(c):continue
+            db.execute('UPDATE nodes SET alias_id=NULL WHERE id=?',(owner['id'],))
+            owner=None
+        if owner:
+            rec=records.get(owner['alias_id'])
+            if not rec or rec['Line']!='默认' or rec['Value'] not in (owner['ip'],owner['old_ip']) or rec['Status'].upper()!='ENABLE':
+                errors.append(line+'默认记录待确认')
+            continue
+        choices=[r for r in group if r['phase']=='live' and not r['failures'] and not r['old_ip']
+                 and r['net']=='ok' and r['checked']==now and r['reached_at'] is None
+                 and records.get(r['rid'],{}).get('Value')==r['ip']]
+        if not choices:continue
+        row=min(choices,key=lambda r:(r['used'],r['id']))
+        try:
+            res=dnspod.api(c,'CreateRecord',SubDomain=c['sub'],RecordType='A',
+                           RecordLine='默认',Value=row['ip'],TTL=c['ttl'])
+            db.execute('UPDATE nodes SET alias_id=? WHERE id=?',(int(res['RecordId']),row['id']))
+        except Exception:
+            errors.append(line+'默认记录创建失败')
+    if errors:raise RuntimeError('；'.join(errors))
+
 def refresh(db,c,now=None):
     now=int(time.time()) if now is None else now
     cycle=month(now)
     active=pool(db)
     if not active and not c['limit']:return
     try:
-        records=dnspod.records(c)
+        all_records=snapshot(c)
+        records=primary(c,all_records)
     except Exception:
         for row in active:
             fail(db,row,now,'DNS 查询失败')
@@ -144,8 +205,16 @@ def refresh(db,c,now=None):
               and expires(r['joined'])>now and r['reached_at'] is None and r['used']<r['exit_gb']*GB
               and (r['cycle']==cycle or (settling and r['cycle']==previous and r['phase']=='live'))
               and (not ny or r['ny'] in ('ready','running'))]
-    keep={r['id'] for r in eligible[:c['limit']]}
-    shrink={r['id'] for r in eligible[c['limit']:]}
+    targets=c.get('lines') or {'默认':c['limit']}
+    remaining=targets.copy()
+    keep=set()
+    shrink=set()
+    for r in eligible:
+        line=r['carrier']
+        if remaining.get(line,0):
+            keep.add(r['id'])
+            remaining[line]-=1
+        else:shrink.add(r['id'])
     # Exchange only one confirmed record per pass. Same-day usage never causes churn.
     if (not recovering and not settling and len(keep)==len(active)==len(records)==c['limit'] and keep
             and all(r['phase']=='live' and not r['old_ip'] and not r['failures']
@@ -161,6 +230,7 @@ def refresh(db,c,now=None):
             shrink.add(last['id'])
     for row in active:
         i=row['id']
+        line=row['carrier']
         rid=row['rid']
         ip=row['ip']
         matches=[k for k,v in records.items() if v['Value']==ip]
@@ -170,6 +240,10 @@ def refresh(db,c,now=None):
             pending=-1 if scheduled and not row['ny_until'] else row['ny_until']
             db.execute("UPDATE nodes SET phase='removing',ny_until=? WHERE id=?",(pending,i))
         try:
+            if rid in records and records[rid].get('Line','默认')!=line:
+                raise RuntimeError('线路归属变化，请人工核对')
+            if row['alias_id'] and (leave or row['old_ip'] or rid not in records):
+                drop_alias(db,c,row,all_records)
             if row['old_ip']:
                 record=records.get(rid)
                 if record and record['Value'] not in (ip,row['old_ip']):
@@ -183,8 +257,8 @@ def refresh(db,c,now=None):
                         raise RuntimeError('换址记录缺失、禁用或冲突')
                     if record['Value']!=ip:
                         dnspod.api(c,'ModifyRecord',RecordId=rid,SubDomain=c['sub'],RecordType='A',
-                                   RecordLine='默认',RecordLineId='0',Value=ip,TTL=c['ttl'])
-                        record=dnspod.records(c).get(rid)
+                                   RecordLine=line,Value=ip,TTL=c['ttl'])
+                        record=primary(c,snapshot(c)).get(rid)
                         if not record or record['Value']!=ip or record['Status'].upper()!='ENABLE':
                             raise RuntimeError('换址回查未确认')
                     db.execute("UPDATE nodes SET phase='live',ny_until=0,old_ip=NULL,failures=0,checked=?,note='' WHERE id=?",(now,i))
@@ -194,7 +268,7 @@ def refresh(db,c,now=None):
             if leave:
                 if rid in matches:
                     dnspod.api(c,'DeleteRecord',RecordId=rid)
-                    records=dnspod.records(c)
+                    records=primary(c,snapshot(c))
                     if rid in records:
                         raise RuntimeError('删除待确认')
                 elif matches:
@@ -220,20 +294,26 @@ def refresh(db,c,now=None):
             fail(db,row,now,str(exc))
     # Reuse the confirmed DNS snapshot to fill freed slots in this pass.
     active=pool(db)
-    reserved=len(records)+sum(r['rid'] not in records for r in active)
-    vacant=c['limit']-reserved
-    if vacant<=0:return
-    ips={v['Value'] for v in records.values()}
-    queue=candidates(db,now,cycle,ny,vacant+len(ips))
+    slots=targets.copy()
+    for rec in records.values():
+        slots[rec.get('Line','默认')]-=1
+    for r in active:
+        if r['rid'] not in records:slots[r['carrier']]-=1
+    vacancies=[line for i in range(10) for line in slots if slots[line]>i]
+    ips={v['Value'] for v in records.values()} | {r['ip'] for r in active}
+    queue=candidates(db,now,cycle,ny,len(vacancies)+len(ips)) if vacancies else []
     for row in queue:
-        if vacant<=0:break
+        if not vacancies:break
         if row['ip'] in ips:continue
-        db.execute("UPDATE nodes SET phase='adding' WHERE id=?",(row['id'],))
-        vacant-=1
+        ips.add(row['ip'])
+        line=vacancies.pop(0)
+        db.execute("UPDATE nodes SET phase='adding',carrier=? WHERE id=?",(line,row['id']))
         try:
             create(db,c,row,now)
         except Exception as exc:
             fail(db,row,now,str(exc))
+
+    if c.get('lines'):sync_defaults(db,c,now)
 
 def create(db,c,row,now):
     i=row['id']
@@ -244,6 +324,6 @@ def create(db,c,row,now):
         return
     db.execute("UPDATE nodes SET phase='adding',attempted=?,rid=NULL,checked=? WHERE id=?",(now,now,i))
     result=dnspod.api(c,'CreateRecord',SubDomain=c['sub'],RecordType='A',
-                      RecordLine='默认',RecordLineId='0',Value=row['ip'],TTL=c['ttl'])
+                      RecordLine=fresh['carrier'],Value=row['ip'],TTL=c['ttl'])
     db.execute('UPDATE nodes SET rid=? WHERE id=?',(int(result['RecordId']),i))
     # Verify with the next shared list, not a separate query for each queued node.

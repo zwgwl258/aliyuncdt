@@ -159,7 +159,7 @@ def archive_expired(db,cfg,now):
     due=[r for r in candidates if expiry(r['joined']).timestamp()<=now]
     if not due:return
     # Only dispatch owns DNS deletion. Recheck after the network call in case of a heartbeat.
-    addresses={r['Value'] for r in dnspod.records(cfg).values()}
+    addresses={r['Value'] for r in d.snapshot(cfg).values()}
     db.execute('BEGIN IMMEDIATE')
     try:
         db.executemany("""UPDATE nodes SET phase='retired',archived_at=?
@@ -334,7 +334,7 @@ def make_app(root,auth,pin):
             if r['net']=='bad' and r['phase']=='waiting':phase='等待换 IP'
             rows.append(dict(hard=hard,exit_gb=r['exit_gb'],exited=exited,shutdown_at=r['reached_at']+duration if r['reached_at'] and exited else None,
                         ny_until=r['ny_until'] if r['ny']=='running' and r['net']!='bad' and used is not None and not exited else 0,net=r['net'],id=r['id'],ip=r['ip'],expires=estimated_expiry(r['joined']),online=age<180,age=age,used=used,
-                        left=None if used is None else max(0,hard-used),phase=phase,note=r['note'],ny=NY_LABEL.get(r['ny'],'未知'),bbr=r['bbr']))
+                        left=None if used is None else max(0,hard-used),phase=phase,carrier=('—' if r['phase']=='waiting' else r['carrier']+(' + 默认' if r['alias_id'] else '')),note=r['note'],ny=NY_LABEL.get(r['ny'],'未知'),bbr=r['bbr']))
         cfg=get(2,{})
         return dict(traffic=forecast,usable=forecast["usable"],remaining=forecast["remaining"],rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,
                     count=count,pages=pages,page=page,limit=cfg.get('limit',10),message=last['msg'],
@@ -351,7 +351,7 @@ def make_app(root,auth,pin):
         cmd=''
         if view=='join':
             cmd=f"""(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" {NODE} && echo "{DIGEST}  $f" | sha256sum -c - && bash "$f") <<< '{auth["host"]} {pin} {get(1,None)} 0'"""
-        return html(view=view,csrf=sess[1],domain=get(4,''),cmd=cmd,cfg={k:cfg[k] for k in ('zone','sub','limit','ttl') if k in cfg},
+        return html(view=view,csrf=sess[1],domain=get(4,''),cmd=cmd,cfg={k:cfg[k] for k in ('zone','sub','limit','ttl','lines') if k in cfg},
                     ok=req.query.get('ok')=='1')
     async def inventory(req):
         if not session(req):raise web.HTTPUnauthorized()
@@ -468,23 +468,34 @@ def make_app(root,auth,pin):
             try:
                 cfg={k:form.get(k,'').strip() for k in ('zone','sub','id','key')}
                 cfg.update(limit=int(form['limit']),ttl=int(form['ttl']))
+                if form.get('split')=='1':
+                    cfg['lines']={k:int(form.get(k,'0')) for k in d.CARRIERS}
+                    if not all(1<=n<=10 for n in cfg['lines'].values()):raise RuntimeError('每条线路限 1～10 台')
+                    cfg['limit']=sum(cfg['lines'].values())
+                if d.pool(db) and bool(old.get('lines'))!=bool(cfg.get('lines')):
+                    if cfg.get('lines') or cfg['limit']:
+                        raise RuntimeError('切换模式请先取消分线路并将普通目标设为 0，等全部退出后再切换')
+                    cfg['lines']=dict.fromkeys(d.CARRIERS,0)
                 cfg['zone']=cfg['zone'].lower().rstrip('.')
                 cfg['sub']=cfg['sub'].lower()
                 name=cfg['zone'] if cfg['sub']=='@' else cfg['sub']+'.'+cfg['zone']
                 if '.' not in cfg['zone'] or len(name)>253 or not all(re.fullmatch('[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',x) for x in name.split('.')):
                     raise RuntimeError('请核对域名及主机记录')
-                if not 1<=cfg['ttl']<=604800 or not 0<=cfg['limit']<=10:raise RuntimeError('名额或 TTL 无效')
+                if not 1<=cfg['ttl']<=604800 or (not cfg.get('lines') and not 0<=cfg['limit']<=10):raise RuntimeError('名额或 TTL 无效')
                 if not cfg['id'] and not cfg['key'] and old:cfg.update(id=old['id'],key=old['key'])
                 if not cfg['key'] or not cfg['id']:raise RuntimeError('请同时填写 SecretId 和 SecretKey')
                 if d.pool(db) and any(cfg[k]!=old[k] for k in ('zone','sub','ttl')):
                     raise RuntimeError('请先将名额设为 0，待旧记录全部退出后再修改域名或 TTL')
-                records=await asyncio.to_thread(dnspod.records,cfg)
+                records=await asyncio.to_thread(d.snapshot,cfg)
+                if cfg.get('lines') and cfg['limit']:
+                    owned={rid for r in d.pool(db) for rid in (r['rid'],r['alias_id']) if rid}
+                    if records.keys()-owned:raise RuntimeError('存在非本系统线路记录，请先核对')
                 if not d.pool(db) and records and cfg['limit']:
-                    raise RuntimeError('请使用独立主机记录；此名称已有默认 A 记录')
+                    raise RuntimeError('请使用独立主机记录；此名称已有 A 记录')
                 put(2,cfg)
                 wake.set()
             except Exception as e:
-                return html(view='setup',csrf=sess[1],cfg={k:old.get(k) for k in ('zone','sub','limit','ttl') if k in old},error=public_error(e))
+                return html(view='setup',csrf=sess[1],cfg={k:old.get(k) for k in ('zone','sub','limit','ttl','lines') if k in old},error=public_error(e))
         return web.HTTPSeeOther('/?view=setup&ok=1')
     async def node(req):
         join=req.path=='/api/join'

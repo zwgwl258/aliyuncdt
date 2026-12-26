@@ -520,7 +520,53 @@ async def panel(root):
             assert (await client.post('/api/beat',headers=headers,json=payload)).status==200
     print('PASS: login, settings, enrollment, heartbeat, dashboard, rotation and password change')
 
+def carriers():
+    db=d.connect(':memory:')
+    d.init(db)
+    now=int(time.time())
+    records={}
+    serial=0
+    def api(c,action,**args):
+        nonlocal serial
+        if action=='DescribeRecordList':return {'RecordList':list(records.values())}
+        if action=='DeleteRecord':
+            del records[args['RecordId']]
+            return
+        assert action=='CreateRecord'
+        serial+=1
+        records[serial]=dict(RecordId=serial,Name='cdn',Type='A',Line=args['RecordLine'],Value=args['Value'],Status='ENABLE')
+        return dict(RecordId=serial)
+    for i in range(1,36):
+        db.execute("INSERT INTO nodes(ip,token,used,cycle,seen,net) VALUES(?,?,?,?,?,'ok')",(str(i),str(i),i,d.month(now),now))
+    def check(counts):
+        c=dict(lines=dict(zip(d.CARRIERS,counts)),limit=sum(counts),ttl=60,sub='cdn')
+        for i in range(3):d.refresh(db,c,now+i)
+        active=d.pool(db)
+        assert len(active)==sum(counts) and len(records)==sum(counts)+(3 if sum(counts) else 0)
+        assert len({r['ip'] for r in active})==len(active)
+        for line,n in c['lines'].items():
+            group=[r for r in active if r['carrier']==line]
+            assert len(group)==n and all(records[r['rid']]['Line']==line for r in group)
+            if n:
+                owner,=[r for r in group if r['alias_id']]
+                rec=records[owner['alias_id']]
+                assert rec['Line']=='默认' and rec['Value']==owner['ip']
+    with patch.object(dnspod,'api',api):
+        check([5,3,2])
+        owner=next(r for r in d.pool(db) if r['alias_id'])
+        db.execute('UPDATE nodes SET reached_at=? WHERE id=?',(now,owner['id']))
+        check([5,3,2])
+        assert not any(v['Value']==owner['ip'] for v in records.values())
+        check([1,1,1])
+        check([10,10,10])
+        del records[next(r['alias_id'] for r in d.pool(db) if r['alias_id'])]
+        check([10,10,10])
+        check([0,0,0])
+    db.close()
+    print('PASS: carrier quotas, default reuse, replacement, repair and drain')
+
 if __name__=='__main__':
+    carriers()
     with tempfile.TemporaryDirectory() as tmp:
         archive(Path(tmp))
         node_guard(Path(tmp))
