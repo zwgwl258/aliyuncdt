@@ -139,14 +139,15 @@ def refresh(db,c,now=None):
     local=dt.datetime.fromtimestamp(now,TZ)
     settling=local.day==1 and local.hour==0 and local.minute<5
     previous=month(now-300)
-    eligible=[r for r in active if r['net']!='bad' and r['phase']!='removing' and not (r['old_ip'] and r['failures']>=3) and now-r['seen']<180
+    recovering=c.get('recovering',False)
+    eligible=[r for r in active if r['net']!='bad' and r['phase']!='removing' and not (r['old_ip'] and r['failures']>=3) and (now-r['seen']<180 or (recovering and r['phase']=='live'))
               and expires(r['joined'])>now and r['reached_at'] is None and r['used']<r['exit_gb']*GB
               and (r['cycle']==cycle or (settling and r['cycle']==previous and r['phase']=='live'))
               and (not ny or r['ny'] in ('ready','running'))]
     keep={r['id'] for r in eligible[:c['limit']]}
     shrink={r['id'] for r in eligible[c['limit']:]}
     # Exchange only one confirmed record per pass. Same-day usage never causes churn.
-    if (not settling and len(keep)==len(active)==len(records)==c['limit'] and keep
+    if (not recovering and not settling and len(keep)==len(active)==len(records)==c['limit'] and keep
             and all(r['phase']=='live' and not r['old_ip'] and not r['failures']
                     and records.get(r['rid'],{}).get('Value')==r['ip']
                     and records[r['rid']]['Status'].upper()=='ENABLE'

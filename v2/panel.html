@@ -141,6 +141,8 @@
 <label>低峰结束（北京时间）<input name="end" type="time" required value="{{policy[3]}}"></label>
 </div>
 <p>新版节点强制关机：<b>195 GB（本地固定）</b>，当月已退解析不因阈值调高重新加入。旧版仍为 180 / 190 GB。</p>
+<label>管理端连续失联后关机（分钟）<input name="offline_minutes" type="number" min="5" max="1440" step="1" required value="{{offline_minutes}}"></label>
+<p class="note">默认 30 分钟，5～1440 分钟。仅新版节点支持，心跳成功后缓存。通信恢复取消失联计时，不取消流量保护。持续超时仍可能批量关机。</p>
 <label>流量兜底关机 / NY 延迟关闭（分钟）<input name="shutdown_minutes" type="number" min="5" max="1440" step="1" required value="{{shutdown_minutes}}"></label>
 <p class="note">默认 30 分钟，可设 5～1440 分钟（最长 24 小时）。下次心跳同步，已计时节点从原起点计算，缩短后可能立即关机。达到退解析线后按此时间关机，硬上限优先。主动缩减或到期优先替换时，从 DNS 删除确认起按此时间延迟停止 NY，不关机；重新解析成功取消。IP 异常立即停止 NY。</p>
 <button>保存流量保护设置</button></form></section>

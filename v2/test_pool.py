@@ -47,6 +47,27 @@ def node_guard(root):
             except InterruptedError:pass
             assert command.call_args_list[-1].args[0][-1]=='poweroff'
             assert ns['load'](ns['TRIP'])=='2027-01'
+    from unittest.mock import Mock
+    health=dict(offline_minutes=30,minutes=30,offline_since=None)
+    wake=Mock()
+    failed=ns['threading'].Event()
+    replies=[ConnectionError()]*4+[dict(status='已解析',failed=False,offline_minutes=60)]
+    ns.update(report=Mock(side_effect=replies),active=lambda:True)
+    times=[]
+    def retry(delay):
+        times.append(health['offline_since'])
+        if len(times)==5:raise InterruptedError
+        assert 12<=delay<=18
+    wake.wait.side_effect=retry
+    with patch('builtins.print'):
+        try:ns['heartbeat']({},state(),wake,failed,health)
+        except InterruptedError:pass
+    assert not failed.is_set() and times[0] is not None and times[:4]==[times[0]]*4
+    assert times[4] is None and health['offline_minutes']==60
+    assert not ns['offline_due'](health,99999999)
+    health.update(offline_since=10,offline_minutes=30)
+    assert not ns['offline_due'](health,1809) and ns['offline_due'](health,1810)
+    print('PASS: four missed beats, jitter, reconnect, timeout and cancellation')
     print('PASS: hourly thresholds, latch, independent 195 GB trip, same-month reboot and reset')
 
 def daily(root):
@@ -177,6 +198,12 @@ def fleet(root):
         assert len(records)==10 and all(r['phase']=='live' for r in d.pool(db))
         db.execute("UPDATE nodes SET ny='running',used=? WHERE id=10",(20*d.GB,))
         db.execute("UPDATE nodes SET ny='running' WHERE id=9")
+        db.execute('UPDATE nodes SET seen=? WHERE id=1',(now-600,))
+        cfg['recovering']=True
+        sync()
+        assert len(records)==10 and d.pool(db)[0]['phase']=='live'
+        cfg['recovering']=False
+        db.execute('UPDATE nodes SET seen=? WHERE id=1',(now,))
         cfg['limit']=9
         with patch.object(dnspod,'api',side_effect=RuntimeError('timeout')):
             sync()
@@ -357,6 +384,11 @@ async def panel(root):
             async def reported():
                 return (await (await client.post('/api/beat',headers=headers,json=payload)).json())['shutdown_minutes']
             assert await reported()==30
+            for value,status in [('60',303),('4',400),('1441',400)]:
+                opts=dict(csrf=csrf,shutdown_minutes='30',offline_minutes=value)
+                assert (await client.post('/shutdown-time',headers=login,data=opts,allow_redirects=False)).status==status
+            ans=await (await client.post('/api/beat',headers=headers,json=payload)).json()
+            assert ans['offline_minutes']==60 and ans['shutdown_minutes']==30
             assert await timer('10','bad')==403
             for value in ('5','120','121','1440'):
                 assert await timer(value)==303 and await reported()==int(value)

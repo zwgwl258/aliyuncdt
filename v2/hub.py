@@ -173,8 +173,8 @@ def archive_expired(db,cfg,now):
 ROOT=Path('/var/lib/cdt-hub')
 HERE=Path(__file__).resolve().parent
 TEMPLATE=Environment(loader=FileSystemLoader(HERE),autoescape=True).get_template('panel.html')
-NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/0ff9f51a43701a5caacbc02b66adb0e916987205/v2/node.sh'
-DIGEST='c13b8abc3e815589fc657b419c7ba33cff1c187481ada01d277240cbf004d553'
+NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/c001cdfac9cf83debf4e17f499993efc54c2f0bd/v2/node.sh'
+DIGEST='9f6785fe7716ba4e68969308c03164a0010cda0df4740dbb99608db604d0e357'
 PHASE={'waiting':'候补','live':'已解析','adding':'加入中','removing':'退出中','retired':'已归档'}
 
 NY_LABEL={'legacy':'待升级','absent':'未安装','installing':'安装中','ready':'已就绪','running':'运行中','error':'异常'}
@@ -234,6 +234,7 @@ def make_app(root,auth,pin):
     gate=asyncio.Lock()
     sessions={}
     rates=collections.OrderedDict()
+    recovery_until=time.monotonic()+90
     last={'msg':'请先配置 DNSPod','at':0}
     wake=asyncio.Event()
     def throttle(ip,limit):
@@ -265,7 +266,7 @@ def make_app(root,auth,pin):
         s=sessions.get(req.cookies.get('cdt',''))
         return s if s and s[0]>time.monotonic() else None
     def html(**kw):
-        return web.Response(text=TEMPLATE.render(policy=get(7,d.DEFAULT_POLICY),shutdown_minutes=get(5,30),**kw),content_type='text/html')
+        return web.Response(text=TEMPLATE.render(policy=get(7,d.DEFAULT_POLICY),offline_minutes=get(8,30),shutdown_minutes=get(5,30),**kw),content_type='text/html')
     login_slots=asyncio.Semaphore(2)
     async def login(req):
         throttle('login'+req.remote,6)
@@ -370,6 +371,9 @@ def make_app(root,auth,pin):
             raw=form.get('shutdown_minutes','').strip()
             if not re.fullmatch('[0-9]{1,4}',raw) or not 5<=int(raw)<=1440:
                 raise web.HTTPBadRequest(text='请输入 5～1440 的整数分钟数，原设置未修改')
+            offline=form.get('offline_minutes',str(get(8,30))).strip()
+            if not re.fullmatch('[0-9]{1,4}',offline) or not 5<=int(offline)<=1440:
+                raise web.HTTPBadRequest(text='失联保护须为 5～1440 分钟')
             policy=get(7,d.DEFAULT_POLICY)
             if any(k in form for k in ('normal','quiet','begin','end')):
                 try:policy=[int(form['normal']),int(form['quiet']),form['begin'],form['end']]
@@ -379,6 +383,7 @@ def make_app(root,auth,pin):
             db.execute('BEGIN IMMEDIATE')
             with db:
                 put(7,policy)
+                put(8,int(offline))
                 delta=(int(raw)-get(5,30))*60
                 put(5,int(raw))
                 db.execute('UPDATE nodes SET ny_until=ny_until+? WHERE ny_until>?',(delta,int(time.time())))
@@ -517,7 +522,7 @@ def make_app(root,auth,pin):
             except Exception:
                 db.execute('ROLLBACK')
                 raise
-            return web.json_response(dict(ip=ip,policy=policy,shutdown_minutes=get(5,30)))
+            return web.json_response(dict(ip=ip,policy=policy,offline_minutes=get(8,30),shutdown_minutes=get(5,30)))
         lookup="SELECT * FROM nodes WHERE token=? AND phase!='retired'"
         row=db.execute(lookup,(key,)).fetchone()
         if not row:raise web.HTTPForbidden()
@@ -533,7 +538,7 @@ def make_app(root,auth,pin):
                 cycle=d.month(now)
                 wake.set()
         if modern and obj.get('cycle',cycle)!=cycle:
-            return web.json_response(dict(ip=ip,policy=policy,status='月份同步中',failed=False,shutdown_minutes=get(5,30)))
+            return web.json_response(dict(ip=ip,policy=policy,status='月份同步中',failed=False,offline_minutes=get(8,30),shutdown_minutes=get(5,30)))
         if row['cycle']!=cycle and row['phase']=='waiting' and row['failures']>=3:
             db.execute("UPDATE nodes SET failures=0,note='' WHERE id=?",(row['id'],))
             row=db.execute(lookup,(key,)).fetchone()
@@ -551,9 +556,9 @@ def make_app(root,auth,pin):
         db.execute('UPDATE nodes SET seen=?,used=?,cycle=?,ny=?,bbr=?,net=?,reached_at=?,guard195=?,exit_gb=? WHERE id=?',
                    (now,used,cycle,ny,bbr,net,reached,modern,limit,row['id']))
         if ny!=row['ny'] or net!=row['net'] or not row['seen'] or reached!=row['reached_at']:wake.set()
-        stale=row['phase']!='waiting' and now-max(row['checked'],row['attempted'],row['joined'])>180
+        stale=time.monotonic()>=recovery_until and row['phase']!='waiting' and now-max(row['checked'],row['attempted'],row['joined'])>180
         settings=get(3,{})
-        reply=dict(ip=ip,policy=policy,shutdown_minutes=get(5,30),blocked=net=='bad',status='IP 异常，等待换址' if net=='bad' else '换址中' if row['old_ip'] else PHASE[row['phase']],failed=row['failures']>=3 or stale,ny_enabled=bool(settings.get('enabled')))
+        reply=dict(ip=ip,policy=policy,offline_minutes=get(8,30),shutdown_minutes=get(5,30),blocked=net=='bad',status='IP 异常，等待换址' if net=='bad' else '换址中' if row['old_ip'] else PHASE[row['phase']],failed=row['failures']>=3 or stale,ny_enabled=bool(settings.get('enabled')))
         if modern and exited:reply['exit_cycle']=cycle
         if row['ny_until']>0:
             if net=='bad' or exited or ny in ('ready','absent','installing'):
@@ -582,6 +587,7 @@ def make_app(root,auth,pin):
                 cfg=get(2,None)
                 if cfg:
                     try:
+                        cfg['recovering']=time.monotonic()<recovery_until
                         cfg['ny_enabled']=bool(get(3,{}).get('enabled'))
                         await asyncio.to_thread(sync,cfg)
                         last.update(msg='巡检运行中',at=int(time.time()))
