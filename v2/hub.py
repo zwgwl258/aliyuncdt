@@ -317,9 +317,14 @@ def make_app(root,auth,pin):
         rows=[]
         duration=get(5,30)*60
         order=d.QUEUE_ORDER
-        if not tab:
-            order='CASE WHEN seen>? THEN 0 WHEN cycle=? AND (reached_at IS NOT NULL OR used>=exit_gb*1000000000) THEN 2 ELSE 1 END,'+order
-            args.extend([cutoff,cycle])
+        if tab in ('','online','active'):
+            order='''CASE
+                WHEN seen<=? THEN CASE WHEN cycle=? AND (reached_at IS NOT NULL OR used>=exit_gb*1000000000) THEN 8 ELSE 7 END
+                WHEN phase='removing' OR (phase='waiting' AND (ny_until>? OR ny_until=-1 OR
+                     (cycle=? AND (reached_at IS NOT NULL OR used>=exit_gb*1000000000)))) THEN 0
+                WHEN phase IN ('live','adding') THEN CASE carrier WHEN '电信' THEN 1 WHEN '联通' THEN 2 WHEN '移动' THEN 3 ELSE 4 END
+                ELSE 5 END,'''+order
+            args.extend([cutoff,cycle,now,cycle])
         for r in db.execute('SELECT * FROM nodes'+cond+' ORDER BY '+order+' LIMIT 50 OFFSET ?',args+[(page-1)*50]):
             age=now-r['seen']
             used=r['used']/d.GB if r['cycle']==cycle else None
