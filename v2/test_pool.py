@@ -525,17 +525,17 @@ def speed_test():
     d.init(db)
     samples={}
     for i in range(3):
-        db.execute("INSERT INTO nodes(ip,token,used,cycle,seen,carrier,phase,rid) VALUES(?,?,0,'m',600,'电信','live',?)",(str(i),str(i),i))
+        db.execute("INSERT INTO nodes(ip,token,used,cycle,seen,carrier,phase,rid) VALUES(?,?,0,'m',3900,'电信','live',?)",(str(i),str(i),i))
     db.execute("UPDATE nodes SET alias_id=33 WHERE rid=0")
     db.execute("UPDATE nodes SET phase='waiting' WHERE rid=2")
     for row in db.execute('SELECT * FROM nodes'):
-        for t in range(270,601,30):hub.sample_rate(samples,row,t,'m',max(t-300,0)*1000000)
-    assert hub.carrier_rates(db,samples,600,'m')['电信']==dict(valid=2,count=2,total=16)
-    assert not hub.carrier_rates(db,samples,780,'m')['电信']['count']
+        for t in range(270,3901,30):hub.sample_rate(samples,row,t,'m',min(max(t-300,0),1800)*2000000)
+    assert hub.carrier_rates(db,samples,3900,'m')['电信']==dict(valid=2,count=2,total=16,full=True)
+    assert not hub.carrier_rates(db,samples,4080,'m')['电信']['count']
     db.execute('UPDATE nodes SET rid=rid+5')
-    assert not hub.carrier_rates(db,samples,600,'m')['电信']['valid']
+    assert not hub.carrier_rates(db,samples,3900,'m')['电信']['valid']
     db.close()
-    print('PASS: five minute carrier rates, alias, standby, stale and reassignment')
+    print('PASS: one hour carrier rates, alias, standby, stale and reassignment')
 
 def legacy_lines():
     db=d.connect(':memory:')

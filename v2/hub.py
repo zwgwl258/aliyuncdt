@@ -227,15 +227,15 @@ def sample_rate(samples,row,now,cycle,used):
     if len(samples)>60:
         for k in list(samples):
             if now-samples[k][-1][0]>=180:del samples[k]
-    points=samples.setdefault(key,collections.deque(maxlen=301))
+    points=samples.setdefault(key,collections.deque(maxlen=3601))
     if points and (now-points[-1][0]>=180 or now<points[-1][0] or used<points[-1][1]):
         points.clear()
     if points and points[-1][0]==now:points.pop()
     points.append((now,used))
-    while points[0][0]<now-300:points.popleft()
+    while len(points)>1 and points[1][0]<=now-3600:points.popleft()
 
 def carrier_rates(db,samples,now,cycle):
-    result={line:dict(count=0,valid=0,total=0) for line in d.CARRIERS}
+    result={line:dict(count=0,valid=0,total=0,full=True) for line in d.CARRIERS}
     for r in db.execute("SELECT id,rid,carrier FROM nodes WHERE phase='live' AND seen>? AND cycle=?",(now-180,cycle)):
         group=result.get(r['carrier'])
         if group is None:continue
@@ -244,7 +244,11 @@ def carrier_rates(db,samples,now,cycle):
         if not points or now-points[-1][0]>=180:continue
         elapsed=points[-1][0]-points[0][0]
         if elapsed<15:continue
-        group['total']+=(points[-1][1]-points[0][1])*8/elapsed/1e6
+        delta=points[-1][1]-points[0][1]
+        if elapsed>3600:
+            delta-=(points[1][1]-points[0][1])*(elapsed-3600)/(points[1][0]-points[0][0])
+        if elapsed<3600:group['full']=False
+        group['total']+=delta*8/min(elapsed,3600)/1e6
         group['valid']+=1
     return result
 
