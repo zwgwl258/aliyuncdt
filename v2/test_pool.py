@@ -520,22 +520,29 @@ async def panel(root):
             assert (await client.post('/api/beat',headers=headers,json=payload)).status==200
     print('PASS: login, settings, enrollment, heartbeat, dashboard, rotation and password change')
 
-def speed_test():
-    db=d.connect(':memory:')
+def group_usage(root):
+    path=root/'carrier.db'
+    db=d.connect(path)
     d.init(db)
-    samples={}
-    for i in range(3):
-        db.execute("INSERT INTO nodes(ip,token,used,cycle,seen,carrier,phase,rid) VALUES(?,?,0,'m',3900,'电信','live',?)",(str(i),str(i),i))
-    db.execute("UPDATE nodes SET alias_id=33 WHERE rid=0")
-    db.execute("UPDATE nodes SET phase='waiting' WHERE rid=2")
-    for row in db.execute('SELECT * FROM nodes'):
-        for t in range(270,3901,30):hub.sample_rate(samples,row,t,'m',min(max(t-300,0),1800)*2000000)
-    assert hub.carrier_rates(db,samples,3900,'m')['电信']==dict(valid=2,count=2,total=16,full=True)
-    assert not hub.carrier_rates(db,samples,4080,'m')['电信']['count']
-    db.execute('UPDATE nodes SET rid=rid+5')
-    assert not hub.carrier_rates(db,samples,3900,'m')['电信']['valid']
+    hub.init_carrier_usage(db)
+    db.execute("INSERT INTO nodes(ip,token,used,cycle,seen,carrier,phase,alias_id) VALUES('a','a',0,'m',10,'电信','live',33)")
+    def beat(t,n):
+        db.execute('UPDATE nodes SET seen=?,used=?',(t,n*d.GB))
+    beat(40,2)
+    db.execute("UPDATE nodes SET phase='waiting'")
+    beat(70,3)
+    db.execute("UPDATE nodes SET phase='live',carrier='联通'")
+    beat(100,6)
+    db.execute("UPDATE nodes SET cycle='n',used=?,seen=130",(d.GB,))
     db.close()
-    print('PASS: one hour carrier rates, alias, standby, stale and reassignment')
+    db=d.connect(path)
+    hub.init_carrier_usage(db)
+    assert hub.carrier_usage(db,3639)=={'电信':2,'联通':4,'移动':0}
+    assert hub.carrier_usage(db,3640)['电信']==0
+    beat(3740,10)
+    assert sum(hub.carrier_usage(db,3740).values())==0
+    db.close()
+    print('PASS: rolling GB, standby, alias, carrier handoff, reset, restart and expiry')
 
 def legacy_lines():
     db=d.connect(':memory:')
@@ -597,10 +604,10 @@ def carriers():
     print('PASS: carrier quotas, default reuse, replacement, repair and drain')
 
 if __name__=='__main__':
-    speed_test()
     legacy_lines()
     carriers()
     with tempfile.TemporaryDirectory() as tmp:
+        group_usage(Path(tmp))
         archive(Path(tmp))
         node_guard(Path(tmp))
         daily(Path(tmp))
