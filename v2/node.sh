@@ -20,7 +20,7 @@ if [[ ${1:-} == --upgrade ]]; then
     upgrade=1
     [[ -s /etc/cdt-node.json && -s /var/lib/cdt-node/state.json && -x /usr/local/sbin/cdt-node && -f /etc/systemd/system/cdt-node.service ]] || { echo '未发现完整 V2 节点'; exit 1; }
     case "$(sha256sum /usr/local/sbin/cdt-node | cut -d' ' -f1)" in
-        297918aeb29c2695efb28c57d6cadb07268a8e51b20c782ccd50c07871437572|b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|64887d6bdc34eb78017b5c11a3cb15fc96c9f15bfa43f808885b1836f34660f5|6e0a74f62cba993602c4cb895257fcc212a3930ac4a2509f4b6bc88c5d851b6c|96a476747f97108b9aa4005826eb1a84aeccaacc322a69a951592059c85f7d56|3acabce8664bcb7cb06542219ada72a757d2a0b7d1512b6d71c051225ccb8b17|486198c9e50b593369039035574b522cbdb3a39e4825275306a6d90121575134|36f71dfae2502371c184dc80ba9f4d1d69f88cf6b0228f103e4b0d1a5a88a092|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
+        4a0ee44afc982da40a507966a8527a63f06d08fefa799f6779f79efa8036608a|297918aeb29c2695efb28c57d6cadb07268a8e51b20c782ccd50c07871437572|b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|64887d6bdc34eb78017b5c11a3cb15fc96c9f15bfa43f808885b1836f34660f5|6e0a74f62cba993602c4cb895257fcc212a3930ac4a2509f4b6bc88c5d851b6c|96a476747f97108b9aa4005826eb1a84aeccaacc322a69a951592059c85f7d56|3acabce8664bcb7cb06542219ada72a757d2a0b7d1512b6d71c051225ccb8b17|486198c9e50b593369039035574b522cbdb3a39e4825275306a6d90121575134|36f71dfae2502371c184dc80ba9f4d1d69f88cf6b0228f103e4b0d1a5a88a092|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
         *) echo '节点版本不同或已升级，未修改'; exit 1 ;;
     esac
 else
@@ -29,7 +29,9 @@ else
     done
 fi
 if [[ -e /etc/systemd/system/cdt-guard.service ]] || systemctl cat cdt-guard.service >/dev/null 2>&1; then
-    echo '已有 cdt-guard.service，未覆盖，请核实是否已升级'; exit 1
+    if (( !upgrade )) || [[ $(sha256sum /etc/systemd/system/cdt-guard.service | cut -d' ' -f1) != 88b7cc593420fb393b08e63e54b81556c94867a184fd3467bcd70bb677acf9d6 ]]; then
+        echo '已有非预期 cdt-guard.service，未覆盖'; exit 1
+    fi
 fi
 ny_unit=/etc/systemd/system/cdt-ny.service
 if [[ -e $ny_unit ]] && { (( !upgrade )) || [[ $(sha256sum "$ny_unit" | cut -d' ' -f1) != fac1aa8e533a06a87b7a8e671895e84bd1f4635bc89b87a37409905b0c824f90 ]]; }; then
@@ -368,7 +370,11 @@ def setup():
     t=int(time.time())
     ROOT.mkdir(mode=0o700)
     save(CFG,c)
-    save(STATE,dict(month=month(t),used=used,tx=x,boot=b,at=t,start=None,policy=ans.get('policy',DEFAULT_POLICY),shutdown_minutes=minutes(ans.get('shutdown_minutes')),dns='待同步'))
+    save(STATE,dict(month=month(t),used=used,tx=x,boot=b,at=t,start=None,policy=ans.get('policy',DEFAULT_POLICY),offline_minutes=minutes(ans.get('offline_minutes')),shutdown_minutes=minutes(ans.get('shutdown_minutes')),dns='待同步'))
+
+def offline_due(health,now):
+    since=health.get('offline_since')
+    return since is not None and now-since>=health['offline_minutes']*60
 
 def heartbeat(c,s,wake,failed,health):
     errors=0
@@ -391,6 +397,10 @@ def heartbeat(c,s,wake,failed,health):
             snap=s.copy()
             used=snap['used']
             ans=report(c,used,ny=ny.status,link=link,cycle=snap['month'],started=snap['start'])
+            if not isinstance(ans.get('status'),str) or type(ans.get('failed')) is not bool:
+                raise ValueError('管理端心跳响应不完整')
+            health['offline_since']=None
+            health['offline_minutes']=minutes(ans.get('offline_minutes'),health['offline_minutes'])
             if valid_policy(ans.get('policy')):health['policy']=ans['policy']
             if ans.get('exit_cycle')==snap['month']:health['exit_cycle']=snap['month']
             health['minutes']=minutes(ans.get('shutdown_minutes'),health['minutes'])
@@ -401,7 +411,7 @@ def heartbeat(c,s,wake,failed,health):
                 link.state='bad'
                 if not stopped and not stop_ny(ny):failed.set()
             if ans['failed']:
-                s['dns']='管理端已连续3次DNS同步失败'
+                s['dns']='管理端报告 DNS 同步失败或巡检过期'
                 failed.set()
                 return
             errors=0
@@ -414,12 +424,11 @@ def heartbeat(c,s,wake,failed,health):
                     ny.apply(ans,s)
         except Exception as e:
             errors+=1
-            s['dns']=f'心跳或DNS异常 {errors}/3: {e}'
+            if health.get('offline_since') is None:health['offline_since']=time.monotonic()
+            elapsed=int(time.monotonic()-health['offline_since'])
+            s['dns']=f"心跳异常 {errors} 次，失联 {elapsed}/{health['offline_minutes']*60} 秒，重试中：{type(e).__name__}"
         print(s['dns'],round(s['used']/GB,4),'GB')
-        if errors>=3:
-            failed.set()
-            return
-        delay=15 if errors else 27+secrets.randbelow(7)
+        delay=12+secrets.randbelow(7) if errors else 27+secrets.randbelow(7)
         if not errors and link.ip and link.state!='bad':
             delay=min(delay,max(0,link.next-time.monotonic()))
         if grace and grace>0:delay=min(delay,grace)
@@ -433,6 +442,11 @@ def run(c,s):
     wake=threading.Event()
     failed=threading.Event()
     health={'policy':s['policy'],'tick':time.monotonic(),'minutes':minutes(s.get('shutdown_minutes'))}
+    # A service restart on the same boot must not extend an outage.
+    since=s.get('offline_since')
+    if since is not None and not s['boot'].startswith(Path('/proc/sys/kernel/random/boot_id').read_text().strip()+':'):
+        since=None
+    health.update(offline_since=since,offline_minutes=minutes(s.get('offline_minutes')))
     thread=None
     next_save=0
     while True:
@@ -447,8 +461,14 @@ def run(c,s):
             if s['start'] is None and health.get('exit_cycle')==s['month']:s['start']=s['at']
             if due(s,time.time()):
                 shutdown(s,f'退出解析已满{interval}分钟')
-            if failed.is_set() or time.monotonic()-health['tick']>90 or (thread and not thread.is_alive()):
-                shutdown(s,'管理端或DNS连续异常')
+            if failed.is_set():shutdown(s,'DNS 或 NY 安全保护')
+            stamp=time.monotonic()
+            if (stamp-health['tick']>90 or (thread and not thread.is_alive())) and health['offline_since'] is None:
+                health['offline_since']=health['tick']
+            if offline_due(health,stamp):shutdown(s,'管理端持续失联超时')
+            outage=(health['offline_since'],health['offline_minutes'])
+            changed=changed or outage!=(s.get('offline_since'),s.get('offline_minutes'))
+            s['offline_since'],s['offline_minutes']=outage
             if changed or time.monotonic()>=next_save or prev!=s['start']:
                 save(STATE,s)
                 next_save=time.monotonic()+10
@@ -476,6 +496,7 @@ if __name__=='__main__':
         s=load(STATE)
         print(s['month'],round(s['used']/GB,5),'GB',s['dns'])
         print('本地硬关机 195 GB，当前退解析 GB',threshold(s.get('policy',DEFAULT_POLICY),time.time()),'延迟分钟',minutes(s.get('shutdown_minutes')))
+        print('管理端失联保护分钟数',minutes(s.get('offline_minutes')))
         if s['start'] is not None:
             print('计划关机时间',dt.datetime.fromtimestamp(deadline(s),TZ))
 PY
