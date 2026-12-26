@@ -95,6 +95,22 @@ if(el('rows')){
       const data=await res.json();
       if(id!==seq)return;
       page=data.page;
+      const rates=el('rates'),groups=Object.entries(data.rates||{});
+      rates.hidden=!groups.length;
+      const avg=g=>g.valid && g.valid===g.count ? g.total/g.valid : 0;
+      const peak=Math.max(0,...groups.map(([,g])=>avg(g)));
+      rates.replaceChildren();
+      if(groups.length)rates.append('5分钟 Mbps');
+      for(const [name,g] of groups){
+        const item=document.createElement('span'),total=document.createElement('b');
+        item.append(name+' '+g.count+'台 ');
+        if(g.valid && g.valid===g.count){
+          total.textContent=g.total.toFixed(1);
+          item.append(total,' · 均 '+avg(g).toFixed(1));
+          if(peak && avg(g)===peak)item.className='fast';
+        }else item.append(g.count?'采集中 '+g.valid+'/'+g.count:'—');
+        rates.append(item);
+      }
       el('total').textContent=data.online+' / '+data.total;
       el('live').textContent=data.live+' / '+data.limit;
       el('waiting').textContent=data.waiting;

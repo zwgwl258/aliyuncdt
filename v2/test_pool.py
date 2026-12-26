@@ -520,6 +520,23 @@ async def panel(root):
             assert (await client.post('/api/beat',headers=headers,json=payload)).status==200
     print('PASS: login, settings, enrollment, heartbeat, dashboard, rotation and password change')
 
+def speed_test():
+    db=d.connect(':memory:')
+    d.init(db)
+    samples={}
+    for i in range(3):
+        db.execute("INSERT INTO nodes(ip,token,used,cycle,seen,carrier,phase,rid) VALUES(?,?,0,'m',600,'电信','live',?)",(str(i),str(i),i))
+    db.execute("UPDATE nodes SET alias_id=33 WHERE rid=0")
+    db.execute("UPDATE nodes SET phase='waiting' WHERE rid=2")
+    for row in db.execute('SELECT * FROM nodes'):
+        for t in range(270,601,30):hub.sample_rate(samples,row,t,'m',max(t-300,0)*1000000)
+    assert hub.carrier_rates(db,samples,600,'m')['电信']==dict(valid=2,count=2,total=16)
+    assert not hub.carrier_rates(db,samples,780,'m')['电信']['count']
+    db.execute('UPDATE nodes SET rid=rid+5')
+    assert not hub.carrier_rates(db,samples,600,'m')['电信']['valid']
+    db.close()
+    print('PASS: five minute carrier rates, alias, standby, stale and reassignment')
+
 def legacy_lines():
     db=d.connect(':memory:')
     d.init(db)
@@ -580,6 +597,7 @@ def carriers():
     print('PASS: carrier quotas, default reuse, replacement, repair and drain')
 
 if __name__=='__main__':
+    speed_test()
     legacy_lines()
     carriers()
     with tempfile.TemporaryDirectory() as tmp:

@@ -221,7 +221,35 @@ def reset():
 def public_error(e):
     return str(e)[:110] if isinstance(e,RuntimeError) else 'DNSPod 接口请求失败，请检查网络、密钥和权限'
 
+def sample_rate(samples,row,now,cycle,used):
+    if row['phase']!='live' or row['carrier'] not in d.CARRIERS:return
+    key=(row['id'],row['rid'],row['carrier'],cycle)
+    if len(samples)>60:
+        for k in list(samples):
+            if now-samples[k][-1][0]>=180:del samples[k]
+    points=samples.setdefault(key,collections.deque(maxlen=301))
+    if points and (now-points[-1][0]>=180 or now<points[-1][0] or used<points[-1][1]):
+        points.clear()
+    if points and points[-1][0]==now:points.pop()
+    points.append((now,used))
+    while points[0][0]<now-300:points.popleft()
+
+def carrier_rates(db,samples,now,cycle):
+    result={line:dict(count=0,valid=0,total=0) for line in d.CARRIERS}
+    for r in db.execute("SELECT id,rid,carrier FROM nodes WHERE phase='live' AND seen>? AND cycle=?",(now-180,cycle)):
+        group=result.get(r['carrier'])
+        if group is None:continue
+        group['count']+=1
+        points=samples.get((r['id'],r['rid'],r['carrier'],cycle))
+        if not points or now-points[-1][0]>=180:continue
+        elapsed=points[-1][0]-points[0][0]
+        if elapsed<15:continue
+        group['total']+=(points[-1][1]-points[0][1])*8/elapsed/1e6
+        group['valid']+=1
+    return result
+
 def make_app(root,auth,pin):
+    samples={}
     path=root/'pool.sqlite'
     db=d.connect(path)
     d.init(db)
@@ -341,7 +369,7 @@ def make_app(root,auth,pin):
                         ny_until=r['ny_until'] if r['ny']=='running' and r['net']!='bad' and used is not None and not exited else 0,net=r['net'],id=r['id'],ip=r['ip'],expires=estimated_expiry(r['joined']),online=age<180,age=age,used=used,
                         left=None if used is None else max(0,hard-used),phase=phase,carrier=('—' if r['phase']=='waiting' else r['carrier']+(' + 默认' if r['alias_id'] else '')),note=r['note'],ny=NY_LABEL.get(r['ny'],'未知'),bbr=r['bbr']))
         cfg=get(2,{})
-        return dict(traffic=forecast,usable=forecast["usable"],remaining=forecast["remaining"],rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,
+        return dict(rates=carrier_rates(db,samples,now,cycle) if cfg.get("lines") else None,traffic=forecast,usable=forecast["usable"],remaining=forecast["remaining"],rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,
                     count=count,pages=pages,page=page,limit=cfg.get('limit',10),message=last['msg'],
                     checked=last['at'],now=now,cycle=cycle)
     async def home(req):
@@ -571,6 +599,7 @@ def make_app(root,auth,pin):
             reached=now
         db.execute('UPDATE nodes SET seen=?,used=?,cycle=?,ny=?,bbr=?,net=?,reached_at=?,guard195=?,exit_gb=? WHERE id=?',
                    (now,used,cycle,ny,bbr,net,reached,modern,limit,row['id']))
+        sample_rate(samples,row,now,cycle,used)
         if ny!=row['ny'] or net!=row['net'] or not row['seen'] or reached!=row['reached_at']:wake.set()
         stale=time.monotonic()>=recovery_until and row['phase']!='waiting' and now-max(row['checked'],row['attempted'],row['joined'])>180
         settings=get(3,{})
