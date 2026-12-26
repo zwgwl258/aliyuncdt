@@ -128,12 +128,17 @@ def candidates(db,now,cycle,ny,limit):
 
 CARRIERS=('电信','联通','移动')
 
+LINE_IDS={'默认':'0','电信':'10=0','联通':'10=1','移动':'10=3'}
+LINE_NAMES={v:k for k,v in LINE_IDS.items()}
+
 def snapshot(c):
-    if not c.get('lines'):return dnspod.records(c)
+    if not c.get('lines'):
+        # records() already restricts results to LineId 0. Line is localized.
+        return {k:dict(v,Line='默认') for k,v in dnspod.records(c).items()}
     rows=dnspod.api(c,'DescribeRecordList',SubDomain=c['sub'],RecordType='A',Limit=3000)['RecordList']
     if len(rows)>=3000:raise RuntimeError('记录过多，暂停同步')
-    return {int(r['RecordId']):r for r in rows if r['Name'].lower()==c['sub']
-            and r['Type']=='A' and r['Line'] in (*CARRIERS,'默认')}
+    return {int(r['RecordId']):dict(r,Line=LINE_NAMES[str(r['LineId'])]) for r in rows if r['Name'].lower()==c['sub']
+            and r['Type']=='A' and str(r['LineId']) in LINE_NAMES}
 
 def primary(c,records):
     if not c.get('lines'):return records
@@ -176,7 +181,7 @@ def sync_defaults(db,c,now):
         row=min(choices,key=lambda r:(r['used'],r['id']))
         try:
             res=dnspod.api(c,'CreateRecord',SubDomain=c['sub'],RecordType='A',
-                           RecordLine='默认',Value=row['ip'],TTL=c['ttl'])
+                           RecordLine='默认',RecordLineId=LINE_IDS['默认'],Value=row['ip'],TTL=c['ttl'])
             db.execute('UPDATE nodes SET alias_id=? WHERE id=?',(int(res['RecordId']),row['id']))
         except Exception:
             errors.append(line+'默认记录创建失败')
@@ -257,7 +262,7 @@ def refresh(db,c,now=None):
                         raise RuntimeError('换址记录缺失、禁用或冲突')
                     if record['Value']!=ip:
                         dnspod.api(c,'ModifyRecord',RecordId=rid,SubDomain=c['sub'],RecordType='A',
-                                   RecordLine=line,Value=ip,TTL=c['ttl'])
+                                   RecordLine=line,RecordLineId=LINE_IDS[line],Value=ip,TTL=c['ttl'])
                         record=primary(c,snapshot(c)).get(rid)
                         if not record or record['Value']!=ip or record['Status'].upper()!='ENABLE':
                             raise RuntimeError('换址回查未确认')
@@ -324,6 +329,6 @@ def create(db,c,row,now):
         return
     db.execute("UPDATE nodes SET phase='adding',attempted=?,rid=NULL,checked=? WHERE id=?",(now,now,i))
     result=dnspod.api(c,'CreateRecord',SubDomain=c['sub'],RecordType='A',
-                      RecordLine=fresh['carrier'],Value=row['ip'],TTL=c['ttl'])
+                      RecordLine=fresh['carrier'],RecordLineId=LINE_IDS[fresh['carrier']],Value=row['ip'],TTL=c['ttl'])
     db.execute('UPDATE nodes SET rid=? WHERE id=?',(int(result['RecordId']),i))
     # Verify with the next shared list, not a separate query for each queued node.

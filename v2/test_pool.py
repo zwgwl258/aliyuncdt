@@ -520,6 +520,20 @@ async def panel(root):
             assert (await client.post('/api/beat',headers=headers,json=payload)).status==200
     print('PASS: login, settings, enrollment, heartbeat, dashboard, rotation and password change')
 
+def legacy_lines():
+    db=d.connect(':memory:')
+    d.init(db)
+    now=int(time.time())
+    for i in range(1,6):
+        db.execute("INSERT INTO nodes(ip,token,used,cycle,seen,net,phase,rid,failures,note) VALUES(?,?,0,?,?,'ok','live',?,7,'线路归属变化，请人工核对')",(str(i),str(i),d.month(now),now,i))
+    rows=[dict(Name='cdn',Type='A',RecordId=i,Value=str(i),LineId='0',Line='Default',Status='ENABLE') for i in range(1,6)]
+    with patch.object(dnspod,'api',return_value={'RecordList':rows}) as api:
+        d.refresh(db,dict(limit=5,sub='cdn'),now)
+        assert len(d.pool(db))==5 and all(r['phase']=='live' and not r['failures'] and not r['note'] for r in d.pool(db))
+        assert api.call_count==1 and api.call_args.args[1]=='DescribeRecordList'
+    db.close()
+    print('PASS: five legacy default records recovered without DNS writes')
+
 def carriers():
     db=d.connect(':memory:')
     d.init(db)
@@ -528,13 +542,13 @@ def carriers():
     serial=0
     def api(c,action,**args):
         nonlocal serial
-        if action=='DescribeRecordList':return {'RecordList':list(records.values())}
+        if action=='DescribeRecordList':return {'RecordList':[dict(r,Line='localized') for r in records.values()]}
         if action=='DeleteRecord':
             del records[args['RecordId']]
             return
         assert action=='CreateRecord'
         serial+=1
-        records[serial]=dict(RecordId=serial,Name='cdn',Type='A',Line=args['RecordLine'],Value=args['Value'],Status='ENABLE')
+        records[serial]=dict(RecordId=serial,Name='cdn',Type='A',Line=args['RecordLine'],LineId=args['RecordLineId'],Value=args['Value'],Status='ENABLE')
         return dict(RecordId=serial)
     for i in range(1,36):
         db.execute("INSERT INTO nodes(ip,token,used,cycle,seen,net) VALUES(?,?,?,?,?,'ok')",(str(i),str(i),i,d.month(now),now))
@@ -566,6 +580,7 @@ def carriers():
     print('PASS: carrier quotas, default reuse, replacement, repair and drain')
 
 if __name__=='__main__':
+    legacy_lines()
     carriers()
     with tempfile.TemporaryDirectory() as tmp:
         archive(Path(tmp))
