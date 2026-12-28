@@ -153,6 +153,19 @@ expiry=d.expiry
 def estimated_expiry(joined):
     return expiry(joined).strftime('%Y-%m-%d %H:%M') if joined else '—'
 
+def synced_expiries(db,inventory):
+    if not inventory:return {}
+    unique={r[0] for r in db.execute("SELECT ip FROM nodes WHERE phase!='retired' GROUP BY ip HAVING COUNT(*)=1")}
+    counts=collections.Counter(row[1] for row in inventory)
+    dates={}
+    for row in inventory:
+        ip=row[1]
+        if not ip or ip not in unique or counts[ip]!=1 or len(row)!=5:continue
+        try:date=dt.datetime.strptime(row[4],'%Y-%m-%d %H:%M:%S')
+        except (TypeError,ValueError):continue
+        dates[ip]=date.strftime('%Y-%m-%d %H:%M:%S')
+    return dates
+
 def archive_expired(db,cfg,now):
     candidates=db.execute("""SELECT id,ip,seen,joined FROM nodes
         WHERE phase='waiting' AND rid IS NULL AND old_ip IS NULL AND joined>0
@@ -440,7 +453,10 @@ def make_app(root,auth,pin):
                 WHEN phase IN ('live','adding') THEN CASE carrier WHEN '电信' THEN 1 WHEN '联通' THEN 2 WHEN '移动' THEN 3 ELSE 4 END
                 ELSE 5 END,'''+order
             args.extend([cutoff,cycle,now,cycle])
+        dates=synced_expiries(db,get(9,{}).get('rows',[]))
         for r in db.execute('SELECT * FROM nodes'+cond+' ORDER BY '+order+' LIMIT 50 OFFSET ?',args+[(page-1)*50]):
+            expires=dates.get(r['ip']) if r['phase']!='retired' else None
+            if not expires:expires=estimated_expiry(r['joined'])+' 估' if r['joined'] else '—'
             age=now-r['seen']
             used=r['used']/d.GB if r['cycle']==cycle else None
             hard=195 if r['guard195'] else 190
@@ -453,7 +469,7 @@ def make_app(root,auth,pin):
             elif r['phase']=='live' and now-r['checked']>150:phase='巡检过期'
             if r['net']=='bad' and r['phase']=='waiting':phase='等待换 IP'
             rows.append(dict(hard=hard,exit_gb=r['exit_gb'],exited=exited,shutdown_at=r['reached_at']+duration if r['reached_at'] and exited else None,
-                        ny_until=r['ny_until'] if r['ny']=='running' and r['net']!='bad' and used is not None and not exited else 0,net=r['net'],id=r['id'],ip=r['ip'],expires=estimated_expiry(r['joined']),online=age<180,age=age,used=used,
+                        ny_until=r['ny_until'] if r['ny']=='running' and r['net']!='bad' and used is not None and not exited else 0,net=r['net'],id=r['id'],ip=r['ip'],expires=expires,online=age<180,age=age,used=used,
                         left=None if used is None else max(0,hard-used),phase=phase,carrier=('—' if r['phase']=='waiting' else r['carrier']+(' + 默认' if r['alias_id'] else '')),note=r['note'],ny=NY_LABEL.get(r['ny'],'未知'),bbr=r['bbr']))
         cfg=get(2,{})
         return dict(carrier_gb=carrier_usage(db,now) if cfg.get('lines') and cfg.get('limit') else None,traffic=forecast,usable=forecast["usable"],remaining=forecast["remaining"],rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,

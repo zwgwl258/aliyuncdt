@@ -361,6 +361,8 @@ def overview_test():
           ['i-b','b','运行中','','2027-01-01 00:00:00'],
           ['i-c','c','已停止','','2027-01-08 00:00:01'],
           ['i-d','d','运行中'],['i-e','e','运行中'],['i-f','e','运行中'],['i-g','','停止中']]
+    assert hub.synced_expiries(db,rows+[rows[1],['i-x','c','运行中','','错误']])=={'a':rows[0][4]}
+    assert hub.synced_expiries(db,[rows[0][:3],rows[1][:4]+['无效']])=={}
     details,counts=hub.instance_overview(db,rows,now)
     assert [r[2] for r in details]==['online','offline','offline','missing','conflict','conflict','noip']
     assert counts['offline']==counts['soon']==counts['expired']==counts['missing']==1
