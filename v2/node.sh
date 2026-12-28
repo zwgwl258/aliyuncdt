@@ -64,7 +64,7 @@ if [[ ${1:-} == --upgrade ]]; then
     upgrade=1
     [[ -s /etc/cdt-node.json && -s /var/lib/cdt-node/state.json && -x /usr/local/sbin/cdt-node && -f /etc/systemd/system/cdt-node.service ]] || { echo '未发现完整 V2 节点'; exit 1; }
     case "$(sha256sum /usr/local/sbin/cdt-node | cut -d' ' -f1)" in
-        228f2bbe76978f7151ba3c64595f843a8d88755985652c1b7fdbdfb6ac7023f1)
+        d304667038fb0a135abd0440c5a9f0b40415285dda2226e0f429e1a133c734cc)
             enable_node_swap || echo 'Swap 配置未完成，请检查磁盘和系统支持；节点服务继续运行'
             exit 0 ;;
         c132151b1f61bbd507bd291b1a0cf1629c87babc449804222e867db8625f59d9|69ae84d9b2af61f532a4a6d7a2f74c50fcd5cc90e00011286cf0ac7458c65a06|4a0ee44afc982da40a507966a8527a63f06d08fefa799f6779f79efa8036608a|297918aeb29c2695efb28c57d6cadb07268a8e51b20c782ccd50c07871437572|b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|64887d6bdc34eb78017b5c11a3cb15fc96c9f15bfa43f808885b1836f34660f5|6e0a74f62cba993602c4cb895257fcc212a3930ac4a2509f4b6bc88c5d851b6c|96a476747f97108b9aa4005826eb1a84aeccaacc322a69a951592059c85f7d56|3acabce8664bcb7cb06542219ada72a757d2a0b7d1512b6d71c051225ccb8b17|486198c9e50b593369039035574b522cbdb3a39e4825275306a6d90121575134|36f71dfae2502371c184dc80ba9f4d1d69f88cf6b0228f103e4b0d1a5a88a092|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
@@ -184,8 +184,7 @@ def notify_limit(c,cycle,used):
     try:
         worker=threading.Thread(target=send,daemon=True)
         worker.start()
-        if used<HARD:worker.join(timeout=1)
-    except RuntimeError:pass
+    except Exception:pass
 
 def hard_stop(cycle,c=None):
     # Stop only the managed service; no DNS, manager or remote shell dependency.
@@ -229,13 +228,17 @@ def shutdown_request():
     try:sp.run(['/usr/bin/systemctl','--no-block','poweroff'],timeout=3,check=True)
     except (OSError,sp.SubprocessError):pass
 
-def shutdown(s,reason):
+def shutdown(s,reason,limit_config=None):
     print('请求关机：',reason,flush=True)
     s['dns']='请求关机：'+reason+'；'+s['dns']
     try:
         save(STATE,s)
     except OSError as e:
         print('关机前保存失败',e)
+    if limit_config:
+        shutdown_request()
+        try:notify_limit(limit_config,s['month'],s['used'])
+        except Exception:pass
     while True:
         try:
             sp.run(['/usr/bin/systemctl','--no-block','poweroff'],timeout=5,check=True)
@@ -523,8 +526,7 @@ def run(c,s):
             if s['used']>=HARD:hard_stop(s['month'],c)
             if s['start'] is None and health.get('exit_cycle')==s['month']:s['start']=s['at']
             if due(s,time.time()):
-                notify_limit(c,s['month'],s['used'])
-                shutdown(s,f'退出解析已满{interval}分钟')
+                shutdown(s,f'退出解析已满{interval}分钟',c)
             if failed.is_set():shutdown(s,'DNS 或 NY 安全保护')
             stamp=time.monotonic()
             if (stamp-health['tick']>90 or (thread and not thread.is_alive())) and health['offline_since'] is None:
