@@ -25,7 +25,7 @@ install_deps() (
     if [[ $pm == apt-get ]]; then
         export DEBIAN_FRONTEND=noninteractive
         apt-get update
-        apt-get install -y python3 python3-aiohttp python3-jinja2 ca-certificates openssl wget util-linux passwd
+        apt-get install -y python3 python3-aiohttp python3-jinja2 python3-cryptography ca-certificates openssl wget util-linux passwd
     else
         "$pm" install -y python3 ca-certificates openssl wget util-linux shadow-utils
     fi
@@ -70,7 +70,7 @@ print(ip)
 CHECK
 )
 echo "管理端公网 IPv4：$public_ip"
-src=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/7bb7bb7ebfdd6f3a79bb4abb974c0b84c6aa9d94/v2
+src=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/6bda0c0a6ab4d7b86534f771d4770449e9f3409b/v2
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 (
@@ -79,12 +79,12 @@ trap 'rm -rf -- "$tmp"' EXIT
         wget -qO "$f" "$src/$f"
     done
     sha256sum -c - <<'HASHES'
-910b889437b937294d4646669e889f5b40a91a6409707cd4fb558426cba01a18  reseller.py
-f6dc7787850f44b0d599dfb94a03e06b47dd9e9cc0824f08b67cc1f81ef4e7af  hub.py
+5d5dad2b9835c7152b72cea62c238721b4a4d871a821224e4bbb95ac14fb9c58  reseller.py
+4bb99b95b5c398cbf10fdd00206a4ef6eaaf117d05f58dcf91d4f97b9a6d1d01  hub.py
 058b9541fa546cf243e354b92dbdf696a17edf69e0cbb7d2b9c5a6780b49156e  dispatch.py
 6b1a569599c7765dfe7ad1946b7b29754f443e32626e54a30ca25deb265bb4ec  dnspod.py
-b7932f38c68a0f901c55b8744d54faf6bbc8364caf653dfa770212fec48a0ac5  panel.js
-a2d68accbf8b5041da3042f3c3b31672369b185f79d99a476767fd9602ded6dd  panel.html
+92324d073491e15be555c9b0a3fba97cd3d169a5273613f30be7abfee7f3c097  panel.js
+1ba9e038081b0c3578c9638f325a9296403e2fd5606963c62a231d982b911215  panel.html
 HASHES
 )
 if [[ $pm != apt-get ]]; then
@@ -92,7 +92,7 @@ if [[ $pm != apt-get ]]; then
     (
         umask 022
         "$py" -m venv /opt/cdt-hub/venv
-        /opt/cdt-hub/venv/bin/python -m pip install --disable-pip-version-check 'aiohttp>=3.8,<4' 'Jinja2>=3.1,<4'
+        /opt/cdt-hub/venv/bin/python -m pip install --disable-pip-version-check 'aiohttp>=3.8,<4' 'Jinja2>=3.1,<4' cryptography
     )
     py=/opt/cdt-hub/venv/bin/python
 fi
