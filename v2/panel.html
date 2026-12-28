@@ -57,7 +57,18 @@
 .agentTop form{margin-left:auto}
 .agentTop button{padding:8px 14px}
 #accountBox .grid{margin-top:16px}
-</style><script src="/panel-script?v=11" defer></script></head><body>
+#instances tr[hidden]{display:none}
+.instanceState{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:99px;background:#edf2f6;color:#536779;font-size:13px;font-weight:600}
+.instanceState:before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.instanceState.on{background:#dcfce7;color:#15803d}
+.instanceState.off{background:#fee2e2;color:#b91c1c}
+.instanceState.wait{background:#fff1d9;color:#a75000}
+#instancePager{justify-content:flex-end;gap:6px;padding:14px}
+#instancePager button{min-width:34px;padding:6px 10px;background:white;border:1px solid #d8e1ea;border-radius:6px;color:#19364b}
+#instancePager button[aria-current],#instancePager .allRows{background:#6176eb;border-color:#6176eb;color:white}
+#instancePager .allRows{margin-left:8px}
+#instancePager small{margin-right:auto}
+</style><script src="/panel-script?v=12" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -112,7 +123,11 @@
 <div class="cards"><div>实例总数<b>{{items|length}}</b></div><div>运行中<b>{{running}}</b></div><div>已关机<b>{{stopped}}</b></div><div>其他状态<b>{{items|length-running-stopped}}</b></div></div>
 <div class="box panel"><div class="line tools"><input id="findInstance" placeholder="搜索实例 ID 或公网 IP"><small>{{stamp or '尚未同步'}} · 北京时间</small></div>
 <div class="scroll"><table><thead><tr>{% for label in ['实例 ID','公网 IP','运行状态'] %}<th>{{label}}</th>{% endfor %}</tr></thead>
-<tbody id="instances">{% for row in items %}<tr>{% for value in row[:3] %}<td>{{value or '—'}}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div></div>
+<tbody id="instances">{% for row in items %}
+<tr{% if loop.index>20 %} hidden{% endif %}><td>{{row[0]}}</td><td>{{row[1] or '—'}}</td>
+<td><span class="instanceState {{'on' if row[2]=='运行中' else 'off' if row[2] in ('已停止','已关机') else 'wait' if row[2] in ('启动中','停止中','开机中','关机中','重启中') else ''}}">{{row[2] or '未知'}}</span></td></tr>
+{% endfor %}</tbody></table></div>
+<div class="line" id="instancePager" role="navigation" aria-label="实例分页"></div></div>
 {% elif view=='compare' %}
 <section class="box"><h1>批量 IP 核对</h1>
 <p>粘贴公网 IPv4 列表或含 IP 的文本。仅在浏览器内比对当前未归档节点，不会修改节点。换过 IP 的机器请使用新地址。</p>

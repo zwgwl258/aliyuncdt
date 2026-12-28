@@ -215,10 +215,48 @@ if(el('accountOpen')){
   box.onclose=()=>box.querySelector('form').reset();
 }
 if(el('syncBusy'))setTimeout(()=>location.reload(),5000);
-if(el('findInstance'))el('findInstance').oninput=e=>{
-  const q=e.target.value.trim().toLowerCase();
-  for(const row of el('instances').rows)row.hidden=![row.cells[0],row.cells[1]].some(c=>c.textContent.toLowerCase().includes(q));
-};
+if(el('findInstance')){
+  const search=el('findInstance'),pager=el('instancePager'),rows=Array.from(el('instances').rows);
+  let page=1,all=false;
+  function renderInstances(){
+    const q=search.value.trim().toLowerCase();
+    const matches=rows.filter(row=>[row.cells[0],row.cells[1]].some(c=>c.textContent.toLowerCase().includes(q)));
+    const count=matches.length,pages=Math.max(1,Math.ceil(count/20));
+    page=Math.min(page,pages);
+    for(const row of rows)row.hidden=true;
+    for(const row of (all?matches:matches.slice((page-1)*20,page*20)))row.hidden=false;
+    const info=document.createElement('small');
+    info.textContent=count?'共 '+count+' 台'+(all?'':' · 第 '+page+' / '+pages+' 页'):'没有匹配的实例';
+    pager.replaceChildren(info);
+    function button(label,target,disabled=false){
+      const btn=document.createElement('button');
+      btn.type='button';btn.textContent=label;btn.disabled=disabled;
+      btn.onclick=()=>{
+        if(target===null)all=!all;
+        else page=target;
+        renderInstances();
+        search.scrollIntoView({block:'center'});
+      };
+      pager.append(btn);
+      return btn;
+    }
+    if(!all){
+      button('上一页',page-1,page===1);
+      let last=0;
+      for(let i=1;i<=pages;i++){
+        if(i!==1 && i!==pages && Math.abs(page-i)>1 && !(page===1&&i===3) && !(page===pages&&i===pages-2))continue;
+        if(i-last>1)pager.append(' … ');
+        const btn=button(String(i),i);
+        if(i===page)btn.setAttribute('aria-current','page');
+        last=i;
+      }
+      button('下一页',page+1,page===pages);
+    }
+    if(count>20)button(all?'恢复分页':'显示全部 ('+count+')',null).className='allRows';
+  }
+  search.oninput=()=>{page=1;all=false;renderInstances()};
+  renderInstances();
+}
 
 if(el('autoSync')&&!el('syncBusy'))setInterval(()=>{
   if(!document.hidden&&!el('accountBox').open&&!el('findInstance').value)location.reload();
