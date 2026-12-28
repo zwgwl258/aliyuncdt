@@ -197,8 +197,8 @@ def archive_expired(db,cfg,now):
 ROOT=Path('/var/lib/cdt-hub')
 HERE=Path(__file__).resolve().parent
 TEMPLATE=Environment(loader=FileSystemLoader(HERE),autoescape=True).get_template('panel.html')
-NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/efba8735a09a5dc422cb5cfe438330bd6eb4b532/v2/node.sh'
-DIGEST='1a6a9e3cc26a60c29710e0f61e7d05c3695be5c7c43b047580db112c76aacc0d'
+NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/fb496f72cdf9fe948694aced324a30a5ce3625b2/v2/node.sh'
+DIGEST='7a9502679f537886b6e4245736c18064f6b5353df55d08d39c5c3d68c25144c8'
 PHASE={'waiting':'候补','live':'已解析','adding':'加入中','removing':'退出中','retired':'已归档'}
 
 NY_LABEL={'legacy':'待升级','absent':'未安装','installing':'安装中','ready':'已就绪','running':'运行中','error':'异常'}

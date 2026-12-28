@@ -59,6 +59,11 @@ def node_guard(root):
             try:ns['hard_stop']('2027-01',{'token':'test'})
             except InterruptedError:pass
         assert events[:2]==['poweroff','notify'] and events.count('poweroff')>=2
+        events.clear()
+        with patch.dict(ns,notify_limit=fail_notice):
+            try:ns['shutdown'](dict(state(),dns=''), 'timer', {'token':'test'})
+            except InterruptedError:pass
+        assert events[:3]==['poweroff','notify','poweroff']
     from unittest.mock import Mock
     health=dict(offline_minutes=30,minutes=30,offline_since=None)
     wake=Mock()
