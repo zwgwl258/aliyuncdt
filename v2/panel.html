@@ -68,7 +68,21 @@
 #instancePager button[aria-current],#instancePager .allRows{background:#6176eb;border-color:#6176eb;color:white}
 #instancePager .allRows{margin-left:8px}
 #instancePager small{margin-right:auto}
-</style><script src="/panel-script?v=12" defer></script></head><body>
+#fleetStats button{background:white;color:#52697c;border:1px solid #dae4ed;text-align:left;padding:11px 15px;border-radius:12px;font-weight:500}
+#fleetStats button:hover,#fleetStats button[aria-pressed=true]{filter:none;border-color:#098575;background:#eefbf8}
+#fleetStats b{font-variant-numeric:tabular-nums}
+#fleetStats [data-mode=running] b{color:#008470}
+#fleetStats [data-mode=soon] b,#fleetStats [data-mode=missing] b{color:#ad5c00}
+#fleetStats [data-mode=offline] b{color:#bd3737}
+#fleetTools{justify-content:flex-start;gap:8px;padding:12px}
+#fleetTools input{flex:1;min-width:165px}
+#fleetTools select,#fleetTools button,#fleetTools input{font-size:13px;padding:9px}
+#instances td{font-size:13px;padding:11px 9px}
+#instances td:nth-child(2){font-family:monospace;font-size:14px}
+#instances [data-expiry=soon] td:last-child{color:#aa5900;font-weight:600}
+#instances [data-expiry=expired] td:last-child{color:#bd3737}
+#fleetStamp{display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;padding:0 14px 10px;color:#5d7485}
+</style><script src="/panel-script?v=13" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -120,13 +134,24 @@
 {% if not saved %}<button class="alt" name="action" value="once">仅同步一次</button>{% endif %}
 {% if saved %}<button class="alt" name="action" value="clear" formnovalidate>停止并清除凭据</button>{% endif %}
 </form></dialog>
-<div class="cards"><div>实例总数<b>{{items|length}}</b></div><div>运行中<b>{{running}}</b></div><div>已关机<b>{{stopped}}</b></div><div>其他状态<b>{{items|length-running-stopped}}</b></div></div>
-<div class="box panel"><div class="line tools"><input id="findInstance" placeholder="搜索实例 ID 或公网 IP"><small>{{stamp or '尚未同步'}} · 北京时间</small></div>
-<div class="scroll"><table><thead><tr>{% for label in ['实例 ID','公网 IP','运行状态','开通时间','到期时间'] %}<th>{{label}}</th>{% endfor %}</tr></thead>
-<tbody id="instances">{% for row in items %}
-<tr{% if loop.index>20 %} hidden{% endif %}><td>{{row[0]}}</td><td>{{row[1] or '—'}}</td>
-<td><span class="instanceState {{'on' if row[2]=='运行中' else 'off' if row[2] in ('已停止','已关机') else 'wait' if row[2] in ('启动中','停止中','开机中','关机中','重启中') else ''}}">{{row[2] or '未知'}}</span></td>
-<td>{{row[3] if row|length==5 and row[3] else '—'}}</td><td>{{row[4] if row|length==5 and row[4] else '—'}}</td></tr>
+<div class="cards" id="fleetStats">
+{% for key,title in [('total','实例总数'),('running','运行中'),('stopped','已关机'),('soon','7 天内到期'),('missing','运行中 · 未匹配'),('offline','运行中 · 探针失联')] %}
+<button type="button" data-mode="{{key}}">{{title}}<b>{{counts[key]}}</b></button>
+{% endfor %}</div>
+<div class="box panel"><div class="line tools" id="fleetTools">
+<input id="findInstance" placeholder="实例 ID / 公网 IP / #节点" aria-label="搜索实例">
+<select id="powerFilter" aria-label="电源状态"><option value="">全部状态</option><option value="running">运行中</option><option value="stopped">已关机</option><option value="other">其他状态</option></select>
+<select id="probeFilter" aria-label="CDT 匹配"><option value="">全部探针</option>{% for key,title in [('online','在线'),('offline','失联'),('missing','未匹配'),('conflict','IP 冲突'),('noip','无公网 IP')] %}<option value="{{key}}">{{title}}</option>{% endfor %}</select>
+<select id="expiryFilter" aria-label="到期筛选"><option value="">全部期限</option><option value="soon">7 天内到期</option><option value="expired">已到期</option><option value="later">超过 7 天</option><option value="unknown">时间未知</option></select>
+<select id="sortInstances" aria-label="时间排序"><option value="">平台顺序</option><option value="end">最早到期</option><option value="latest">最晚到期</option><option value="new">最新开通</option><option value="old">最早开通</option></select>
+<button class="alt" id="resetInstances">重置</button><button id="copyFiltered">复制筛选 IP</button></div>
+<small id="fleetStamp"><span>上次成功同步：{{stamp or '暂无'}} · 北京时间</span><span id="copyInfo" role="status">按公网 IP 核对 CDT，未匹配不代表未安装。仅供查看。</span></small>
+<div class="scroll"><table><thead><tr>{% for label in ['实例 ID','公网 IP','运行状态','CDT 探针','开通时间','到期时间','剩余时间'] %}<th>{{label}}</th>{% endfor %}</tr></thead>
+<tbody id="instances">{% for row,state,probe,label,expiry,remaining in details %}
+<tr data-power="{{state}}" data-probe="{{probe}}" data-expiry="{{expiry}}"{% if loop.index>20 %} hidden{% endif %}><td>{{row[0]}}</td><td>{{row[1] or '—'}}</td>
+<td><span class="instanceState {{'on' if state=='running' else 'off' if state=='stopped' else 'wait' if row[2] in ('启动中','停止中','开机中','关机中','重启中') else ''}}">{{row[2] or '未知'}}</span></td>
+<td class="{{'green' if probe=='online' else 'red' if probe=='conflict' or (probe=='offline' and state=='running') else 'orange' if probe=='missing' and state=='running' else ''}}">{{label if label!='—' else ''}} {{dict(online='在线',offline='失联',missing='未匹配',conflict='IP 冲突',noip='无公网 IP')[probe]}}</td>
+<td>{{row[3] if row|length==5 and row[3] else '—'}}</td><td>{{row[4] if row|length==5 and row[4] else '—'}}</td><td>{{remaining}}</td></tr>
 {% endfor %}</tbody></table></div>
 <div class="line" id="instancePager" role="navigation" aria-label="实例分页"></div></div>
 {% elif view=='compare' %}

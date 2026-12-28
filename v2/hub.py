@@ -243,6 +243,41 @@ def carrier_usage(db,now):
         amounts[line]=total/d.GB
     return amounts
 
+def instance_overview(db,rows,now):
+    nodes=collections.defaultdict(list)
+    for n in db.execute("SELECT ip,id,seen FROM nodes WHERE phase!='retired'"):
+        nodes[n['ip']].append(n)
+    ip_count=collections.Counter(r[1] for r in rows)
+    counts=collections.Counter(total=len(rows))
+    details=[]
+    for row in rows:
+        ip=row[1]
+        state='running' if row[2]=='运行中' else 'stopped' if row[2] in ('已停止','已关机') else 'other'
+        counts[state]+=1
+        matches=nodes.get(ip,[])
+        label='—'
+        if not ip:probe='noip'
+        elif ip_count[ip]>1 or len(matches)>1:probe='conflict'
+        elif not matches:probe='missing'
+        else:
+            label='#'+str(matches[0]['id'])
+            probe='online' if now-matches[0]['seen']<180 else 'offline'
+        if state=='running':counts[probe]+=1
+        expiry='unknown'
+        remaining='—'
+        if len(row)==5 and row[4]:
+            try:
+                seconds=int(dt.datetime.strptime(row[4],'%Y-%m-%d %H:%M:%S').replace(tzinfo=d.TZ).timestamp())-now
+                if seconds<=0:expiry,remaining='expired','已到期'
+                else:
+                    expiry='soon' if seconds<=604800 else 'later'
+                    days,hours=divmod(seconds//3600,24)
+                    remaining=f'{days}天 {hours}小时' if days else (f'{hours}小时' if hours else '不足1小时')
+            except (ValueError,TypeError,OverflowError,OSError):pass
+        counts[expiry]+=1
+        details.append((row,state,probe,label,expiry,remaining))
+    return details,counts
+
 def make_app(root,auth,pin):
     path=root/'pool.sqlite'
     db=d.connect(path)
@@ -424,8 +459,8 @@ def make_app(root,auth,pin):
             saved=get(10,None)
             last_sync=get(9,{})
             rows=last_sync.get('rows',[])
-            return html(view=view,csrf=sess[1],items=rows,stamp=last_sync.get('stamp'),
-                running=sum(r[2]=='运行中' for r in rows),stopped=sum(r[2] in ('已停止','已关机') for r in rows),
+            details,counts=instance_overview(db,rows,int(time.time()))
+            return html(view=view,csrf=sess[1],details=details,counts=counts,stamp=last_sync.get('stamp'),
                 saved=bool(saved),paused=bool(saved and saved["paused"]),busy=bool(sync_task and not sync_task.done()),error=sync_error)
         if view=='ny':
             settings=get(3,{})

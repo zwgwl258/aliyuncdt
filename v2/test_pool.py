@@ -351,6 +351,23 @@ async def proxy(root):
         await login(direct)
     print('PASS: BaoTa origin, session invalidation, persistence, removal and direct login')
 
+def overview_test():
+    db=d.connect(':memory:')
+    d.init(db)
+    now=int(d.dt.datetime(2027,1,1,tzinfo=d.TZ).timestamp())
+    for ip,age in [('a',179),('b',180),('c',500)]:
+        db.execute("INSERT INTO nodes(ip,token,used,cycle,seen) VALUES(?,?,0,'m',?)",(ip,ip,now-age))
+    rows=[['i-a','a','运行中','','2027-01-08 00:00:00'],
+          ['i-b','b','运行中','','2027-01-01 00:00:00'],
+          ['i-c','c','已停止','','2027-01-08 00:00:01'],
+          ['i-d','d','运行中'],['i-e','e','运行中'],['i-f','e','运行中'],['i-g','','停止中']]
+    details,counts=hub.instance_overview(db,rows,now)
+    assert [r[2] for r in details]==['online','offline','offline','missing','conflict','conflict','noip']
+    assert counts['offline']==counts['soon']==counts['expired']==counts['missing']==1
+    assert counts['running']==5 and counts['stopped']==1 and counts['other']==1
+    db.close()
+    print('PASS: reseller matching, conflicts, offline, expiry and old records')
+
 async def inventory_http():
     from aiohttp import web
     upstream=web.Application()
@@ -716,5 +733,6 @@ if __name__=='__main__':
         fleet(Path(tmp))
         asyncio.run(proxy(Path(tmp)/'proxy'))
         asyncio.run(autosync(Path(tmp)/'auto'))
+        overview_test()
         asyncio.run(inventory_http())
         asyncio.run(panel(Path(tmp)))

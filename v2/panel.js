@@ -216,15 +216,42 @@ if(el('accountOpen')){
 }
 if(el('syncBusy'))setTimeout(()=>location.reload(),5000);
 if(el('findInstance')){
-  const search=el('findInstance'),pager=el('instancePager'),rows=Array.from(el('instances').rows);
-  let page=1,all=false;
-  function renderInstances(){
+  const search=el('findInstance'),pager=el('instancePager'),body=el('instances');
+  const rows=Array.from(body.rows),power=el('powerFilter'),probe=el('probeFilter'),expiry=el('expiryFilter'),sort=el('sortInstances');
+  const cards=el('fleetStats').querySelectorAll('button'),copy=el('copyFiltered'),notice=el('copyInfo'),hint=notice.textContent;
+  const presets={total:['','',''],running:['running','',''],stopped:['stopped','',''],soon:['','','soon'],missing:['running','missing',''],offline:['running','offline','']};
+  let page=1,all=false,matches=[],ips=[];
+  try{
+    const prev=JSON.parse(sessionStorage.getItem('cdt.reseller.view'));
+    sessionStorage.removeItem('cdt.reseller.view');
+    if(prev&&Date.now()-prev.time<60000){
+      [power.value,probe.value,expiry.value,sort.value,page,all]=prev.values;
+    }
+  }catch{}
+  function filterInstances(){
     const q=search.value.trim().toLowerCase();
-    const matches=rows.filter(row=>[row.cells[0],row.cells[1]].some(c=>c.textContent.toLowerCase().includes(q)));
+    for(const btn of cards)btn.setAttribute('aria-pressed',String(!q&&presets[btn.dataset.mode].join()===[power.value,probe.value,expiry.value].join()));
+    matches=rows.filter(r=>(!power.value||power.value===r.dataset.power)&&(!probe.value||probe.value===r.dataset.probe)&&
+      (!expiry.value||expiry.value===r.dataset.expiry)&&(!q||[0,1,3].some(i=>r.cells[i].textContent.toLowerCase().includes(q))));
+    if(sort.value){
+      const col=['old','new'].includes(sort.value)?4:5,dir=['latest','new'].includes(sort.value)?-1:1;
+      matches.sort((a,b)=>{
+        const x=a.cells[col].textContent,y=b.cells[col].textContent;
+        return x===y?0:x==='—'?1:y==='—'?-1:dir*x.localeCompare(y);
+      });
+    }
+    ips=[...new Set(matches.map(r=>r.cells[1].textContent).filter(ip=>ip!=='—'))];
+    notice.textContent=hint;
+    copy.disabled=!ips.length;
+    copy.textContent='复制筛选 IP ('+ips.length+')';
+    renderInstances();
+  }
+  function renderInstances(){
     const count=matches.length,pages=Math.max(1,Math.ceil(count/20));
     page=Math.min(page,pages);
-    for(const row of rows)row.hidden=true;
-    for(const row of (all?matches:matches.slice((page-1)*20,page*20)))row.hidden=false;
+    const visible=all?matches:matches.slice((page-1)*20,page*20);
+    for(const row of visible)row.hidden=false;
+    body.replaceChildren(...visible);
     const info=document.createElement('small');
     info.textContent=count?'共 '+count+' 台'+(all?'':' · 第 '+page+' / '+pages+' 页'):'没有匹配的实例';
     pager.replaceChildren(info);
@@ -254,10 +281,25 @@ if(el('findInstance')){
     }
     if(count>20)button(all?'恢复分页':'显示全部 ('+count+')',null).className='allRows';
   }
-  search.oninput=()=>{page=1;all=false;renderInstances()};
-  renderInstances();
+  function resetPage(){page=1;all=false;filterInstances()}
+  function preset(mode){
+    [power.value,probe.value,expiry.value]=presets[mode];
+    search.value='';sort.value=mode==='soon'?'end':'';
+    resetPage();
+  }
+  for(const btn of cards)btn.onclick=()=>preset(btn.dataset.mode);
+  el('resetInstances').onclick=()=>preset('total');
+  search.oninput=resetPage;
+  for(const select of [power,probe,expiry,sort])select.onchange=resetPage;
+  copy.onclick=async()=>{
+    const list=ips;
+    try{await navigator.clipboard.writeText(list.join('\n'));notice.textContent='已复制全部匹配页的 '+list.length+' 个公网 IP（已去重）'}
+    catch{notice.textContent='复制失败，请检查浏览器剪贴板权限。'}
+  };
+  filterInstances();
+  if(el('autoSync')&&!el('syncBusy'))setInterval(()=>{
+    if(document.hidden||el('accountBox').open||search.value)return;
+    try{sessionStorage.setItem('cdt.reseller.view',JSON.stringify({time:Date.now(),values:[power.value,probe.value,expiry.value,sort.value,page,all]}))}catch{return}
+    location.reload();
+  },300000);
 }
-
-if(el('autoSync')&&!el('syncBusy'))setInterval(()=>{
-  if(!document.hidden&&!el('accountBox').open&&!el('findInstance').value)location.reload();
-},300000);
