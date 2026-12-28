@@ -31,13 +31,13 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/b19ee01ed5943f68cca79052a9bbe1719a0ee770/v2/upgrade-ny.sh && echo "8f2a32ed558ee3c6bb2f820ebe667b2a57a5f43c30c3a8c46587bfc190396212  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/7dcdb5451721d32ea2833a6a8421d14e4af93ad2/v2/upgrade-ny.sh && echo "347204e18f0815fa332607d8629278584b04ba6a356a95659a8d4926bd01b9da  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/fb496f72cdf9fe948694aced324a30a5ce3625b2/v2/node.sh && echo "7a9502679f537886b6e4245736c18064f6b5353df55d08d39c5c3d68c25144c8  $f" | sha256sum -c - && bash "$f" --upgrade)
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/aaf4f30accc9eb285a3b3d0117d7ebf10681f97b/v2/node.sh && echo "9276201d84b972d7953065cf7f9a72074a8b429a27fe1988bc23a19a681a0963  $f" | sha256sum -c - && bash "$f" --upgrade)
 ```
 
 3. **先升级节点，再启用 NY**。在管理端「NY 后端」粘贴官方 rel_nodeclient 安装命令（-t UUID，-u HTTPS 面板地址），勾选启用并保存。仅提取经校验的参数，不执行网页输入的 Shell，不回显令牌。所有参与调度的节点共用该 NY 身份，请确认服务端支持并发连接。启用后旧节点、未完成安装或异常的节点将退出解析，已有业务请安排维护窗口。
@@ -58,7 +58,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/b19ee01ed5943f68cca79052a9bbe1719a0ee770/v2/manager.sh && echo "01d816bd82248aebe4566a7cd23af4c00e790e33f02be4bc4f3a35a0b4c0c119  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/7dcdb5451721d32ea2833a6a8421d14e4af93ad2/v2/manager.sh && echo "01d816bd82248aebe4566a7cd23af4c00e790e33f02be4bc4f3a35a0b4c0c119  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
@@ -188,3 +188,7 @@ systemctl disable --now cdt-node
 ## 跨月自动开机
 
 先升级管理端和在线节点。保存代理商账号并同步，核对代理商 → 跨月自动开机名单，再启用（默认关闭）。唯一匹配且未到期的关机节点，本月本地达标并有平台非零用量时自动加入；仅平台达到 190 GB 或跨月后才补查的记录需人工确认。无法从流量推断是否人工停机，人工停机请手动排除（按月生效）。每批可核对 100 台。新月连续两次同步归零且不再超限，每轮最多启动 10 台。开机可能产生费用。退解析流量倒计时结束和 195 GB 硬保护均先提交关机，再尝试上报。请求结果不明请人工核实。
+
+## 节点自动更新
+
+旧节点需手动升级一次。cdt-update.timer 每 30 分钟加 0～5 分钟随机延迟检查。仅在候补、未解析、NY 未运行、未进入保护时更新。下载固定仓库 main/v2/node.sh，匹配管理端固定摘要且 NODE_BUILD 递增时仅替换内嵌 Python 主程序，不执行下载的安装脚本。启动检查失败尝试恢复 /usr/local/sbin/.cdt-node.previous。发布新节点程序必须递增 NODE_BUILD、更新安装器哈希及管理端固定摘要。系统服务文件或依赖变化仍需手动升级。查看日志：journalctl -u cdt-update；暂停：systemctl disable --now cdt-update.timer。
