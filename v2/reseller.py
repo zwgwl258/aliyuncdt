@@ -1,76 +1,52 @@
-"""Isolated read-only browser job. Read credentials from stdin; output allowlisted inventory only."""
-import json, os, re, sys, tempfile
-from urllib.parse import urlsplit
+"""Read-only inventory. Every manual sync uses a new, short-lived session."""
+import ipaddress
+import re
+import aiohttp
 
 SITE='https://yoomiao.com'
+STATES={'running':'运行中','stopped':'已停止','starting':'启动中','stopping':'停止中'}
 
-def main():
-    from selenium import webdriver
-    from selenium.webdriver.chrome.service import Service
-    from selenium.webdriver.common.by import By
-    from selenium.webdriver.support.ui import WebDriverWait
-    user,pw=json.load(sys.stdin)
-    with tempfile.TemporaryDirectory() as home:
-        os.environ['HOME']=home
-        opts=webdriver.ChromeOptions()
-        opts.binary_location='/usr/bin/chromium'
-        for flag in ['--headless=new','--disable-dev-shm-usage','--disable-background-networking','--window-size=1600,960','--user-data-dir='+home+'/profile']:
-            opts.add_argument(flag)
-        opts.add_experimental_option('prefs',{'credentials_enable_service':False,'profile.password_manager_enabled':False,'download_restrictions':3})
-        with webdriver.Chrome(service=Service('/usr/bin/chromedriver'),options=opts) as driver:
-            driver.set_page_load_timeout(30)
-            wait=WebDriverWait(driver,18)
-            def trusted():
-                url=urlsplit(driver.current_url)
-                if (url.scheme,url.netloc)!=('https','yoomiao.com'):raise ValueError()
-            def visible(css):
-                return [x for x in driver.find_elements(By.CSS_SELECTOR,css) if x.is_displayed()]
-            driver.get(SITE+'/instances')
-            password,=wait.until(lambda _:visible('input[type=password]'))
-            trusted()
-            account,=visible('input[type=email],input[type=text],input:not([type])')
-            login,=[b for b in visible('button,input[type=submit]') if re.sub(r'\s+','',b.text or b.get_attribute('value') or '') in ('登录','登陆','立即登录')]
-            account.send_keys(user)
-            trusted()
-            password.send_keys(pw)
-            trusted()
-            login.click()
-            wait.until(lambda _:visible('a[href$="/instances"]') and not visible('input[type=password]'))
-            trusted()
-            driver.get(SITE+'/instances')
-            def read_page():
-                trusted()
-                return driver.execute_script("""
-                const t=[...document.querySelectorAll('table')].find(t=>t.innerText.includes('实例ID')&&t.innerText.includes('公网IP'));
-                if(!t)return [];
-                const h=[...t.querySelectorAll('thead th')].map(x=>x.innerText.replace(/\\s/g,''));
-                const find=r=>h.findIndex(x=>r.test(x));
-                const cols=[find(/实例ID/i),find(/公网IP/i),find(/状态/),find(/地域/),find(/到期时间/),find(/带宽/),find(/流量/)];
-                return [...t.querySelectorAll('tbody tr')].map(r=>cols.map(i=>(r.cells[i]?.innerText||'').trim().split('\\n')[0])).filter(r=>/^i-[a-z0-9]+$/i.test(r[0]));
-                """)
-            result={}
-            expected=None
-            while True:
-                rows=wait.until(lambda _:read_page())
-                for row in rows:
-                    if row[0] in result or len(result)>=10000:raise ValueError()
-                    result[row[0]]=row
-                if expected is None:
-                    text=driver.find_element(By.TAG_NAME,'body').text
-                    totals=re.findall(r'共\s*([0-9]+)\s*(?:条|台|个实例)',text)
-                    if len(totals)==1:expected=int(totals[0])
-                if expected and len(result)==expected:break
-                nexts=driver.execute_script('''return [...document.querySelectorAll('button,a,[role=button]')].filter(b=>b.getClientRects().length &&
-                    (/^(下一页|下页|›|»|>)$/.test(b.innerText.trim()) || /^(下一页|Next)$/.test(b.getAttribute('aria-label')||b.title||'')))''')
-                if not nexts:break
-                nxt,=nexts
-                if not nxt.is_enabled() or nxt.get_attribute('aria-disabled')=='true' or 'disabled' in (nxt.get_attribute('class') or ''):break
-                nxt.click()
-                wait.until(lambda _:any(x[0] not in result for x in read_page()))
-            if expected and expected!=len(result):raise ValueError()
-            print(json.dumps(list(result.values())))
+class SyncError(Exception):
+    pass
 
-if __name__=='__main__':
-    try:main()
-    except ImportError:sys.exit(2)
-    except Exception:sys.exit(1)
+async def request(session,method,path,**kwargs):
+    async with session.request(method,SITE+path,allow_redirects=False,**kwargs) as response:
+        if response.status!=200:
+            raise SyncError(('登录' if method=='POST' else '读取实例')+'失败：HTTP '+str(response.status))
+        result=await response.json()
+        if result.get('code')!=200:
+            raise SyncError('登录未通过，请核对账号密码或验证要求。' if method=='POST' else '实例列表请求未通过，请检查会话与读取权限。')
+        return result['data']
+
+async def inventory(account,password):
+    timeout=aiohttp.ClientTimeout(total=20)
+    async with aiohttp.ClientSession(timeout=timeout,trust_env=False) as session:
+        user=await request(session,'POST','/api/login',json={'username':account,'password':password})
+        if not isinstance(user,dict) or 'user_id' not in user:
+            raise SyncError('无法确认登录成功。')
+        rows={}
+        page=1
+        while True:
+            data=await request(session,'GET','/api/instances',params={
+                'page':page,'sort_column':'created_at','sort_order':'desc'})
+            if page==1:
+                total,pages=data['total'],data['pages']
+                if not (type(total) is int and type(pages) is int and 0<=total<=10000 and
+                        (1<=pages<=total if total else pages in (0,1))):
+                    raise SyncError('实例总数或分页信息不符合预期。')
+            if (data['page']!=page or data['total']!=total or data['pages']!=pages or
+                    not isinstance(data['items'],list) or (total and not data['items'])):
+                raise SyncError('同步期间分页发生变化，请重新同步。')
+            for item in data['items']:
+                key=item['instance_id']
+                if not re.fullmatch('i-[a-zA-Z0-9]{1,100}',key) or key in rows:
+                    raise SyncError('实例 ID 无效或重复，请重新同步。')
+                ip=item['public_ip']
+                ip=str(ipaddress.ip_address(ip)) if ip and ip not in ('-','—') else ''
+                state=item['status']
+                if not isinstance(state,str) or len(state)>40:raise SyncError('实例状态格式异常。')
+                rows[key]=[key,ip,STATES.get(state.lower(),state)]
+            if page>=pages:break
+            page+=1
+        if len(rows)!=total:raise SyncError('已读取数量与平台总数不符。')
+        return list(rows.values())

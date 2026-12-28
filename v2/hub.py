@@ -4,6 +4,7 @@ from pathlib import Path
 from aiohttp import web
 from jinja2 import Environment, FileSystemLoader
 import dispatch as d
+import reseller
 import dnspod
 
 def day_kind(day):
@@ -370,27 +371,15 @@ def make_app(root,auth,pin):
     sync_error=''
     async def sync_reseller(account,pw):
         nonlocal sync_error
-        proc=None
         try:
-            proc=await asyncio.create_subprocess_exec('/usr/bin/python3','-I','-B',str(HERE/'reseller.py'),
-                stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL,start_new_session=True)
-            output,_=await asyncio.wait_for(proc.communicate(json.dumps([account,pw]).encode()),240)
-            if proc.returncode==2:
-                sync_error='管理机缺少 python3-selenium。'
-                return
-            if proc.returncode:raise ValueError()
-            rows=json.loads(output)
-            if not rows or not all(len(r)==7 and all(isinstance(v,str) and len(v)<128 for v in r)
-                and re.fullmatch('i-[a-zA-Z0-9]+',r[0]) for r in rows):raise ValueError()
+            rows=await asyncio.wait_for(reseller.inventory(account,pw),240)
             put(9,dict(rows=rows,stamp=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S')))
+        except reseller.SyncError as exc:
+            sync_error=str(exc)+' 已保留上次结果。'
+        except asyncio.TimeoutError:
+            sync_error='代理商请求超时，已保留上次结果。'
         except Exception:
-            sync_error='同步失败，请检查登录、浏览器运行环境或页面布局。未替换上次结果。'
-        finally:
-            if proc and proc.returncode is None:
-                import signal
-                try:os.killpg(proc.pid,signal.SIGKILL)
-                except ProcessLookupError:pass
-                await proc.wait()
+            sync_error='连接失败或响应格式不符，已保留上次结果。'
     async def home(req):
         sess=session(req)
         if not sess:return html(changed=req.query.get('changed')=='1')

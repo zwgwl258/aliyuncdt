@@ -351,6 +351,33 @@ async def proxy(root):
         await login(direct)
     print('PASS: BaoTa origin, session invalidation, persistence, removal and direct login')
 
+async def inventory_http():
+    from aiohttp import web
+    upstream=web.Application()
+    async def login(req):
+        data=await req.json()
+        if data!={'username':'demo','password':'example'}:return web.json_response({'code':403})
+        res=web.json_response({'code':200,'data':{'user_id':7}})
+        res.set_cookie('test','session')
+        return res
+    duplicate=False
+    async def listing(req):
+        if req.cookies.get('test')!='session':raise web.HTTPUnauthorized()
+        p=int(req.query['page'])
+        item=dict(instance_id='i-'+str(1 if duplicate else p),public_ip='192.0.2.1' if p==1 else None,
+                  status='Running' if p==1 else 'Stopped',remark='not retained')
+        return web.json_response(dict(code=200,data=dict(page=p,pages=2,total=2,items=[item])))
+    upstream.add_routes([web.post('/api/login',login),web.get('/api/instances',listing)])
+    async with TestServer(upstream) as server:
+        with patch.object(hub.reseller,'SITE','http://localhost:'+str(server.port)):
+            assert await hub.reseller.inventory('demo','example')==[['i-1','192.0.2.1','运行中'],['i-2','','已停止']]
+            duplicate=True
+            for pw in ['example','invalid']:
+                try:await hub.reseller.inventory('demo',pw)
+                except hub.reseller.SyncError:pass
+                else:raise AssertionError('duplicate or failed login accepted')
+    print('PASS: local HTTP login, session, pagination, stopped, rejected login, duplicate')
+
 async def panel(root):
     auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
     headers={'Host':'1.1.1.1:8787','Origin':'https://1.1.1.1:8787'}
@@ -370,13 +397,7 @@ async def panel(root):
             assert (await client.get('/?view=reseller',headers=login)).status==200
             sample=dict(account='demo',upstream_password='secret-test-value')
             assert (await client.post('/reseller',headers=login,data=sample)).status==403
-            async def fake_job(*a,**kw):
-                class Job:
-                    returncode=0
-                    async def communicate(self,payload):
-                        return b'[["i-demo","192.0.2.1","running","region","2030","200M","2GB"]]',None
-                return Job()
-            with patch.object(asyncio,'create_subprocess_exec',fake_job):
+            with patch.object(hub.reseller,'inventory',return_value=[['i-demo','192.0.2.1','运行中']]):
                 res=await client.post('/reseller',headers=login,data=dict(sample,csrf=csrf),allow_redirects=False)
                 assert res.status==303
                 await asyncio.sleep(0.05)
@@ -638,4 +659,5 @@ if __name__=='__main__':
         migration(Path(tmp))
         fleet(Path(tmp))
         asyncio.run(proxy(Path(tmp)/'proxy'))
+        asyncio.run(inventory_http())
         asyncio.run(panel(Path(tmp)))

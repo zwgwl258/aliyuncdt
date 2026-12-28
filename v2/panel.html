@@ -89,13 +89,13 @@
 <input type="hidden" name="csrf" value="{{csrf}}">
 <div class="grid"><label>代理商账号<input name="account" required maxlength="254" placeholder="yoomiao.com 登录账号"></label>
 <label>代理商密码<input type="password" name="upstream_password" required maxlength="256" autocomplete="off"></label></div>
-<p class="note">只读同步 · 凭据会经本管理端提交至 yoomiao.com 登录，仅用于本次同步，不写入数据库。请通过可信 HTTPS 访问。同步成功会替换上次实例清单。</p>
+<p class="note">HTTPS 接口直连 · 只读同步，凭据会经本管理端提交至 yoomiao.com 登录，仅用于本次同步，不写入数据库。请通过可信 HTTPS 访问。同步成功会替换上次实例清单。</p>
 {% if busy %}<b id="syncBusy" class="green">同步中，页面将自动刷新…</b>{% else %}<button>登录并同步实例</button>{% endif %}
 {% if error %}<p class="red">{{error}}</p>{% endif %}</form></section>
-<div class="cards"><div>已读取实例<b>{{items|length}}</b></div><div>运行中<b>{{running}}</b></div><div>已关机<b>{{stopped}}</b></div><div>其他状态<b>{{items|length-running-stopped}}</b></div></div>
+<div class="cards"><div>实例总数<b>{{items|length}}</b></div><div>运行中<b>{{running}}</b></div><div>已关机<b>{{stopped}}</b></div><div>其他状态<b>{{items|length-running-stopped}}</b></div></div>
 <div class="box panel"><div class="line tools"><input id="findInstance" placeholder="搜索实例 ID 或公网 IP"><small>{{stamp or '尚未同步'}} · 北京时间</small></div>
-<div class="scroll"><table><thead><tr>{% for label in ['实例 ID','公网 IP','状态','地域','到期时间','带宽','平台流量'] %}<th>{{label}}</th>{% endfor %}</tr></thead>
-<tbody id="instances">{% for row in items %}<tr>{% for value in row %}<td>{{value or '—'}}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div></div>
+<div class="scroll"><table><thead><tr>{% for label in ['实例 ID','公网 IP','运行状态'] %}<th>{{label}}</th>{% endfor %}</tr></thead>
+<tbody id="instances">{% for row in items %}<tr>{% for value in row[:3] %}<td>{{value or '—'}}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div></div>
 {% elif view=='compare' %}
 <section class="box"><h1>批量 IP 核对</h1>
 <p>粘贴公网 IPv4 列表或含 IP 的文本。仅在浏览器内比对当前未归档节点，不会修改节点。换过 IP 的机器请使用新地址。</p>
