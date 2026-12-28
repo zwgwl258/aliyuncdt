@@ -123,13 +123,32 @@
 <button class="alt" name="action" value="now">{{'重试并恢复自动同步' if paused else '立即同步'}}</button></form>{% endif %}
 </div>
 {% if error %}<p class="red">{{error}}</p>{% endif %}
+{% if saved %}
+<section class="card">
+<details{% if choices %} open{% endif %}><summary>公网 IP 管理 · 自动换 IP {{'已开启' if automatic else '已关闭'}} · 可操作 {{choices|length}} 台</summary>
+<p>仅处理在线、IP 异常、已退解析且 NY 已停止的唯一匹配实例。旧 IP 将被释放。每轮最多 1 台，每台每天最多 2 次，间隔 30 分钟。到期不足或等于 24 小时跳过。</p>
+{% if not busy %}<form method="post" action="/reseller">
+<input type="hidden" name="csrf" value="{{csrf}}">
+{% if not automatic %}<label><input type="checkbox" required> 允许自动释放符合条件的旧 IP</label>{% endif %}
+<button name="action" value="{{'disable-ip' if automatic else 'enable-ip'}}">{{'关闭' if automatic else '开启'}}自动换 IP</button></form>
+{% if not paused %}{% for key,(node,old) in choices.items() %}
+<form method="post" action="/reseller" class="line">
+<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="instance" value="{{key}}">
+<input type="hidden" name="node" value="{{node}}"><input type="hidden" name="old" value="{{old}}">
+<label><input type="checkbox" required> 确认释放 #{{node}} · {{old}} · {{key}}</label>
+<button name="action" value="change-ip">更换公网 IP</button></form>
+{% endfor %}{% endif %}{% endif %}</details>
+{% if changes %}<details><summary>最近换址记录 · {{changes[0].new or '结果待核实'}}</summary>
+{% for c in changes %}<p>{{c.stamp_cn}} · {{c.mode}} · #{{c.node}} · {{c.instance}} · {{c.old}} → {{c.new or '待核实，禁止自动重试'}}</p>{% endfor %}</details>{% endif %}
+</section>
+{% endif %}
 <dialog id="accountBox" aria-labelledby="accountTitle">
 <div class="line"><h2 id="accountTitle">代理商账号设置</h2><button id="accountClose" type="button" class="alt">关闭</button></div>
 <form action="/reseller" method="post" autocomplete="off">
 <input type="hidden" name="csrf" value="{{csrf}}">
 <div class="grid"><label>代理商账号<input name="account" required maxlength="254" placeholder="yoomiao.com 登录账号"></label>
 <label>代理商密码<input type="password" name="upstream_password" required maxlength="256" autocomplete="off"></label></div>
-<p class="note">只读同步至本面板。保存后管理端会加密存储账号密码，每 5 分钟同步一次，优先复用登录会话。请仅通过可信 HTTPS 使用。</p>
+<p class="note">更换账号将关闭自动换 IP。保存后管理端会加密存储账号密码，每 5 分钟同步一次，优先复用登录会话。请仅通过可信 HTTPS 使用。</p>
 <button name="action" value="save">{{'验证并更新凭据' if saved else '保存并开启自动同步'}}</button>
 {% if not saved %}<button class="alt" name="action" value="once">仅同步一次</button>{% endif %}
 {% if saved %}<button class="alt" name="action" value="clear" formnovalidate>停止并清除凭据</button>{% endif %}
@@ -145,7 +164,7 @@
 <select id="expiryFilter" aria-label="到期筛选"><option value="">全部期限</option><option value="soon">7 天内到期</option><option value="expired">已到期</option><option value="later">超过 7 天</option><option value="unknown">时间未知</option></select>
 <select id="sortInstances" aria-label="时间排序"><option value="">平台顺序</option><option value="end">最早到期</option><option value="latest">最晚到期</option><option value="new">最新开通</option><option value="old">最早开通</option></select>
 <button class="alt" id="resetInstances">重置</button><button id="copyFiltered">复制筛选 IP</button></div>
-<small id="fleetStamp"><span>上次成功同步：{{stamp or '暂无'}} · 北京时间</span><span id="copyInfo" role="status">按公网 IP 核对 CDT，未匹配不代表未安装。仅供查看。</span></small>
+<small id="fleetStamp"><span>上次成功同步：{{stamp or '暂无'}} · 北京时间</span><span id="copyInfo" role="status">按公网 IP 核对 CDT，未匹配不代表未安装。</span></small>
 <div class="scroll"><table><thead><tr>{% for label in ['实例 ID','公网 IP','运行状态','CDT 探针','开通时间','到期时间','剩余时间'] %}<th>{{label}}</th>{% endfor %}</tr></thead>
 <tbody id="instances">{% for row,state,probe,label,expiry,remaining in details %}
 <tr data-power="{{state}}" data-probe="{{probe}}" data-expiry="{{expiry}}"{% if loop.index>20 %} hidden{% endif %}><td>{{row[0]}}</td><td>{{row[1] or '—'}}</td>

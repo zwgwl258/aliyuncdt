@@ -289,11 +289,57 @@ def instance_overview(db,rows,now):
         details.append((row,state,probe,label,expiry,remaining))
     return details,counts
 
+def init_changes(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS ip_changes(
+        stamp INTEGER, node INTEGER, instance TEXT, old TEXT, new TEXT, mode TEXT,
+        PRIMARY KEY(instance,old))""")
+
+def change_candidates(db,rows,now):
+    day=int(dt.datetime.fromtimestamp(now,d.TZ).replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
+    targets={}
+    for row,state,probe,label,expiry,_ in instance_overview(db,rows,now)[0]:
+        if state!='running' or probe!='online' or expiry not in ('soon','later'):continue
+        key,old=row[:2]
+        try:addr=ipaddress.IPv4Address(old)
+        except ValueError:continue
+        if not addr.is_global or addr.is_multicast:continue
+        end=dt.datetime.strptime(row[4],'%Y-%m-%d %H:%M:%S').replace(tzinfo=d.TZ)
+        if end.timestamp()-now<=86400:continue
+        node=int(label[1:])
+        if not db.execute("""SELECT 1 FROM nodes WHERE id=? AND ip=? AND net='bad'
+            AND phase='waiting' AND rid IS NULL AND alias_id IS NULL AND old_ip IS NULL AND NOT failures
+            AND ny IN ('ready','absent') AND reached_at IS NULL AND cycle=?
+            AND used<exit_gb*1000000000 AND used<195000000000""",(node,old,d.month(now))).fetchone():continue
+        history=db.execute("""SELECT stamp,old,new FROM ip_changes WHERE instance=? OR node=?""",(key,node)).fetchall()
+        if any(r['old']==old or now-r['stamp']<1800 for r in history):continue
+        if sum(r['stamp']>=day for r in history)>=2:continue
+        targets[key]=(node,old)
+    return targets
+
+async def replace_ip(db,session,rows,regions,target,now):
+    choices=change_candidates(db,rows,now)
+    for key,(node,old) in choices.items():
+        if target and (key,node,old)!=target:continue
+        region=regions.get(key)
+        if not isinstance(region,str) or not region.strip():continue
+        with db:
+            db.execute('INSERT INTO ip_changes VALUES(?,?,?,?,?,?)',
+                       (now,node,key,old,'','手动' if target else '自动'))
+        new=await reseller.change_ip(session,key,region,old)
+        if not new:return '换 IP 结果未确认，已锁定旧地址，请在代理商核实。'
+        db.execute('UPDATE ip_changes SET new=? WHERE instance=? AND old=?',(new,key,old))
+        for row in rows:
+            if row[0]==key:row[1]=new
+        return ''
+    return '实例或节点状态已变化，未换 IP。' if target else ''
+
 def make_app(root,auth,pin):
     path=root/'pool.sqlite'
     db=d.connect(path)
     d.init(db)
     init_carrier_usage(db)
+    init_changes(db)
+    db.execute('CREATE INDEX IF NOT EXISTS change_node ON ip_changes(node,stamp)')
     def get(key,default):
         r=db.execute('SELECT data FROM settings WHERE id=?',(key,)).fetchone()
         return json.loads(r[0]) if r else default
@@ -417,7 +463,7 @@ def make_app(root,auth,pin):
     sync_error=''
     session_jar=None
     keyfile=root/'reseller.key'
-    async def sync_reseller(account=None,pw=None,save=False):
+    async def sync_reseller(account=None,pw=None,save=False,target=None,scheduled=False):
         nonlocal sync_error,session_jar
         sync_error=''
         saved=get(10,None)
@@ -432,10 +478,15 @@ def make_app(root,auth,pin):
                 return
         try:
             jar=session_jar if reuse and session_jar is not None else reseller.aiohttp.CookieJar()
-            deadline=time.monotonic()+225
+            deadline=time.monotonic()+200
             async def reconcile(session,rows,regions):
                 nonlocal sync_error
                 failed=await reconcile_power(db,session,rows,regions,int(time.time()),deadline)
+                if target or (scheduled and get(11,False)):
+                    if failed or time.monotonic()>=deadline:
+                        sync_error='同步不完整，跳过换 IP。'
+                    else:
+                        sync_error=await replace_ip(db,session,rows,regions,target,int(time.time()))
                 if failed:sync_error=f'{failed} 台实例刷新失败，仍显示列表状态。'
             rows=await asyncio.wait_for(reseller.inventory(account,pw,jar,reconcile if reuse else None),240)
             if save:
@@ -445,6 +496,7 @@ def make_app(root,auth,pin):
                     return
             db.execute('BEGIN IMMEDIATE')
             with db:
+                if save:put(11,False)
                 if save or reuse:
                     put(10,dict(token=token if save else saved['token'],paused=False,next=start+300))
                 put(9,dict(rows=rows,stamp=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S')))
@@ -463,7 +515,7 @@ def make_app(root,auth,pin):
         while True:
             saved=get(10,None)
             if saved and not saved['paused'] and time.time()>=saved['next'] and (not sync_task or sync_task.done()):
-                sync_task=asyncio.create_task(sync_reseller())
+                sync_task=asyncio.create_task(sync_reseller(scheduled=True))
             await asyncio.sleep(1)
     async def home(req):
         sess=session(req)
@@ -476,7 +528,9 @@ def make_app(root,auth,pin):
             last_sync=get(9,{})
             rows=last_sync.get('rows',[])
             details,counts=instance_overview(db,rows,int(time.time()))
-            return html(view=view,csrf=sess[1],details=details,counts=counts,stamp=last_sync.get('stamp'),
+            return html(view=view,csrf=sess[1],details=details,counts=counts,
+                choices=change_candidates(db,rows,int(time.time())),automatic=get(11,False),
+                changes=db.execute("SELECT *,datetime(stamp,'unixepoch','+8 hours') AS stamp_cn FROM ip_changes ORDER BY stamp DESC LIMIT 20").fetchall(),stamp=last_sync.get('stamp'),
                 saved=bool(saved),paused=bool(saved and saved["paused"]),busy=bool(sync_task and not sync_task.done()),error=sync_error)
         if view=='ny':
             settings=get(3,{})
@@ -504,7 +558,19 @@ def make_app(root,auth,pin):
             nonlocal sync_task,sync_error,session_jar
             if sync_task and not sync_task.done():raise web.HTTPConflict(text='正在同步')
             action=form.get('action','once')
+            if action in ('enable-ip','disable-ip','change-ip'):
+                saved=get(10,None)
+                if not saved or (saved['paused'] and action!='disable-ip'):raise web.HTTPConflict()
+                if action=='change-ip':
+                    key=form.get('instance','')
+                    choice=change_candidates(db,get(9,{}).get('rows',[]),int(time.time())).get(key)
+                    if not choice or str(choice[0])!=form.get('node') or choice[1]!=form.get('old'):
+                        raise web.HTTPConflict(text='匹配已变化，请重新同步')
+                    sync_task=asyncio.create_task(sync_reseller(target=(key,*choice)))
+                else:put(11,action=='enable-ip')
+                return web.HTTPSeeOther('/?view=reseller')
             if action=='clear':
+                put(11,False)
                 session_jar=None
                 db.execute('DELETE FROM settings WHERE id=10')
                 keyfile.unlink(missing_ok=True)
@@ -705,6 +771,9 @@ def make_app(root,auth,pin):
                 now=int(time.time())
                 cycle=d.month(now)
                 wake.set()
+        if net=='ok' and row['phase']=='waiting' and db.execute(
+                'SELECT 1 FROM ip_changes WHERE node=? AND stamp>? AND old!=?',
+                (row['id'],now-120,ip)).fetchone():net='unknown'
         if modern and obj.get('cycle',cycle)!=cycle:
             return web.json_response(dict(ip=ip,policy=policy,status='月份同步中',failed=False,offline_minutes=get(8,30),shutdown_minutes=get(5,30)))
         if row['cycle']!=cycle and row['phase']=='waiting' and row['failures']>=3:

@@ -1,4 +1,4 @@
-"""Read-only inventory. Session cookies stay in memory."""
+"""Inventory and guarded IP changes. Session cookies stay in memory."""
 import asyncio, ipaddress, json, os
 import re
 import aiohttp
@@ -104,3 +104,17 @@ async def refresh_power(session,row,region):
     if not isinstance(status,str) or not status.strip() or len(status)>40:return False
     row[2]=STATES.get(status.lower(),status)
     return True
+
+
+async def change_ip(session,key,region,old):
+    # Never replay an ambiguous write, including on session expiry.
+    try:
+        async with session.post(SITE+'/api/ecs/change_ip',allow_redirects=False,timeout=20,
+                                json=dict(instance_id=key,region=region,eip=old)) as response:
+            if response.status!=200:return ''
+            result=await response.json()
+            if result.get('code')!=200:return ''
+            new=ipaddress.IPv4Address(result.get('ip_address',''))
+            return str(new) if new.is_global and str(new)!=old else ''
+    except (asyncio.TimeoutError,aiohttp.ClientError,ValueError,TypeError,AttributeError):
+        return ''

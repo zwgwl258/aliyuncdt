@@ -368,6 +368,38 @@ def overview_test():
     db.close()
     print('PASS: reseller matching, conflicts, offline, expiry and old records')
 
+async def change_test():
+    from aiohttp import web,ClientSession
+    db=d.connect(':memory:')
+    d.init(db)
+    hub.init_changes(db)
+    now=int(d.dt.datetime(2027,1,1,tzinfo=d.TZ).timestamp())
+    old='47.76.211.201'
+    db.execute("""INSERT INTO nodes(id,ip,token,used,cycle,seen,net,ny)
+        VALUES(168,?,'demo',123,?,?,'bad','ready')""",(old,d.month(now),now))
+    rows=[['i-demo',old,'运行中','','2027-01-28 18:14:00']]
+    assert not hub.change_candidates(db,rows*2,now)
+    assert not hub.change_candidates(db,rows,now+180)
+    calls=[]
+    async def change(req):
+        calls.append(await req.json())
+        return web.json_response(dict(code=200,ip_address='8.8.8.8'))
+    app=web.Application()
+    app.router.add_post('/api/ecs/change_ip',change)
+    async with TestServer(app) as server,ClientSession() as session:
+        with patch.object(hub.reseller,'SITE',str(server.make_url('')).rstrip('/')):
+            args=(db,session,rows,{'i-demo':'cn-test'})
+            assert await hub.replace_ip(*args,('i-demo',167,old),now)
+            assert not calls
+            assert not await hub.replace_ip(*args,('i-demo',168,old),now)
+            assert rows[0][1]=='8.8.8.8'
+            rows[0][1]=old
+            await hub.replace_ip(*args,None,now)
+            assert calls==[dict(instance_id='i-demo',region='cn-test',eip=old)]
+            assert db.execute('SELECT used FROM nodes').fetchone()[0]==123
+    db.close()
+    print('PASS: simulated #168, unique match, stale, wrong target, replay and usage')
+
 async def inventory_http():
     from aiohttp import web
     upstream=web.Application()
@@ -752,5 +784,6 @@ if __name__=='__main__':
         asyncio.run(proxy(Path(tmp)/'proxy'))
         asyncio.run(autosync(Path(tmp)/'auto'))
         overview_test()
+        asyncio.run(change_test())
         asyncio.run(inventory_http())
         asyncio.run(panel(Path(tmp)))
