@@ -31,7 +31,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/9664ea08657a2caad807d33dec6e23c4b1c2e78f/v2/upgrade-ny.sh && echo "b22361f504b9badc41d1f39d2ab58193add637da23ecd3df81ab4099266130b0  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/a81415803e14b0e41032ac34170c071c31ae8246/v2/upgrade-ny.sh && echo "04b94d511f0a4b3819eff88017e3e08c91a55474161b286c2c3f2d7db76dbb3b  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
@@ -58,7 +58,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/9664ea08657a2caad807d33dec6e23c4b1c2e78f/v2/manager.sh && echo "01d816bd82248aebe4566a7cd23af4c00e790e33f02be4bc4f3a35a0b4c0c119  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/a81415803e14b0e41032ac34170c071c31ae8246/v2/manager.sh && echo "01d816bd82248aebe4566a7cd23af4c00e790e33f02be4bc4f3a35a0b4c0c119  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
@@ -183,5 +183,4 @@ systemctl disable --now cdt-node
 </details>
 
 ## 代理商 · 只读实例同步
-Debian 12/13 管理端可选安装：`apt-get update && apt-get install -y --no-install-recommends chromium chromium-driver python3-selenium`。需要支持 Chromium 沙箱；不建议在低内存节点运行。
-在可信 HTTPS 管理端手动登录同步，账号密码经管理端仅用于本次网页登录，不保存在 CDT 数据库。只保存最近成功读取的实例清单，不触发调度。网页变化、验证要求或分页控件不兼容可能导致失败或读取不全，请核对代理商面板总数。
+在可信 HTTPS 管理端进入「代理商」，填写本人账号密码，手动同步。使用临时 HTTPS 会话，无浏览器依赖，不复用 HAR。仅保存最近一次核对完整的实例 ID、公网 IP、状态清单和时间；密码、会话不写入数据库。失败保留旧清单。只读，不控制电源、换 IP 或修改调度。
