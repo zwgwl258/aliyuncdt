@@ -132,7 +132,7 @@
 <form action="/settings" method="post" autocomplete="off"><input type="hidden" name="csrf" value="{{csrf}}"><div class="grid">
 <label>主域名<input name="zone" required value="{{cfg.get('zone','')}}" placeholder="example.com"></label>
 <label>主机记录<input name="sub" required value="{{cfg.get('sub','cdn')}}" placeholder="根域用 @"></label>
-<label>普通模式目标（0–10）<input name="limit" required type="number" min="0" max="10" value="{{0 if cfg.get('lines') else cfg.get('limit',10)}}"></label>
+<label>普通模式目标（0–30）<input name="limit" required type="number" min="0" max="30" value="{{0 if cfg.get('lines') else cfg.get('limit',10)}}"></label>
 <label>解析模式<select name="split"><option value="0">普通解析</option><option value="1" {% if cfg.get('lines') and cfg.get('limit') %}selected{% endif %}>分运营商解析</option></select></label>
 {% for line in ['电信','联通','移动'] %}
 <label>中国{{line}}（1–10 台）<input type="number" min="1" max="10" required name="{{line}}" value="{{cfg.get('lines',{}).get(line) or 1}}"></label>

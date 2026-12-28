@@ -508,7 +508,7 @@ def make_app(root,auth,pin):
                 name=cfg['zone'] if cfg['sub']=='@' else cfg['sub']+'.'+cfg['zone']
                 if '.' not in cfg['zone'] or len(name)>253 or not all(re.fullmatch('[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',x) for x in name.split('.')):
                     raise RuntimeError('请核对域名及主机记录')
-                if not 1<=cfg['ttl']<=604800 or (not cfg.get('lines') and not 0<=cfg['limit']<=10):raise RuntimeError('名额或 TTL 无效')
+                if not 1<=cfg['ttl']<=604800 or (not cfg.get('lines') and not 0<=cfg['limit']<=30):raise RuntimeError('名额或 TTL 无效')
                 if not cfg['id'] and not cfg['key'] and old:cfg.update(id=old['id'],key=old['key'])
                 if not cfg['key'] or not cfg['id']:raise RuntimeError('请同时填写 SecretId 和 SecretKey')
                 if d.pool(db) and any(cfg[k]!=old[k] for k in ('zone','sub','ttl')):

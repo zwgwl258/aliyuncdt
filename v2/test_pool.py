@@ -367,9 +367,11 @@ async def panel(root):
             login=dict(headers,Cookie='cdt='+res.cookies['cdt'].value)
             res=await client.get('/?view=setup',headers=login)
             csrf=re.search('name="csrf" value="([0-9a-f]+)"',await res.text())[1]
-            form=dict(zone='example.com',sub='cdn',id='DEMO',key='TEST-SECRET',limit='10',ttl='60')
+            form=dict(zone='example.com',sub='cdn',id='DEMO',key='TEST-SECRET',limit='30',ttl='60')
             assert (await client.post('/settings',headers=login,data=form)).status==403
             form['csrf']=csrf
+            invalid=await client.post('/settings',headers=login,data=dict(form,limit='31'),allow_redirects=False)
+            assert '名额或 TTL 无效' in await invalid.text()
             res=await client.post('/settings',headers=login,data=form,allow_redirects=False)
             assert res.status==303,res.status
             assert 'TEST-SECRET' not in await (await client.get('/?view=setup',headers=login)).text()
@@ -590,6 +592,10 @@ def carriers():
                 rec=records[owner['alias_id']]
                 assert rec['Line']=='默认' and rec['Value']==owner['ip']
     with patch.object(dnspod,'api',api):
+        for n in (30,10,0):
+            for _ in range(2):d.refresh(db,dict(limit=n,sub='cdn',ttl=60),now)
+            assert len(records)==len(d.pool(db))==n
+            assert all(r['phase']=='live' and r['carrier']=='默认' for r in d.pool(db))
         check([5,3,2])
         owner=next(r for r in d.pool(db) if r['alias_id'])
         db.execute('UPDATE nodes SET reached_at=? WHERE id=?',(now,owner['id']))

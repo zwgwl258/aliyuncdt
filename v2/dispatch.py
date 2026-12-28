@@ -304,7 +304,7 @@ def refresh(db,c,now=None):
         slots[rec.get('Line','默认')]-=1
     for r in active:
         if r['rid'] not in records:slots[r['carrier']]-=1
-    vacancies=[line for i in range(10) for line in slots if slots[line]>i]
+    vacancies=[line for i in range(max(slots.values())) for line in slots if slots[line]>i]
     ips={v['Value'] for v in records.values()} | {r['ip'] for r in active}
     queue=candidates(db,now,cycle,ny,len(vacancies)+len(ips)) if vacancies else []
     for row in queue:
