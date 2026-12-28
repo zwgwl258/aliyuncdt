@@ -14,12 +14,59 @@ elif command -v dnf >/dev/null; then pm=dnf
 elif command -v yum >/dev/null; then pm=yum
 else echo '未找到支持的包管理器：apt-get / dnf / yum'; exit 1
 fi
+enable_node_swap() (
+    local file=/cdtswap unit=/etc/systemd/system/cdtswap.swap free stage size
+    if [[ -e $file || -L $file || -e $unit || -L $unit ]]; then
+        echo '已有 CDT Swap 文件或服务，未重复创建'
+        return 0
+    fi
+    free=$(df -Pk / | awk 'END {print $4}') || return 1
+    [[ $free =~ ^[0-9]+$ ]] || return 1
+    if (( free >= 800*1024 )); then size=500
+    elif (( free >= 600*1024 )); then size=300
+    elif (( free >= 500*1024 )); then size=200
+    elif (( free >= 400*1024 )); then size=100
+    else
+        echo '根分区可用空间不足 400 MiB，跳过 Swap'
+        return 0
+    fi
+    stage=$(mktemp /.cdtswap.XXXXXX) || return 1
+    trap 'rm -f -- "$stage"' EXIT
+    dd if=/dev/zero of="$stage" bs=1M count="$size" status=none &&
+        chmod 600 "$stage" && mkswap "$stage" &&
+        ln -T "$stage" "$file" || return 1
+    rm -f -- "$stage" || return 1
+    if ! (set -C; cat > "$unit" <<SWAPUNIT
+[Unit]
+Description=CDT node ${size} MiB swap
+[Swap]
+What=/cdtswap
+[Install]
+WantedBy=swap.target
+SWAPUNIT
+    ); then
+        rm -f -- "$file"
+        return 1
+    fi
+    if ! chmod 644 "$unit" || ! systemctl daemon-reload || ! systemctl start cdtswap.swap; then
+        if ! grep -q '^/cdtswap[[:space:]]' /proc/swaps; then
+            rm -f -- "$unit" "$file"
+            systemctl daemon-reload
+        fi
+        return 1
+    fi
+    systemctl enable cdtswap.swap || return 1
+    echo "已添加 ${size} MiB Swap，开机自动启用"
+)
 app=cdt-node
 upgrade=0
 if [[ ${1:-} == --upgrade ]]; then
     upgrade=1
     [[ -s /etc/cdt-node.json && -s /var/lib/cdt-node/state.json && -x /usr/local/sbin/cdt-node && -f /etc/systemd/system/cdt-node.service ]] || { echo '未发现完整 V2 节点'; exit 1; }
     case "$(sha256sum /usr/local/sbin/cdt-node | cut -d' ' -f1)" in
+        69ae84d9b2af61f532a4a6d7a2f74c50fcd5cc90e00011286cf0ac7458c65a06)
+            enable_node_swap || echo 'Swap 配置未完成，请检查磁盘和系统支持；节点服务继续运行'
+            exit 0 ;;
         4a0ee44afc982da40a507966a8527a63f06d08fefa799f6779f79efa8036608a|297918aeb29c2695efb28c57d6cadb07268a8e51b20c782ccd50c07871437572|b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|64887d6bdc34eb78017b5c11a3cb15fc96c9f15bfa43f808885b1836f34660f5|6e0a74f62cba993602c4cb895257fcc212a3930ac4a2509f4b6bc88c5d851b6c|96a476747f97108b9aa4005826eb1a84aeccaacc322a69a951592059c85f7d56|3acabce8664bcb7cb06542219ada72a757d2a0b7d1512b6d71c051225ccb8b17|486198c9e50b593369039035574b522cbdb3a39e4825275306a6d90121575134|36f71dfae2502371c184dc80ba9f4d1d69f88cf6b0228f103e4b0d1a5a88a092|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
         *) echo '节点版本不同或已升级，未修改'; exit 1 ;;
     esac
@@ -600,45 +647,4 @@ sleep 2
 systemctl is-active --quiet cdt-guard || { echo "独立流量保护未运行"; exit 1; }
 systemctl is-active --quiet "$app" || { journalctl -u "$app" -n 10; exit 1; }
 /usr/local/sbin/$app status
-enable_node_swap() (
-    local file=/cdtswap unit=/etc/systemd/system/cdtswap.swap free stage
-    if [[ -e $file || -L $file || -e $unit || -L $unit ]]; then
-        echo '已有 CDT Swap 文件或服务，未重复创建'
-        return 0
-    fi
-    free=$(df -Pk / | awk 'END {print $4}') || return 1
-    if (( free < 1012*1024 )); then
-        echo '根分区可用空间不足 1012 MiB，跳过 Swap'
-        return 0
-    fi
-    stage=$(mktemp /.cdtswap.XXXXXX) || return 1
-    trap 'rm -f -- "$stage"' EXIT
-    dd if=/dev/zero of="$stage" bs=1M count=500 status=none &&
-        chmod 600 "$stage" && mkswap "$stage" &&
-        ln -T "$stage" "$file" || return 1
-    rm -f -- "$stage" || return 1
-    if ! (set -C; cat > "$unit" <<'SWAPUNIT'
-[Unit]
-Description=CDT node 500 MiB swap
-[Swap]
-What=/cdtswap
-[Install]
-WantedBy=swap.target
-SWAPUNIT
-    ); then
-        rm -f -- "$file"
-        return 1
-    fi
-    if ! chmod 644 "$unit" || ! systemctl daemon-reload || ! systemctl start cdtswap.swap; then
-        if ! grep -q '^/cdtswap[[:space:]]' /proc/swaps; then
-            rm -f -- "$unit" "$file"
-            systemctl daemon-reload
-        fi
-        return 1
-    fi
-    systemctl enable cdtswap.swap || return 1
-    echo '已添加 500 MiB Swap，开机自动启用'
-)
-if (( !upgrade )); then
-    enable_node_swap || echo 'Swap 配置未完成，请检查磁盘和系统支持；节点服务继续运行'
-fi
+enable_node_swap || echo 'Swap 配置未完成，请检查磁盘和系统支持；节点服务继续运行'
