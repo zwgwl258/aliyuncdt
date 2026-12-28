@@ -197,8 +197,8 @@ def archive_expired(db,cfg,now):
 ROOT=Path('/var/lib/cdt-hub')
 HERE=Path(__file__).resolve().parent
 TEMPLATE=Environment(loader=FileSystemLoader(HERE),autoescape=True).get_template('panel.html')
-NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/fb496f72cdf9fe948694aced324a30a5ce3625b2/v2/node.sh'
-DIGEST='7a9502679f537886b6e4245736c18064f6b5353df55d08d39c5c3d68c25144c8'
+NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/aaf4f30accc9eb285a3b3d0117d7ebf10681f97b/v2/node.sh'
+DIGEST='9276201d84b972d7953065cf7f9a72074a8b429a27fe1988bc23a19a681a0963'
 PHASE={'waiting':'候补','live':'已解析','adding':'加入中','removing':'退出中','retired':'已归档'}
 
 NY_LABEL={'legacy':'待升级','absent':'未安装','installing':'安装中','ready':'已就绪','running':'运行中','error':'异常'}
@@ -313,11 +313,34 @@ def instance_overview(db,rows,now):
     return details,counts
 
 def init_changes(db):
-    db.execute("""CREATE TABLE IF NOT EXISTS ip_changes(
-        stamp INTEGER, node INTEGER, instance TEXT, old TEXT, new TEXT, mode TEXT,
-        PRIMARY KEY(instance,old))""")
+    db.execute('BEGIN IMMEDIATE')
+    with db:
+        cols={r[1] for r in db.execute('PRAGMA table_info(ip_changes)')}
+        if cols and 'verified' not in cols:
+            db.execute('ALTER TABLE ip_changes RENAME TO ip_changes_old')
+        db.execute("""CREATE TABLE IF NOT EXISTS ip_changes(
+            stamp INTEGER,node INTEGER,instance TEXT,old TEXT,new TEXT,mode TEXT,
+            checked INTEGER DEFAULT 0,verified INTEGER DEFAULT 0,reason TEXT DEFAULT '',PRIMARY KEY(instance,old,stamp))""")
+        if cols and 'verified' not in cols:
+            db.execute("""INSERT INTO ip_changes(stamp,node,instance,old,new,mode)
+                          SELECT stamp,node,instance,old,new,mode FROM ip_changes_old""")
+            db.execute('DROP TABLE ip_changes_old')
 
-def change_candidates(db,rows,now):
+def reconcile_changes(db,rows,now):
+    latest={r[0]:r[1] for r in rows}
+    counts=collections.Counter(r[1] for r in rows)
+    for event in db.execute("""SELECT rowid AS ref,* FROM ip_changes WHERE new='' AND verified<2""").fetchall():
+        ip=latest.get(event['instance'])
+        if not ip or counts[ip]!=1:continue
+        matches=db.execute("SELECT id,seen FROM nodes WHERE ip=? AND phase!='retired'",(ip,)).fetchall()
+        if len(matches)!=1 or matches[0]['id']!=event['node'] or now-matches[0]['seen']>=180:continue
+        if ip!=event['old']:
+            db.execute("UPDATE ip_changes SET new=? WHERE rowid=?",(ip,event['ref']))
+        elif not event['checked'] or now-event['checked']>=240:
+            db.execute("UPDATE ip_changes SET checked=?,verified=verified+1 WHERE rowid=?",
+                       (now,event['ref']))
+
+def change_candidates(db,rows,now,manual=False):
     day=int(dt.datetime.fromtimestamp(now,d.TZ).replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
     targets={}
     for row,state,probe,label,expiry,_ in instance_overview(db,rows,now)[0]:
@@ -333,24 +356,27 @@ def change_candidates(db,rows,now):
             AND phase='waiting' AND rid IS NULL AND alias_id IS NULL AND old_ip IS NULL AND NOT failures
             AND ny IN ('ready','absent') AND reached_at IS NULL AND cycle=?
             AND used<exit_gb*1000000000 AND used<195000000000""",(node,old,d.month(now))).fetchone():continue
-        history=db.execute("""SELECT stamp,old,new FROM ip_changes WHERE instance=? OR node=?""",(key,node)).fetchall()
-        if any(r['old']==old or now-r['stamp']<1800 for r in history):continue
+        history=db.execute("""SELECT stamp,old,new,verified FROM ip_changes WHERE instance=? OR node=?""",(key,node)).fetchall()
+        if any(now-r['stamp']<1800 or (r['old']==old and
+               (not manual or r['new'] or r['verified']<2)) for r in history):continue
         if sum(r['stamp']>=day for r in history)>=2:continue
         targets[key]=(node,old)
     return targets
 
 async def replace_ip(db,session,rows,regions,target,now):
-    choices=change_candidates(db,rows,now)
+    choices=change_candidates(db,rows,now,manual=bool(target))
     for key,(node,old) in choices.items():
         if target and (key,node,old)!=target:continue
         region=regions.get(key)
         if not isinstance(region,str) or not region.strip():continue
         with db:
-            db.execute('INSERT INTO ip_changes VALUES(?,?,?,?,?,?)',
+            db.execute('INSERT INTO ip_changes(stamp,node,instance,old,new,mode) VALUES(?,?,?,?,?,?)',
                        (now,node,key,old,'','手动' if target else '自动'))
-        new=await reseller.change_ip(session,key,region,old)
-        if not new:return '换 IP 结果未确认，已锁定旧地址，请在代理商核实。'
-        db.execute('UPDATE ip_changes SET new=? WHERE instance=? AND old=?',(new,key,old))
+        new,reason=await reseller.change_ip(session,key,region,old)
+        if not new:
+            db.execute('UPDATE ip_changes SET reason=? WHERE instance=? AND old=? AND stamp=?',(reason,key,old,now))
+            return '换 IP 结果未确认：'+reason+'，请在代理商核实。'
+        db.execute('UPDATE ip_changes SET new=? WHERE instance=? AND old=? AND stamp=?',(new,key,old,now))
         for row in rows:
             if row[0]==key:row[1]=new
         return ''
@@ -641,6 +667,7 @@ def make_app(root,auth,pin):
                     put(10,dict(token=token if save else saved['token'],paused=False,next=start+300))
                 if (save or reuse) and d.month(start)==d.month(time.time()):
                     scan_stops(db,rows,readings,int(time.time()))
+                if reuse:reconcile_changes(db,rows,int(time.time()))
                 updated_dates=update_expiries(db,rows)
                 put(9,dict(rows=rows,meters=readings,cycle=d.month(start),stamp=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S')))
             dates=updated_dates
@@ -681,7 +708,7 @@ def make_app(root,auth,pin):
                 start_counts=db.execute("SELECT status,count(*) AS n FROM month_starts WHERE cycle IN (?,?) GROUP BY status",
                     (d.month(time.time()),(dt.datetime.now(d.TZ).replace(day=1)-dt.timedelta(days=1)).strftime('%Y-%m'))).fetchall(),
                 starts=db.execute("SELECT *,datetime(stopped,'unixepoch','+8 hours') AS stop_cn FROM month_starts ORDER BY stopped DESC LIMIT 30").fetchall(),
-                choices=change_candidates(db,rows,int(time.time())),automatic=get(11,False),
+                choices=change_candidates(db,rows,int(time.time()),manual=True),automatic=get(11,False),
                 changes=db.execute("SELECT *,datetime(stamp,'unixepoch','+8 hours') AS stamp_cn FROM ip_changes ORDER BY stamp DESC LIMIT 20").fetchall(),stamp=last_sync.get('stamp'),
                 saved=bool(saved),paused=bool(saved and saved["paused"]),busy=bool(sync_task and not sync_task.done()),error=sync_error)
         if view=='ny':
@@ -724,7 +751,7 @@ def make_app(root,auth,pin):
                 if not saved or (saved['paused'] and action!='disable-ip'):raise web.HTTPConflict()
                 if action=='change-ip':
                     key=form.get('instance','')
-                    choice=change_candidates(db,get(9,{}).get('rows',[]),int(time.time())).get(key)
+                    choice=change_candidates(db,get(9,{}).get('rows',[]),int(time.time()),manual=True).get(key)
                     if not choice or str(choice[0])!=form.get('node') or choice[1]!=form.get('old'):
                         raise web.HTTPConflict(text='匹配已变化，请重新同步')
                     sync_task=asyncio.create_task(sync_reseller(target=(key,*choice)))
@@ -924,6 +951,13 @@ def make_app(root,auth,pin):
         lookup="SELECT * FROM nodes WHERE token=? AND phase!='retired'"
         row=db.execute(lookup,(key,)).fetchone()
         if not row:raise web.HTTPForbidden()
+        if req.path=='/api/update':
+            idle=(ip==row['ip'] and row['phase']=='waiting' and row['rid'] is None
+                  and row['alias_id'] is None and not row['old_ip'] and not row['failures']
+                  and row['ny'] in ('ready','absent') and not row['ny_until']
+                  and not row['reached_at'] and row['cycle']==cycle and now-row['seen']<90
+                  and row['used']<min(row['exit_gb'],limit,190)*d.GB)
+            return web.json_response(dict(digest=DIGEST if idle else ''))
         if obj.get('limit_stop') is True:
             if (ip!=row['ip'] or obj.get('cycle')!=cycle or row['cycle']!=cycle or not modern
                     or (used<195*d.GB and not row['reached_at'] and used<row['exit_gb']*d.GB)):
@@ -1025,7 +1059,7 @@ def make_app(root,auth,pin):
     app.cleanup_ctx.append(lifecycle)
     app.add_routes([web.get('/',home),web.get('/panel.js',script),web.get('/panel-script',script),web.get('/data',data),web.get('/inventory',inventory),web.post('/login',login),
         web.post('/reseller',setting),web.post('/shutdown-time',setting),web.post('/access',setting),web.post('/ny',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
-        web.post('/api/join',node),web.post('/api/beat',node)])
+        web.post('/api/join',node),web.post('/api/beat',node),web.post('/api/update',node)])
     return app
 
 if __name__=='__main__':

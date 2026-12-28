@@ -9,6 +9,16 @@ def node_guard(root):
     code=Path(__file__).with_name('node.sh').read_text().split("<<'PY'\n")[1].split('\nPY\n')[0]
     ns={'__name__':'guard_test'}
     exec(compile(code,'node.sh','exec'),ns)
+    import hashlib
+    package=Path(__file__).with_name('node.sh').read_bytes()
+    build=('NODE_BUILD='+str(ns['NODE_BUILD'])).encode()
+    newer=package.replace(build,b'NODE_BUILD=999999')
+    sha=lambda data:hashlib.sha256(data).hexdigest()
+    assert b'NODE_BUILD=999999' in ns['release_body'](newer,sha(newer))
+    for data,digest in [(package,sha(package)),(newer,sha(package))]:
+        try:ns['release_body'](data,digest)
+        except ValueError:pass
+        else:raise AssertionError('accepted invalid or stale node build')
     ts=int(d.dt.datetime(2027,1,1,tzinfo=d.TZ).timestamp())
     for policy in (d.DEFAULT_POLICY,[185,192,'22:00','06:00']):
         for minute in range(1440):
@@ -484,6 +494,17 @@ async def change_test():
             await hub.replace_ip(*args,None,now)
             assert calls==[dict(instance_id='i-demo',region='cn-test',eip=old)]
             assert db.execute('SELECT used FROM nodes').fetchone()[0]==123
+    db.execute('DROP TABLE ip_changes')
+    db.execute('CREATE TABLE ip_changes(stamp INTEGER,node INTEGER,instance TEXT,old TEXT,new TEXT,mode TEXT,PRIMARY KEY(instance,old))')
+    db.execute("INSERT INTO ip_changes VALUES(?,168,'i-demo',?,'','自动')",(now,old))
+    hub.init_changes(db)
+    hub.init_changes(db)
+    for offset in (60,360,1801):
+        stamp=now+offset
+        db.execute("UPDATE nodes SET seen=?",(stamp,))
+        hub.reconcile_changes(db,rows,stamp)
+        assert not hub.change_candidates(db,rows,stamp)
+        assert bool(hub.change_candidates(db,rows,stamp,manual=True))==(offset>=1800)
     db.close()
     print('PASS: simulated #168, unique match, stale, wrong target, replay and usage')
 

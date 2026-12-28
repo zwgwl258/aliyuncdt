@@ -118,13 +118,16 @@ async def change_ip(session,key,region,old):
     try:
         async with session.post(SITE+'/api/ecs/change_ip',allow_redirects=False,timeout=20,
                                 json=dict(instance_id=key,region=region,eip=old)) as response:
-            if response.status!=200:return ''
+            if response.status!=200:return '',f'HTTP {response.status}'
             result=await response.json()
-            if result.get('code')!=200:return ''
+            code=result.get('code')
+            if code!=200:
+                return '',('平台错误码 '+str(code) if re.fullmatch('[0-9]{1,6}',str(code)) else '平台未确认成功')
             new=ipaddress.IPv4Address(result.get('ip_address',''))
-            return str(new) if new.is_global and str(new)!=old else ''
-    except (asyncio.TimeoutError,aiohttp.ClientError,ValueError,TypeError,AttributeError):
-        return ''
+            if new.is_global and str(new)!=old:return str(new),''
+            return '','未返回不同的公网 IP'
+    except (asyncio.TimeoutError,aiohttp.ClientError,ValueError,TypeError,AttributeError) as exc:
+        return '',type(exc).__name__
 
 
 async def start_instance(session,key,region):
