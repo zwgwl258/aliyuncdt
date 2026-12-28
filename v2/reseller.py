@@ -1,5 +1,5 @@
-"""Read-only inventory. Every manual sync uses a new, short-lived session."""
-import ipaddress
+"""Read-only inventory. Every sync uses a new, short-lived session."""
+import ipaddress, json, os
 import re
 import aiohttp
 
@@ -9,13 +9,28 @@ STATES={'running':'运行中','stopped':'已停止','starting':'启动中','stop
 class SyncError(Exception):
     pass
 
+class AuthError(SyncError):
+    pass
+
+def credentials(path,token=None,values=None):
+    from cryptography.fernet import Fernet
+    if values is not None and not path.exists():
+        with os.fdopen(os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),'wb') as f:
+            f.write(Fernet.generate_key())
+    cipher=Fernet(path.read_bytes())
+    if values is not None:
+        return cipher.encrypt(json.dumps(values).encode()).decode()
+    return json.loads(cipher.decrypt(token.encode()))
+
 async def request(session,method,path,**kwargs):
     async with session.request(method,SITE+path,allow_redirects=False,**kwargs) as response:
         if response.status!=200:
+            if response.status in (401,403,429) or (method=='POST' and response.status<500):
+                raise AuthError('认证或权限受限：HTTP '+str(response.status))
             raise SyncError(('登录' if method=='POST' else '读取实例')+'失败：HTTP '+str(response.status))
         result=await response.json()
         if result.get('code')!=200:
-            raise SyncError('登录未通过，请核对账号密码或验证要求。' if method=='POST' else '实例列表请求未通过，请检查会话与读取权限。')
+            raise AuthError('登录未通过，请核对账号密码或验证要求。' if method=='POST' else '实例列表请求未通过，请检查会话与读取权限。')
         return result['data']
 
 async def inventory(account,password):
@@ -23,7 +38,7 @@ async def inventory(account,password):
     async with aiohttp.ClientSession(timeout=timeout,trust_env=False) as session:
         user=await request(session,'POST','/api/login',json={'username':account,'password':password})
         if not isinstance(user,dict) or 'user_id' not in user:
-            raise SyncError('无法确认登录成功。')
+            raise AuthError('无法确认登录成功。')
         rows={}
         page=1
         while True:

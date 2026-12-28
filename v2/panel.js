@@ -213,3 +213,7 @@ if(el('findInstance'))el('findInstance').oninput=e=>{
   const q=e.target.value.trim().toLowerCase();
   for(const row of el('instances').rows)row.hidden=![row.cells[0],row.cells[1]].some(c=>c.textContent.toLowerCase().includes(q));
 };
+
+if(el('autoSync')&&!el('syncBusy'))setInterval(()=>{
+  if(!document.hidden&&!document.querySelector('details[open]')&&!el('findInstance').value)location.reload();
+},300000);

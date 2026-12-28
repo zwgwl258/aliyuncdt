@@ -369,17 +369,47 @@ def make_app(root,auth,pin):
                     checked=last['at'],now=now,cycle=cycle)
     sync_task=None
     sync_error=''
-    async def sync_reseller(account,pw):
+    keyfile=root/'reseller.key'
+    async def sync_reseller(account=None,pw=None,save=False):
         nonlocal sync_error
+        sync_error=''
+        saved=get(10,None)
+        reuse=account is None
+        start=int(time.time())
+        if reuse:
+            put(10,dict(saved,next=start+300))
+            try:account,pw=reseller.credentials(keyfile,token=saved['token'])
+            except Exception:
+                put(10,dict(saved,paused=True))
+                sync_error='无法读取凭据，自动同步已暂停。请检查加密依赖或清除后重新保存。'
+                return
         try:
             rows=await asyncio.wait_for(reseller.inventory(account,pw),240)
-            put(9,dict(rows=rows,stamp=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S')))
+            if save:
+                try:token=reseller.credentials(keyfile,values=[account,pw])
+                except Exception:
+                    sync_error='无法加密保存，请检查 python3-cryptography 和密钥文件。原配置未修改。'
+                    return
+            db.execute('BEGIN IMMEDIATE')
+            with db:
+                if save or reuse:
+                    put(10,dict(token=token if save else saved['token'],paused=False,next=start+300))
+                put(9,dict(rows=rows,stamp=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S')))
         except reseller.SyncError as exc:
             sync_error=str(exc)+' 已保留上次结果。'
+            if reuse and isinstance(exc,reseller.AuthError):
+                put(10,dict(saved,paused=True))
         except asyncio.TimeoutError:
             sync_error='代理商请求超时，已保留上次结果。'
         except Exception:
             sync_error='连接失败或响应格式不符，已保留上次结果。'
+    async def sync_clock():
+        nonlocal sync_task
+        while True:
+            saved=get(10,None)
+            if saved and not saved['paused'] and time.time()>=saved['next'] and (not sync_task or sync_task.done()):
+                sync_task=asyncio.create_task(sync_reseller())
+            await asyncio.sleep(1)
     async def home(req):
         sess=session(req)
         if not sess:return html(changed=req.query.get('changed')=='1')
@@ -387,11 +417,12 @@ def make_app(root,auth,pin):
         if view not in ('setup','join','pool','password','ny','access','compare','reseller'):view='pool'
         cfg=get(2,{})
         if view=='reseller':
+            saved=get(10,None)
             last_sync=get(9,{})
             rows=last_sync.get('rows',[])
             return html(view=view,csrf=sess[1],items=rows,stamp=last_sync.get('stamp'),
                 running=sum(r[2]=='运行中' for r in rows),stopped=sum(r[2] in ('已停止','已关机') for r in rows),
-                busy=bool(sync_task and not sync_task.done()),error=sync_error)
+                saved=bool(saved),paused=bool(saved and saved["paused"]),busy=bool(sync_task and not sync_task.done()),error=sync_error)
         if view=='ny':
             settings=get(3,{})
             return html(view=view,csrf=sess[1],enabled=settings.get('enabled'),configured='token' in settings,ok=req.query.get('ok')=='1')
@@ -417,13 +448,25 @@ def make_app(root,auth,pin):
         if req.path=='/reseller':
             nonlocal sync_task,sync_error
             if sync_task and not sync_task.done():raise web.HTTPConflict(text='正在同步')
+            action=form.get('action','once')
+            if action=='clear':
+                db.execute('DELETE FROM settings WHERE id=10')
+                keyfile.unlink(missing_ok=True)
+                sync_error=''
+                return web.HTTPSeeOther('/?view=reseller')
             throttle('reseller',3)
+            if action=='now' and get(10,None):
+                sync_task=asyncio.create_task(sync_reseller())
+                return web.HTTPSeeOther('/?view=reseller')
+            if action not in ('once','save') or (get(10,None) and action!='save'):
+                raise web.HTTPBadRequest(text='请使用已保存的账号同步，或更新凭据')
+
             account=form.get('account','').strip()
             pw=form.get('upstream_password','')
             if not account or not pw or len(account)>254 or len(pw)>256 or not (account+pw).isprintable():
                 raise web.HTTPBadRequest(text='请检查账号密码')
             sync_error=''
-            sync_task=asyncio.create_task(sync_reseller(account,pw))
+            sync_task=asyncio.create_task(sync_reseller(account,pw,action=='save'))
             return web.HTTPSeeOther('/?view=reseller')
         if req.path=='/shutdown-time':
             raw=form.get('shutdown_minutes','').strip()
@@ -666,13 +709,15 @@ def make_app(root,auth,pin):
             try:await asyncio.wait_for(wake.wait(),12)
             except asyncio.TimeoutError:pass
     async def lifecycle(app):
+        clock=asyncio.create_task(sync_clock())
         task=asyncio.create_task(worker())
         yield
+        clock.cancel()
         task.cancel()
         if sync_task and not sync_task.done():
             sync_task.cancel()
             await asyncio.gather(sync_task,return_exceptions=True)
-        await asyncio.gather(task,return_exceptions=True)
+        await asyncio.gather(task,clock,return_exceptions=True)
         db.close()
     async def script(req):
         return web.Response(body=(HERE/'panel.js').read_bytes(),content_type='application/javascript',charset='utf-8')

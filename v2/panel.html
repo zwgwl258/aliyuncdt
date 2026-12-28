@@ -85,13 +85,24 @@
 {% elif view=='reseller' %}
 <h1>代理商 · 实例管理</h1>
 <section class="box">
+{% if saved %}
+<p id="autoSync"><b class="{{'orange' if paused else 'green'}}">{{'自动同步已暂停，请核对凭据' if paused else '已保存 · 每 5 分钟自动同步'}}</b> · 关闭网页后仍由管理端执行</p>
+{% if not busy %}<form action="/reseller" method="post" class="line"><input type="hidden" name="csrf" value="{{csrf}}">
+<button name="action" value="now">{{'重试并恢复自动同步' if paused else '立即同步'}}</button>
+<button class="alt" name="action" value="clear">停止并清除凭据</button></form>{% endif %}
+{% endif %}
+{% if busy %}<b id="syncBusy" class="green">同步中，页面将自动刷新…</b>{% else %}
+{% if saved %}<details><summary>更新代理商账号或密码</summary>{% endif %}
 <form action="/reseller" method="post" autocomplete="off">
 <input type="hidden" name="csrf" value="{{csrf}}">
 <div class="grid"><label>代理商账号<input name="account" required maxlength="254" placeholder="yoomiao.com 登录账号"></label>
 <label>代理商密码<input type="password" name="upstream_password" required maxlength="256" autocomplete="off"></label></div>
-<p class="note">HTTPS 接口直连 · 只读同步，凭据会经本管理端提交至 yoomiao.com 登录，仅用于本次同步，不写入数据库。请通过可信 HTTPS 访问。同步成功会替换上次实例清单。</p>
-{% if busy %}<b id="syncBusy" class="green">同步中，页面将自动刷新…</b>{% else %}<button>登录并同步实例</button>{% endif %}
-{% if error %}<p class="red">{{error}}</p>{% endif %}</form></section>
+<p class="note">只读同步至本面板。保存后管理端会加密存储账号密码，每 5 分钟登录 yoomiao.com。请仅通过可信 HTTPS 使用。</p>
+<button name="action" value="save">{{'验证并更新凭据' if saved else '保存并开启自动同步'}}</button>
+{% if not saved %}<button class="alt" name="action" value="once">仅同步一次</button>{% endif %}
+</form>{% if saved %}</details>{% endif %}{% endif %}
+{% if error %}<p class="red">{{error}}</p>{% endif %}
+</section>
 <div class="cards"><div>实例总数<b>{{items|length}}</b></div><div>运行中<b>{{running}}</b></div><div>已关机<b>{{stopped}}</b></div><div>其他状态<b>{{items|length-running-stopped}}</b></div></div>
 <div class="box panel"><div class="line tools"><input id="findInstance" placeholder="搜索实例 ID 或公网 IP"><small>{{stamp or '尚未同步'}} · 北京时间</small></div>
 <div class="scroll"><table><thead><tr>{% for label in ['实例 ID','公网 IP','运行状态'] %}<th>{{label}}</th>{% endfor %}</tr></thead>

@@ -378,6 +378,42 @@ async def inventory_http():
                 else:raise AssertionError('duplicate or failed login accepted')
     print('PASS: local HTTP login, session, pagination, stopped, rejected login, duplicate')
 
+async def autosync(root):
+    auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
+    headers={'Host':'1.1.1.1:8787','Origin':'https://1.1.1.1:8787'}
+    root.mkdir()
+    async def setup(client):
+        res=await client.post('/login',headers=headers,data=dict(username='admin',password='testing'),allow_redirects=False)
+        h=dict(headers,Cookie='cdt='+res.cookies['cdt'].value)
+        text=await (await client.get('/?view=reseller',headers=h)).text()
+        return h,re.search('name="csrf" value="([0-9a-f]+)"',text)[1]
+    async with TestClient(TestServer(hub.make_app(root,auth,'a'*64))) as client:
+        h,csrf=await setup(client)
+        with patch.object(hub.reseller,'inventory',return_value=[['i-demo','192.0.2.1','运行中']]):
+            res=await client.post('/reseller',headers=h,data=dict(csrf=csrf,action='save',account='demo',upstream_password='test-private'),allow_redirects=False)
+            assert res.status==303
+            await asyncio.sleep(.1)
+            text=await (await client.get('/?view=reseller',headers=h)).text()
+            assert '每 5 分钟自动同步' in text and 'test-private' not in text
+    db=d.connect(root/'pool.sqlite')
+    import json
+    entry=json.loads(db.execute('SELECT data FROM settings WHERE id=10').fetchone()[0])
+    assert 295<entry['next']-time.time()<=300
+    assert b'test-private' not in (root/'pool.sqlite').read_bytes()
+    entry['next']=0
+    db.execute('UPDATE settings SET data=? WHERE id=10',(json.dumps(entry),))
+    with patch.object(hub.reseller,'inventory',side_effect=hub.reseller.AuthError('denied')) as call:
+        async with TestClient(TestServer(hub.make_app(root,auth,'a'*64))) as client:
+            h,csrf=await setup(client)
+            await asyncio.sleep(.1)
+            call.assert_awaited_once_with('demo','test-private')
+            text=await (await client.get('/?view=reseller',headers=h)).text()
+            assert '自动同步已暂停' in text and '192.0.2.1' in text
+            await client.post('/reseller',headers=h,data=dict(csrf=csrf,action='clear'),allow_redirects=False)
+            assert not (root/'reseller.key').exists() and not db.execute('SELECT 1 FROM settings WHERE id=10').fetchone()
+    db.close()
+    print('PASS: encrypted credentials, 300s scheduling, restart, auth pause, clear')
+
 async def panel(root):
     auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
     headers={'Host':'1.1.1.1:8787','Origin':'https://1.1.1.1:8787'}
@@ -659,5 +695,6 @@ if __name__=='__main__':
         migration(Path(tmp))
         fleet(Path(tmp))
         asyncio.run(proxy(Path(tmp)/'proxy'))
+        asyncio.run(autosync(Path(tmp)/'auto'))
         asyncio.run(inventory_http())
         asyncio.run(panel(Path(tmp)))
