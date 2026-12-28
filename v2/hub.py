@@ -366,12 +366,43 @@ def make_app(root,auth,pin):
         return dict(carrier_gb=carrier_usage(db,now) if cfg.get('lines') and cfg.get('limit') else None,traffic=forecast,usable=forecast["usable"],remaining=forecast["remaining"],rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,
                     count=count,pages=pages,page=page,limit=cfg.get('limit',10),message=last['msg'],
                     checked=last['at'],now=now,cycle=cycle)
+    sync_task=None
+    sync_error=''
+    async def sync_reseller(account,pw):
+        nonlocal sync_error
+        proc=None
+        try:
+            proc=await asyncio.create_subprocess_exec('/usr/bin/python3','-I','-B',str(HERE/'reseller.py'),
+                stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,stderr=asyncio.subprocess.DEVNULL,start_new_session=True)
+            output,_=await asyncio.wait_for(proc.communicate(json.dumps([account,pw]).encode()),240)
+            if proc.returncode==2:
+                sync_error='管理机缺少 python3-selenium。'
+                return
+            if proc.returncode:raise ValueError()
+            rows=json.loads(output)
+            if not rows or not all(len(r)==7 and all(isinstance(v,str) and len(v)<128 for v in r)
+                and re.fullmatch('i-[a-zA-Z0-9]+',r[0]) for r in rows):raise ValueError()
+            put(9,dict(rows=rows,stamp=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S')))
+        except Exception:
+            sync_error='同步失败，请检查登录、浏览器运行环境或页面布局。未替换上次结果。'
+        finally:
+            if proc and proc.returncode is None:
+                import signal
+                try:os.killpg(proc.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+                await proc.wait()
     async def home(req):
         sess=session(req)
         if not sess:return html(changed=req.query.get('changed')=='1')
         view=req.query.get('view','pool')
-        if view not in ('setup','join','pool','password','ny','access','compare'):view='pool'
+        if view not in ('setup','join','pool','password','ny','access','compare','reseller'):view='pool'
         cfg=get(2,{})
+        if view=='reseller':
+            last_sync=get(9,{})
+            rows=last_sync.get('rows',[])
+            return html(view=view,csrf=sess[1],items=rows,stamp=last_sync.get('stamp'),
+                running=sum(r[2]=='运行中' for r in rows),stopped=sum(r[2] in ('已停止','已关机') for r in rows),
+                busy=bool(sync_task and not sync_task.done()),error=sync_error)
         if view=='ny':
             settings=get(3,{})
             return html(view=view,csrf=sess[1],enabled=settings.get('enabled'),configured='token' in settings,ok=req.query.get('ok')=='1')
@@ -394,6 +425,17 @@ def make_app(root,auth,pin):
         if req.content_type!='application/x-www-form-urlencoded':raise web.HTTPBadRequest()
         form=await req.post()
         if form.get('csrf')!=sess[1]:raise web.HTTPForbidden()
+        if req.path=='/reseller':
+            nonlocal sync_task,sync_error
+            if sync_task and not sync_task.done():raise web.HTTPConflict(text='正在同步')
+            throttle('reseller',3)
+            account=form.get('account','').strip()
+            pw=form.get('upstream_password','')
+            if not account or not pw or len(account)>254 or len(pw)>256 or not (account+pw).isprintable():
+                raise web.HTTPBadRequest(text='请检查账号密码')
+            sync_error=''
+            sync_task=asyncio.create_task(sync_reseller(account,pw))
+            return web.HTTPSeeOther('/?view=reseller')
         if req.path=='/shutdown-time':
             raw=form.get('shutdown_minutes','').strip()
             if not re.fullmatch('[0-9]{1,4}',raw) or not 5<=int(raw)<=1440:
@@ -638,6 +680,9 @@ def make_app(root,auth,pin):
         task=asyncio.create_task(worker())
         yield
         task.cancel()
+        if sync_task and not sync_task.done():
+            sync_task.cancel()
+            await asyncio.gather(sync_task,return_exceptions=True)
         await asyncio.gather(task,return_exceptions=True)
         db.close()
     async def script(req):
@@ -645,7 +690,7 @@ def make_app(root,auth,pin):
     app=web.Application(middlewares=[secure],client_max_size=8192)
     app.cleanup_ctx.append(lifecycle)
     app.add_routes([web.get('/',home),web.get('/panel.js',script),web.get('/panel-script',script),web.get('/data',data),web.get('/inventory',inventory),web.post('/login',login),
-        web.post('/shutdown-time',setting),web.post('/access',setting),web.post('/ny',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
+        web.post('/reseller',setting),web.post('/shutdown-time',setting),web.post('/access',setting),web.post('/ny',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
         web.post('/api/join',node),web.post('/api/beat',node)])
     return app
 

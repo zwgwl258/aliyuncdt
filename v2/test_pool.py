@@ -367,6 +367,22 @@ async def panel(root):
             login=dict(headers,Cookie='cdt='+res.cookies['cdt'].value)
             res=await client.get('/?view=setup',headers=login)
             csrf=re.search('name="csrf" value="([0-9a-f]+)"',await res.text())[1]
+            assert (await client.get('/?view=reseller',headers=login)).status==200
+            sample=dict(account='demo',upstream_password='secret-test-value')
+            assert (await client.post('/reseller',headers=login,data=sample)).status==403
+            async def fake_job(*a,**kw):
+                class Job:
+                    returncode=0
+                    async def communicate(self,payload):
+                        return b'[["i-demo","192.0.2.1","running","region","2030","200M","2GB"]]',None
+                return Job()
+            with patch.object(asyncio,'create_subprocess_exec',fake_job):
+                res=await client.post('/reseller',headers=login,data=dict(sample,csrf=csrf),allow_redirects=False)
+                assert res.status==303
+                await asyncio.sleep(0.05)
+                content=await (await client.get('/?view=reseller',headers=login)).text()
+                assert '192.0.2.1' in content and 'secret-test-value' not in content
+                assert all(b'secret-test-value' not in p.read_bytes() for p in root.glob('pool.sqlite*'))
             form=dict(zone='example.com',sub='cdn',id='DEMO',key='TEST-SECRET',limit='30',ttl='60')
             assert (await client.post('/settings',headers=login,data=form)).status==403
             form['csrf']=csrf

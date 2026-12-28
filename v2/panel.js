@@ -207,3 +207,9 @@ if(el('rows')){
   el('refresh').onclick=refresh;
   refresh();setInterval(refresh,15000);
 }
+
+if(el('syncBusy'))setTimeout(()=>location.reload(),5000);
+if(el('findInstance'))el('findInstance').oninput=e=>{
+  const q=e.target.value.trim().toLowerCase();
+  for(const row of el('instances').rows)row.hidden=![row.cells[0],row.cells[1]].some(c=>c.textContent.toLowerCase().includes(q));
+};
