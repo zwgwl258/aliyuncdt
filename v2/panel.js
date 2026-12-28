@@ -211,6 +211,30 @@ if(el('rows')){
 if(el('monthOpen')){
   const box=el('monthBox');
   el('monthOpen').onclick=()=>box.showModal();
+  if(el('reviewed'))box.showModal();
+  const form=el('reviewForm');
+  if(form){
+    const picks=[...form.querySelectorAll('input[name=pick]:enabled')];
+    const suspect=x=>x.dataset.status==='疑似';
+    function update(){
+      const list=picks.filter(x=>x.checked);
+      const invalid=!list.length||list.length>100;
+      el('picked').textContent='已选 '+list.length+' 台 / 每批最多 100 台';
+      form.querySelector('[value=approve-stops]').disabled=invalid||!list.every(suspect);
+      form.querySelector('[value=exclude-stops]').disabled=invalid;
+    }
+    el('pickSuspects').onclick=()=>{
+      let count=0;
+      picks.forEach(x=>x.checked=suspect(x)&&count++<100);
+      update();
+    };
+    form.onchange=update;
+    form.onreset=()=>setTimeout(update,0);
+    form.onsubmit=e=>{
+      if(!confirm('确认'+e.submitter.textContent+'？本次不会立即开机。'))e.preventDefault();
+    };
+    box.onclose=()=>form.reset();
+  }
   el('monthClose').onclick=()=>box.close();
 }
 if(el('ipOpen')){

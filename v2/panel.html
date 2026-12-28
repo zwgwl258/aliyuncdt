@@ -58,6 +58,11 @@
 #ipBox input[type=checkbox]{width:16px;height:16px;margin:0;flex:none;accent-color:#087864}
 #ipBox form button{margin-left:auto}
 #ipBox p{line-height:1.7;overflow-wrap:anywhere}
+#monthBox{width:min(850px,95vw)}
+#monthBox input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:#087864}
+#monthBox .reviewRow{display:flex;gap:10px;align-items:center;padding:10px 4px;border-bottom:1px solid #e1e9ef;flex-wrap:wrap}
+#monthBox .reviewRow small{margin-left:auto}
+#monthBox .reviewList{max-height:35vh;overflow:auto}
 #monthBox::backdrop,#ipBox::backdrop,#accountBox::backdrop{background:#102b3e66}
 #accountBox h2,.agentTop h1{margin:0}
 .agentTop{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:18px 0 12px}
@@ -89,7 +94,7 @@
 #instances [data-expiry=soon] td:last-child{color:#aa5900;font-weight:600}
 #instances [data-expiry=expired] td:last-child{color:#bd3737}
 #fleetStamp{display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;padding:0 14px 10px;color:#5d7485}
-</style><script src="/panel-script?v=15" defer></script></head><body>
+</style><script src="/panel-script?v=16" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -135,10 +140,27 @@
 {% if saved %}
 <dialog id="monthBox" aria-labelledby="monthTitle">
 <div class="line"><h2 id="monthTitle">跨月自动开机</h2><button type="button" id="monthClose" class="alt">关闭</button></div>
-<p>仅恢复有流量保护关机记录、上月用量非零且未到期的实例。新月连续两次定时同步确认归零，每轮最多启动 10 台。实际开机可能产生费用。</p>
+<p>关机上报或本月已关机且本地达标的实例自动加入名单。疑似记录请核对后确认，人工关机请排除。新月连续两次定时同步确认归零，每轮最多启动 10 台。实际开机可能产生费用。</p>
 <form action="/reseller" method="post"><input type="hidden" name="csrf" value="{{csrf}}">
 <button name="action" value="{{'disable-month' if month_auto else 'enable-month'}}">{{'停用' if month_auto else '启用'}}跨月自动开机</button></form>
 <p>{% for stat in start_counts %}{{stat.status}} {{stat.n}} 台　{% endfor %}</p>
+{% if reviewed %}<p class="green" id="reviewed">名单已更新，未直接开机。</p>{% endif %}
+<h3>跨月恢复名单 · {{review|length}} 台</h3>
+<p>月份为流量使用月。跨月后缺少上月平台用量时，请核实本地达标记录。排除后该月不再自动加入。</p>
+{% if review %}<form action="/reseller" method="post" id="reviewForm">
+<input type="hidden" name="csrf" value="{{csrf}}">
+<div class="line"><button class="alt" type="button" id="pickSuspects">选中前 100 台疑似</button>
+<button class="alt" type="reset">清空选择</button><small id="picked" role="status">已选 0 台</small></div>
+<div class="reviewList">
+{% for e in review %}<label class="reviewRow">
+<input type="checkbox" name="pick" value="{{e.choice}}" data-status="{{e.status}}" {% if e.status=='已排除' %}disabled{% endif %}>
+<span>{{e.cycle}} · #{{e.node}} · {{e.ip}}</span>
+<b class="{{'orange' if e.status=='疑似' else 'red' if e.status=='已排除' else 'green'}}">{{e.status}}</b>
+<span>{{e.source}}</span><small>{{e.evidence}}</small></label>{% endfor %}
+</div>
+<p><button name="action" value="approve-stops" disabled>确认加入恢复名单</button>
+<button class="alt" name="action" value="exclude-stops" disabled>排除所选</button></p>
+</form>{% else %}<small>暂无匹配记录。请检查代理商同步结果。</small>{% endif %}
 <h3>最近 30 条记录 · 北京时间</h3>
 {% for e in starts %}<p>#{{e.node}} · {{e.ip}} · {{e.stop_cn}} · {{e.status}} · 尝试 {{e.attempts}} 次</p>{% else %}<p>暂无流量保护关机记录</p>{% endfor %}
 </dialog>

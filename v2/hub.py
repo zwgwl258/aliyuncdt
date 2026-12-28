@@ -197,8 +197,8 @@ def archive_expired(db,cfg,now):
 ROOT=Path('/var/lib/cdt-hub')
 HERE=Path(__file__).resolve().parent
 TEMPLATE=Environment(loader=FileSystemLoader(HERE),autoescape=True).get_template('panel.html')
-NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/a9fefba16978b463c4ead1f34afdfbf1b935e494/v2/node.sh'
-DIGEST='9bba98ddc24428ee5d676eb373881e9d82e469f0bd5063bc9f802088954f1020'
+NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/efba8735a09a5dc422cb5cfe438330bd6eb4b532/v2/node.sh'
+DIGEST='1a6a9e3cc26a60c29710e0f61e7d05c3695be5c7c43b047580db112c76aacc0d'
 PHASE={'waiting':'候补','live':'已解析','adding':'加入中','removing':'退出中','retired':'已归档'}
 
 NY_LABEL={'legacy':'待升级','absent':'未安装','installing':'安装中','ready':'已就绪','running':'运行中','error':'异常'}
@@ -362,6 +362,53 @@ def init_starts(db):
         confirmed INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,sent INTEGER DEFAULT 0,
         status TEXT DEFAULT '等待重置',PRIMARY KEY(node,cycle),UNIQUE(instance,cycle))""")
 
+    if 'source' not in {r[1] for r in db.execute('PRAGMA table_info(month_starts)')}:
+        db.execute("ALTER TABLE month_starts ADD COLUMN source TEXT DEFAULT '关机上报'")
+    if 'evidence' not in {r[1] for r in db.execute('PRAGMA table_info(month_starts)')}:
+        db.execute("ALTER TABLE month_starts ADD COLUMN evidence TEXT DEFAULT ''")
+
+def recovery_cycles(now):
+    first=dt.datetime.fromtimestamp(now,d.TZ).replace(day=1)
+    return d.month(now),(first-dt.timedelta(days=1)).strftime('%Y-%m')
+
+def scan_stops(db,rows,meters,now):
+    current,prev=recovery_cycles(now)
+    dates=synced_expiries(rows)
+    stopped={r[1]:r[0] for r in rows if r[2] in ('已停止','已关机')}
+    for n in db.execute("""SELECT * FROM nodes WHERE phase='waiting' AND rid IS NULL AND alias_id IS NULL
+            AND old_ip IS NULL AND seen>0 AND seen<=? AND cycle IN (?,?)
+            AND ip IN (SELECT ip FROM nodes WHERE phase!='retired' GROUP BY ip HAVING count(*)=1)""",
+            (now-180,current,prev)):
+        ip=n['ip']
+        key=stopped.get(ip)
+        if not key or key not in meters or dates.get(ip,0)<=now:continue
+        used,total,_=meters[key]
+        local=n['used']/d.GB
+        reached=bool(n['reached_at']) or (n['exit_gb']>0 and local>=n['exit_gb'])
+        if not reached and used<190:continue
+        if used<=0 and (n['cycle']==current or not reached or local<=0):continue
+        # After rollover the old provider baseline may already be unavailable.
+        certain=reached and used>0 and n['cycle']==current
+        status='等待重置' if certain else '疑似'
+        source='历史达标' if certain else '跨月待核对' if n['cycle']==prev else '代理商高用量'
+        db.execute("""INSERT OR IGNORE INTO month_starts
+            (node,cycle,instance,ip,quota,stopped,status,source,evidence) VALUES(?,?,?,?,?,?,?,?,?)""",
+            (n['id'],n['cycle'],key,ip,total,n['seen'],status,source,f'本地 {local:.2f} / 平台 {used:.2f} GB'))
+
+def review_starts(db,ids,approve,now):
+    if not 1<=len(ids)<=100 or any(not re.fullmatch('[0-9]{1,16}',v) for v in ids):
+        raise web.HTTPBadRequest(text='请勾选 1 至 100 台')
+    allowed=('疑似',) if approve else ('疑似','等待重置','确认中','拒绝')
+    db.execute('BEGIN IMMEDIATE')
+    with db:
+        for key in ids:
+            event=db.execute('SELECT cycle,status FROM month_starts WHERE rowid=?',(key,)).fetchone()
+            if not event or event['cycle'] not in recovery_cycles(now) or event['status'] not in allowed:
+                raise web.HTTPConflict(text='名单已变化，请刷新后重试')
+            db.execute("""UPDATE month_starts SET status=?,confirmed=0,
+                source=CASE WHEN ? THEN '人工确认' ELSE source END WHERE rowid=?""",
+                ('等待重置' if approve else '已排除',approve,key))
+
 def record_limit(db,row,inventory,now):
     if inventory.get('cycle')!=d.month(now):return
     matches=[r for r in inventory.get('rows',[]) if r[1]==row['ip']]
@@ -374,8 +421,7 @@ def record_limit(db,row,inventory,now):
         VALUES(?,?,?,?,?,?)""",(row['id'],d.month(now),key,row['ip'],meter[1],now))
 
 async def recover_month(db,session,rows,regions,meters,now,deadline):
-    today=dt.datetime.fromtimestamp(now,d.TZ)
-    prev=(today.replace(day=1)-dt.timedelta(days=1)).strftime('%Y-%m')
+    _,prev=recovery_cycles(now)
     inventory={r[0]:r for r in rows}
     dates=synced_expiries(rows)
     db.execute("UPDATE month_starts SET status='待核实' WHERE status='开机中' AND sent<=?",(now-300,))
@@ -590,9 +636,11 @@ def make_app(root,auth,pin):
                 if save:
                     put(11,False)
                     put(12,False)
-                    db.execute("UPDATE month_starts SET status='账号已变更' WHERE status IN ('确认中','等待重置','拒绝')")
+                    db.execute("UPDATE month_starts SET status='账号已变更' WHERE status IN ('确认中','等待重置','拒绝','疑似')")
                 if save or reuse:
                     put(10,dict(token=token if save else saved['token'],paused=False,next=start+300))
+                if (save or reuse) and d.month(start)==d.month(time.time()):
+                    scan_stops(db,rows,readings,int(time.time()))
                 updated_dates=update_expiries(db,rows)
                 put(9,dict(rows=rows,meters=readings,cycle=d.month(start),stamp=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S')))
             dates=updated_dates
@@ -626,7 +674,10 @@ def make_app(root,auth,pin):
             rows=last_sync.get('rows',[])
             details,counts=instance_overview(db,rows,int(time.time()))
             return html(view=view,csrf=sess[1],details=details,counts=counts,
-                month_auto=get(12,False),
+                month_auto=get(12,False),reviewed=req.query.get('reviewed')=='1',
+                review=db.execute("""SELECT rowid AS choice,* FROM month_starts WHERE cycle IN (?,?)
+                    AND status IN ('疑似','等待重置','确认中','拒绝','已排除')
+                    ORDER BY status='疑似' DESC,cycle,node""",recovery_cycles(time.time())).fetchall(),
                 start_counts=db.execute("SELECT status,count(*) AS n FROM month_starts WHERE cycle IN (?,?) GROUP BY status",
                     (d.month(time.time()),(dt.datetime.now(d.TZ).replace(day=1)-dt.timedelta(days=1)).strftime('%Y-%m'))).fetchall(),
                 starts=db.execute("SELECT *,datetime(stopped,'unixepoch','+8 hours') AS stop_cn FROM month_starts ORDER BY stopped DESC LIMIT 30").fetchall(),
@@ -659,6 +710,10 @@ def make_app(root,auth,pin):
             nonlocal sync_task,sync_error,session_jar
             if sync_task and not sync_task.done():raise web.HTTPConflict(text='正在同步')
             action=form.get('action','once')
+            if action in ('approve-stops','exclude-stops'):
+                if not get(10,None):raise web.HTTPConflict()
+                review_starts(db,form.getall('pick',[]),action=='approve-stops',time.time())
+                return web.HTTPSeeOther('/?view=reseller&reviewed=1')
             if action in ('enable-month','disable-month'):
                 if not get(10,None):raise web.HTTPConflict()
                 put(12,action=='enable-month')
@@ -911,7 +966,7 @@ def make_app(root,auth,pin):
                    (now,used,cycle,ny,bbr,net,reached,modern,limit,row['id']))
         if exited or now-row['seen']>=60 or row['cycle']!=cycle:
             db.execute("""UPDATE month_starts SET status=CASE WHEN attempts>0 THEN '已恢复' ELSE '已自行上线' END
-                WHERE node=? AND stopped<? AND status IN ('等待重置','确认中','拒绝','待核实','开机中')""",(row['id'],now-45))
+                WHERE node=? AND stopped<? AND status IN ('疑似','等待重置','确认中','拒绝','待核实','开机中')""",(row['id'],now-45))
         if ny!=row['ny'] or net!=row['net'] or not row['seen'] or reached!=row['reached_at']:wake.set()
         stale=time.monotonic()>=recovery_until and row['phase']!='waiting' and now-max(row['checked'],row['attempted'],row['joined'])>180
         settings=get(3,{})

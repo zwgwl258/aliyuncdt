@@ -47,6 +47,18 @@ def node_guard(root):
             except InterruptedError:pass
             assert command.call_args_list[-1].args[0][-1]=='poweroff'
             assert ns['load'](ns['TRIP'])=='2027-01'
+        events=[]
+        def fail_notice(*args):
+            events.append('notify')
+            raise RuntimeError('no network')
+        def power(args,**kwargs):
+            events.append(args[-1])
+            if args[-1]=='poweroff':raise OSError('systemctl unavailable')
+        command.side_effect=power
+        with patch.dict(ns,notify_limit=fail_notice):
+            try:ns['hard_stop']('2027-01',{'token':'test'})
+            except InterruptedError:pass
+        assert events[:2]==['poweroff','notify'] and events.count('poweroff')>=2
     from unittest.mock import Mock
     health=dict(offline_minutes=30,minutes=30,offline_since=None)
     wake=Mock()
@@ -375,6 +387,33 @@ def overview_test():
     assert counts['running']==5 and counts['stopped']==1 and counts['other']==1
     db.close()
     print('PASS: reseller matching, conflicts, offline, expiry and old records')
+
+def historical_stops_test():
+    db=d.connect(':memory:')
+    d.init(db)
+    hub.init_starts(db)
+    now=int(d.dt.datetime(2026,12,30,tzinfo=d.TZ).timestamp())
+    rows=[]
+    meters={}
+    for i,(local,platform) in enumerate([(182,185),(12,195),(10,11),(195,197),(195,196),(195,195)],1):
+        ip=f'192.0.2.{i}'
+        key=f'i-{i}'
+        db.execute("INSERT INTO nodes(ip,token,used,cycle,seen) VALUES(?,?,?,'2026-12',?)",
+                   (ip,key,local*d.GB,now-3600))
+        rows.append([key,ip,'运行中' if i==4 else '已停止','','2026-12-29 00:00:00' if i==5 else '2027-01-20 00:00:00'])
+        meters[key]=(platform,200,False)
+    rows.append(['i-copy',rows[-1][1],'已停止','','2027-01-20 00:00:00'])
+    hub.scan_stops(db,rows,meters,now)
+    def states():return dict(db.execute('SELECT node,status FROM month_starts'))
+    assert states()=={1:'等待重置',2:'疑似'}
+    ids=[str(r[0]) for r in db.execute('SELECT rowid FROM month_starts ORDER BY node')]
+    hub.review_starts(db,ids[1:],True,now)
+    assert states()[2]=='等待重置'
+    hub.review_starts(db,ids,False,now)
+    hub.scan_stops(db,rows,meters,now)
+    assert states()=={1:'已排除',2:'已排除'}
+    db.close()
+    print('PASS: historical stop, suspect, manual approval, exclusion, duplicates and expiry')
 
 async def month_start_test():
     db=d.connect(':memory:')
@@ -827,6 +866,7 @@ if __name__=='__main__':
         asyncio.run(proxy(Path(tmp)/'proxy'))
         asyncio.run(autosync(Path(tmp)/'auto'))
         overview_test()
+        historical_stops_test()
         asyncio.run(month_start_test())
         asyncio.run(change_test())
         asyncio.run(inventory_http())
