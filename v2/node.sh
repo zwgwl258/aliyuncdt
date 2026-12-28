@@ -64,10 +64,10 @@ if [[ ${1:-} == --upgrade ]]; then
     upgrade=1
     [[ -s /etc/cdt-node.json && -s /var/lib/cdt-node/state.json && -x /usr/local/sbin/cdt-node && -f /etc/systemd/system/cdt-node.service ]] || { echo '未发现完整 V2 节点'; exit 1; }
     case "$(sha256sum /usr/local/sbin/cdt-node | cut -d' ' -f1)" in
-        d304667038fb0a135abd0440c5a9f0b40415285dda2226e0f429e1a133c734cc)
+        a5807c442094d13046c707b11cdfba2e348f54a335226ca307858c438aa76e33)
             enable_node_swap || echo 'Swap 配置未完成，请检查磁盘和系统支持；节点服务继续运行'
             exit 0 ;;
-        c132151b1f61bbd507bd291b1a0cf1629c87babc449804222e867db8625f59d9|69ae84d9b2af61f532a4a6d7a2f74c50fcd5cc90e00011286cf0ac7458c65a06|4a0ee44afc982da40a507966a8527a63f06d08fefa799f6779f79efa8036608a|297918aeb29c2695efb28c57d6cadb07268a8e51b20c782ccd50c07871437572|b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|64887d6bdc34eb78017b5c11a3cb15fc96c9f15bfa43f808885b1836f34660f5|6e0a74f62cba993602c4cb895257fcc212a3930ac4a2509f4b6bc88c5d851b6c|96a476747f97108b9aa4005826eb1a84aeccaacc322a69a951592059c85f7d56|3acabce8664bcb7cb06542219ada72a757d2a0b7d1512b6d71c051225ccb8b17|486198c9e50b593369039035574b522cbdb3a39e4825275306a6d90121575134|36f71dfae2502371c184dc80ba9f4d1d69f88cf6b0228f103e4b0d1a5a88a092|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
+        d304667038fb0a135abd0440c5a9f0b40415285dda2226e0f429e1a133c734cc|835ab5f0137a63f594f26643eadf1a93cf6bedad80461684563422e66fcadf9e|c132151b1f61bbd507bd291b1a0cf1629c87babc449804222e867db8625f59d9|69ae84d9b2af61f532a4a6d7a2f74c50fcd5cc90e00011286cf0ac7458c65a06|4a0ee44afc982da40a507966a8527a63f06d08fefa799f6779f79efa8036608a|297918aeb29c2695efb28c57d6cadb07268a8e51b20c782ccd50c07871437572|b6c373030b5d1e4140d2bd595f7c634b03334ba6faf30e3852d5e6a3398c4bdd|64887d6bdc34eb78017b5c11a3cb15fc96c9f15bfa43f808885b1836f34660f5|6e0a74f62cba993602c4cb895257fcc212a3930ac4a2509f4b6bc88c5d851b6c|96a476747f97108b9aa4005826eb1a84aeccaacc322a69a951592059c85f7d56|3acabce8664bcb7cb06542219ada72a757d2a0b7d1512b6d71c051225ccb8b17|486198c9e50b593369039035574b522cbdb3a39e4825275306a6d90121575134|36f71dfae2502371c184dc80ba9f4d1d69f88cf6b0228f103e4b0d1a5a88a092|36199fb07b4405be5d1213d4ee1de5121d515a70e39033aaaf075639ef4f56a2) ;;
         *) echo '节点版本不同或已升级，未修改'; exit 1 ;;
     esac
 else
@@ -392,7 +392,7 @@ def stop_ny(ny):
         print('NY 停止失败')
         return False
 
-def report(c,used=None,invite=None,ny=None,link=None,cycle=None,started=None,limit_stop=False):
+def report(c,used=None,invite=None,ny=None,link=None,cycle=None,started=None,limit_stop=False,update_check=False):
     # Pin the manager certificate before sending registration or heartbeat data.
     ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.check_hostname=False
@@ -409,7 +409,7 @@ def report(c,used=None,invite=None,ny=None,link=None,cycle=None,started=None,lim
         if ny is not None:data.update(ny=ny,bbr=bbr_status())
         if link:data.update(net=link.state,probe_ip=link.ip)
         if invite:data['invite']=invite
-        conn.request('POST','/api/join' if invite else '/api/beat',json.dumps(data),{'Content-Type':'application/json'})
+        conn.request('POST','/api/update' if update_check else '/api/join' if invite else '/api/beat',json.dumps(data),{'Content-Type':'application/json'})
         res=conn.getresponse()
         if res.status!=200:
             raise ValueError('管理端拒绝请求 HTTP '+str(res.status))
@@ -547,10 +547,69 @@ def run(c,s):
             shutdown(s,'计数或存储异常 '+str(e))
         time.sleep(1)
 
+NODE_BUILD=1
+
+def release_body(package,digest):
+    if not hmac.compare_digest(hashlib.sha256(package).hexdigest(),digest):
+        raise ValueError('节点版本与管理端不一致')
+    body=package.split(b"cat > "+b'"$tmp" <<'+b"'PY'\n",1)[1].split(b'\nPY\n',1)[0]+b'\n'
+    build=re.search(rb'^NODE_BUILD=(\d+)$',body,re.M)
+    if not build or int(build[1])<=NODE_BUILD:raise ValueError('拒绝重复更新或降级')
+    compile(body,'cdt-node','exec')
+    return body
+
+def auto_update(c):
+    import tempfile
+    def ready():
+        s=load(STATE)
+        now=time.time()
+        if (s['month']!=month(now) or s['start'] is not None or s['used']>=190*GB
+                or (TRIP.exists() and load(TRIP)==s['month'])):return ''
+        for unit in ('cdt-guard','cdt-node'):
+            if sp.run(['systemctl','is-active','--quiet',unit],timeout=5).returncode:return ''
+        if sp.run(['systemctl','is-active','--quiet','cdt-ny'],timeout=5).returncode==0:return ''
+        return report(c,used=s['used'],cycle=s['month'],update_check=True).get('digest','')
+    digest=ready()
+    if not re.fullmatch('[0-9a-f]{64}',digest):return
+    installed=ROOT/'release.sha256'
+    if installed.exists() and installed.read_text().strip()==digest:return
+    # The hub can pin a checksum, never a download host, script or command.
+    package=sp.check_output(['/usr/bin/curl','-q','-fsS','--max-time','45','--max-filesize','1048576',
+        'https://raw.githubusercontent.com/zwgwl258/aliyuncdt/main/v2/node.sh'],timeout=50)
+    body=release_body(package,digest)
+    path=Path('/usr/local/sbin/cdt-node')
+    backup=path.with_name('.cdt-node.previous')
+    def stage(target,data):
+        with tempfile.NamedTemporaryFile(dir=path.parent,delete=False) as f:
+            f.write(data)
+            os.fchmod(f.fileno(),0o700)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(f.name,target)
+    def restart(unit):
+        sp.run(['systemctl','restart',unit],check=True,timeout=30)
+        time.sleep(4)
+        sp.run(['systemctl','is-active','--quiet',unit],check=True,timeout=5)
+    if ready()!=digest:return
+    stage(backup,path.read_bytes())
+    stage(path,body)
+    try:
+        restart('cdt-node')
+        restart('cdt-guard')
+    except Exception:
+        os.replace(backup,path)
+        try:restart('cdt-node')
+        finally:restart('cdt-guard')
+        raise
+    installed.write_text(digest)
+    print('自动更新完成',digest[:12])
+
 if __name__=='__main__':
     os.umask(0o077)
     if sys.argv[1:]==['setup']:
         setup()
+    elif sys.argv[1:]==['update']:
+        auto_update(load(CFG))
     elif sys.argv[1:]==['guard']:
         try:guard(load(CFG))
         except (OSError,ValueError,KeyError):
@@ -655,6 +714,32 @@ ReadWritePaths=/var/lib/cdt-node
 WantedBy=multi-user.target
 GUARD
 chmod 644 /etc/systemd/system/cdt-guard.service
+cat > /etc/systemd/system/cdt-update.service <<'UPDATE'
+[Unit]
+Description=CDT idle node update check
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/flock -n /run/cdt-update.lock /usr/bin/python3 /usr/local/sbin/cdt-node update
+TimeoutStartSec=240
+UMask=0077
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/usr/local/sbin /var/lib/cdt-node /run
+PrivateTmp=yes
+UPDATE
+cat > /etc/systemd/system/cdt-update.timer <<'TIMER'
+[Unit]
+Description=CDT periodic idle update
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=30min
+RandomizedDelaySec=5min
+[Install]
+WantedBy=timers.target
+TIMER
+chmod 644 /etc/systemd/system/cdt-update.{service,timer}
+if [[ -f $0 ]]; then sha256sum "$0" | cut -d' ' -f1 > /var/lib/cdt-node/release.sha256; fi
 systemctl daemon-reload
 systemctl enable --now cdt-guard
 if (( upgrade )); then
@@ -666,5 +751,6 @@ fi
 sleep 2
 systemctl is-active --quiet cdt-guard || { echo "独立流量保护未运行"; exit 1; }
 systemctl is-active --quiet "$app" || { journalctl -u "$app" -n 10; exit 1; }
+systemctl enable --now cdt-update.timer
 /usr/local/sbin/$app status
 enable_node_swap || echo 'Swap 配置未完成，请检查磁盘和系统支持；节点服务继续运行'
