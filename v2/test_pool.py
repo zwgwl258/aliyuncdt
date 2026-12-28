@@ -361,8 +361,14 @@ def overview_test():
           ['i-b','b','运行中','','2027-01-01 00:00:00'],
           ['i-c','c','已停止','','2027-01-08 00:00:01'],
           ['i-d','d','运行中'],['i-e','e','运行中'],['i-f','e','运行中'],['i-g','','停止中']]
-    assert hub.synced_expiries(db,rows+[rows[1],['i-x','c','运行中','','错误']])=={'a':rows[0][4]}
-    assert hub.synced_expiries(db,[rows[0][:3],rows[1][:4]+['无效']])=={}
+    assert hub.synced_expiries(rows+[rows[1],['i-x','c','运行中','','错误']])=={'a':now+7*86400}
+    assert hub.synced_expiries([rows[0][:3],rows[1][:4]+['无效']])=={}
+    db.execute("UPDATE nodes SET joined=?,cycle=?,net='ok',seen=?",(now,d.month(now),now))
+    hub.update_expiries(db,rows)
+    assert [r['ip'] for r in d.candidates(db,now,d.month(now),False,10)]==['a','c']
+    db.execute("UPDATE nodes SET seen=? WHERE ip='a'",(now-179,))
+    db.execute("UPDATE nodes SET seen=? WHERE ip='b'",(now-180,))
+    db.execute("UPDATE nodes SET seen=? WHERE ip='c'",(now-500,))
     details,counts=hub.instance_overview(db,rows,now)
     assert [r[2] for r in details]==['online','offline','offline','missing','conflict','conflict','noip']
     assert counts['offline']==counts['soon']==counts['expired']==counts['missing']==1

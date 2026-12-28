@@ -5,7 +5,7 @@ import dnspod
 
 GB=10**9
 TZ=dt.timezone(dt.timedelta(hours=8))
-QUEUE_ORDER="date(expires(joined),'unixepoch','+8 hours') ASC, used DESC, joined ASC, id ASC"
+QUEUE_ORDER="date(coalesce(synced_until,expires(joined)),'unixepoch','+8 hours') ASC, used DESC, joined ASC, id ASC"
 
 def expiry(joined):
     start=dt.datetime.fromtimestamp(joined,TZ)
@@ -30,6 +30,9 @@ def threshold(policy,now):
     clock=dt.datetime.fromtimestamp(now,TZ).strftime('%H:%M')
     low=start<=clock<end if start<end else clock>=start or clock<end
     return quiet if low else normal
+
+def deadline(row):
+    return row['synced_until'] or expires(row['joined'])
 
 def month(now):
     return dt.datetime.fromtimestamp(now,TZ).strftime('%Y-%m')
@@ -71,6 +74,8 @@ def init(db):
     """)
 
     columns={r[1] for r in db.execute('PRAGMA table_info(nodes)')}
+    if 'synced_until' not in columns:
+        db.execute('ALTER TABLE nodes ADD COLUMN synced_until INTEGER')
     if 'carrier' not in columns:
         db.execute("ALTER TABLE nodes ADD COLUMN carrier TEXT NOT NULL DEFAULT '默认'")
     if 'alias_id' not in columns:
@@ -110,7 +115,7 @@ def move(db,row,ip):
                   (row['id'],ip,ip)).fetchone():return False
     if row['old_ip'] and ip!=row['old_ip']:return False
     old=None if row['phase']=='waiting' else row['ip']
-    db.execute("""UPDATE nodes SET ip=?,old_ip=?,net='unknown',
+    db.execute("""UPDATE nodes SET ip=?,old_ip=?,synced_until=NULL,net='unknown',
                 phase=CASE WHEN net='bad' AND phase!='waiting' THEN 'removing' ELSE phase END
                 WHERE id=?""",(ip,old,row['id']))
     return True
@@ -123,7 +128,7 @@ def fail(db,row,now,msg):
 
 def candidates(db,now,cycle,ny,limit):
     return db.execute(f"""SELECT * FROM nodes WHERE phase='waiting' AND net='ok' AND failures<3 AND seen>?
-        AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000 AND (?=0 OR ny IN ('ready','running')) AND expires(joined)>?
+        AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000 AND (?=0 OR ny IN ('ready','running')) AND coalesce(synced_until,expires(joined))>?
         ORDER BY {QUEUE_ORDER} LIMIT ?""",(now-180,cycle,ny,now,limit)).fetchall()
 
 CARRIERS=('电信','联通','移动')
@@ -207,7 +212,7 @@ def refresh(db,c,now=None):
     previous=month(now-300)
     recovering=c.get('recovering',False)
     eligible=[r for r in active if r['net']!='bad' and r['phase']!='removing' and not (r['old_ip'] and r['failures']>=3) and (now-r['seen']<180 or (recovering and r['phase']=='live'))
-              and expires(r['joined'])>now and r['reached_at'] is None and r['used']<r['exit_gb']*GB
+              and deadline(r)>now and r['reached_at'] is None and r['used']<r['exit_gb']*GB
               and (r['cycle']==cycle or (settling and r['cycle']==previous and r['phase']=='live'))
               and (not ny or r['ny'] in ('ready','running'))]
     targets=c.get('lines') or {'默认':c['limit']}
@@ -230,7 +235,7 @@ def refresh(db,c,now=None):
         first=next((r for r in candidates(db,now,cycle,ny,len(ips)+1) if r['ip'] not in ips),None)
         last=eligible[-1]
         if (first and first['joined'] and last['joined'] and last['net']=='ok'
-                and expiry(first['joined']).date()<expiry(last['joined']).date()):
+                and (deadline(first)+28800)//86400<(deadline(last)+28800)//86400):
             keep.remove(last['id'])
             shrink.add(last['id'])
     for row in active:
@@ -241,7 +246,7 @@ def refresh(db,c,now=None):
         matches=[k for k,v in records.items() if v['Value']==ip]
         leave=i not in keep
         if leave:
-            scheduled=i in shrink or (row['phase']=='live' and expires(row['joined'])<=now)
+            scheduled=i in shrink or (row['phase']=='live' and deadline(row)<=now)
             pending=-1 if scheduled and not row['ny_until'] else row['ny_until']
             db.execute("UPDATE nodes SET phase='removing',ny_until=? WHERE id=?",(pending,i))
         try:
@@ -323,7 +328,7 @@ def refresh(db,c,now=None):
 def create(db,c,row,now):
     i=row['id']
     fresh=db.execute('SELECT * FROM nodes WHERE id=?',(i,)).fetchone()
-    if (expires(fresh['joined'])<=now or fresh['cycle']!=month(now) or fresh['net']!='ok' or fresh['reached_at'] is not None or fresh['used']>=fresh['exit_gb']*GB or now-fresh['seen']>=180 or
+    if (deadline(fresh)<=now or fresh['cycle']!=month(now) or fresh['net']!='ok' or fresh['reached_at'] is not None or fresh['used']>=fresh['exit_gb']*GB or now-fresh['seen']>=180 or
             (c.get('ny_enabled') and fresh['ny'] not in ('ready','running'))):
         db.execute("UPDATE nodes SET phase='waiting' WHERE id=?",(i,))
         return

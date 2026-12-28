@@ -131,8 +131,9 @@ def traffic(db,now,pool,unit=180):
     quota=0
     for joined,used,eligible,ready,*version in pool:
         capacity=unit if version and version[0] else 180
-        deadline=expiry(joined).timestamp() if joined else boundary
-        if not joined:unknown+=1
+        exact=version[1] if len(version)>1 else None
+        deadline=exact or (expiry(joined).timestamp() if joined else boundary)
+        if not joined and not exact:unknown+=1
         if deadline<=now:continue
         if eligible:
             quota+=capacity
@@ -153,32 +154,41 @@ expiry=d.expiry
 def estimated_expiry(joined):
     return expiry(joined).strftime('%Y-%m-%d %H:%M') if joined else '—'
 
-def synced_expiries(db,inventory):
+def synced_expiries(inventory):
     if not inventory:return {}
-    unique={r[0] for r in db.execute("SELECT ip FROM nodes WHERE phase!='retired' GROUP BY ip HAVING COUNT(*)=1")}
     counts=collections.Counter(row[1] for row in inventory)
     dates={}
     for row in inventory:
         ip=row[1]
-        if not ip or ip not in unique or counts[ip]!=1 or len(row)!=5:continue
+        if not ip or counts[ip]!=1 or len(row)!=5:continue
         try:date=dt.datetime.strptime(row[4],'%Y-%m-%d %H:%M:%S')
         except (TypeError,ValueError):continue
-        dates[ip]=date.strftime('%Y-%m-%d %H:%M:%S')
+        if date.year>=2000:dates[ip]=int(date.replace(tzinfo=d.TZ).timestamp())
+    return dates
+
+def update_expiries(db,inventory):
+    unique={r[0] for r in db.execute("SELECT ip FROM nodes WHERE phase!='retired' GROUP BY ip HAVING COUNT(*)=1")}
+    dates=synced_expiries(inventory)
+    changes=[]
+    for r in db.execute("SELECT id,ip,synced_until FROM nodes WHERE phase!='retired'"):
+        exact=dates.get(r['ip']) if r['ip'] in unique else None
+        if exact!=r['synced_until']:changes.append((exact,r['id']))
+    db.executemany('UPDATE nodes SET synced_until=? WHERE id=?',changes)
     return dates
 
 def archive_expired(db,cfg,now):
-    candidates=db.execute("""SELECT id,ip,seen,joined FROM nodes
+    candidates=db.execute("""SELECT id,ip,seen,joined,synced_until FROM nodes
         WHERE phase='waiting' AND rid IS NULL AND old_ip IS NULL AND joined>0
         AND max(seen,joined)<?""",(now-86400,)).fetchall()
-    due=[r for r in candidates if expiry(r['joined']).timestamp()<=now]
+    due=[r for r in candidates if d.deadline(r)<=now]
     if not due:return
     # Only dispatch owns DNS deletion. Recheck after the network call in case of a heartbeat.
     addresses={r['Value'] for r in d.snapshot(cfg).values()}
     db.execute('BEGIN IMMEDIATE')
     try:
         db.executemany("""UPDATE nodes SET phase='retired',archived_at=?
-            WHERE id=? AND ip=? AND seen=? AND phase='waiting' AND rid IS NULL AND old_ip IS NULL""",
-            ((now,r['id'],r['ip'],r['seen']) for r in due if r['ip'] not in addresses))
+            WHERE id=? AND ip=? AND seen=? AND phase='waiting' AND rid IS NULL AND old_ip IS NULL AND coalesce(synced_until,expires(joined))<=?""",
+            ((now,r['id'],r['ip'],r['seen'],now) for r in due if r['ip'] not in addresses))
         db.execute('COMMIT')
     except Exception:
         db.execute('ROLLBACK')
@@ -359,6 +369,8 @@ def make_app(root,auth,pin):
     def put(key,data):
         db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',(key,json.dumps(data)))
     if not get(1,None):put(1,secrets.token_hex(32))
+    db.execute('BEGIN IMMEDIATE')
+    with db:dates=update_expiries(db,get(9,{}).get('rows',[]))
     gate=asyncio.Lock()
     sessions={}
     rates=collections.OrderedDict()
@@ -418,7 +430,7 @@ def make_app(root,auth,pin):
         cutoff=now-180
         ny=get(3,{}).get('enabled',False)
         ready=" AND ny IN ('ready','running')" if ny else ''
-        ready+=f" AND failures<3 AND net='ok' AND expires(joined)>{int(now)}"
+        ready+=f" AND failures<3 AND net='ok' AND coalesce(synced_until,expires(joined))>{int(now)}"
         totals=db.execute(f"""SELECT count(*),coalesce(sum(seen>?),0),coalesce(sum(phase='live'),0),
               coalesce(sum(phase='waiting' AND seen>? AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000{ready}),0),
               coalesce(sum(CASE WHEN cycle=? THEN used ELSE 0 END),0)+
@@ -426,7 +438,7 @@ def make_app(root,auth,pin):
               FROM nodes WHERE phase!='retired'""",(cutoff,cutoff,cycle,cycle,cycle)).fetchone()
         pool=db.execute(f"""SELECT joined,used,
               (phase IN ('live','waiting') AND seen>? AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000{ready}),
-              (seen>?{ready}),guard195 FROM nodes WHERE phase!='retired'""",(cutoff,cycle,cutoff))
+              (seen>?{ready}),guard195,synced_until FROM nodes WHERE phase!='retired'""",(cutoff,cycle,cutoff))
         forecast=traffic(db,now,pool,min(get(7,d.DEFAULT_POLICY)[:2]))
         q=req.query.get('q','').strip()[:45]
         tab=req.query.get('tab','')
@@ -453,9 +465,8 @@ def make_app(root,auth,pin):
                 WHEN phase IN ('live','adding') THEN CASE carrier WHEN '电信' THEN 1 WHEN '联通' THEN 2 WHEN '移动' THEN 3 ELSE 4 END
                 ELSE 5 END,'''+order
             args.extend([cutoff,cycle,now,cycle])
-        dates=synced_expiries(db,get(9,{}).get('rows',[]))
         for r in db.execute('SELECT * FROM nodes'+cond+' ORDER BY '+order+' LIMIT 50 OFFSET ?',args+[(page-1)*50]):
-            expires=dates.get(r['ip']) if r['phase']!='retired' else None
+            expires=dt.datetime.fromtimestamp(r['synced_until'],d.TZ).strftime('%Y-%m-%d %H:%M:%S') if r['synced_until'] else None
             if not expires:expires=estimated_expiry(r['joined'])+' 估' if r['joined'] else '—'
             age=now-r['seen']
             used=r['used']/d.GB if r['cycle']==cycle else None
@@ -480,7 +491,7 @@ def make_app(root,auth,pin):
     session_jar=None
     keyfile=root/'reseller.key'
     async def sync_reseller(account=None,pw=None,save=False,target=None,scheduled=False):
-        nonlocal sync_error,session_jar
+        nonlocal sync_error,session_jar,dates
         sync_error=''
         saved=get(10,None)
         reuse=account is None
@@ -515,7 +526,10 @@ def make_app(root,auth,pin):
                 if save:put(11,False)
                 if save or reuse:
                     put(10,dict(token=token if save else saved['token'],paused=False,next=start+300))
+                updated_dates=update_expiries(db,rows)
                 put(9,dict(rows=rows,stamp=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S')))
+            dates=updated_dates
+            wake.set()
             if save or reuse:session_jar=jar
         except reseller.SyncError as exc:
             sync_error=str(exc)+' 已保留上次结果。'
@@ -765,6 +779,8 @@ def make_app(root,auth,pin):
             try:
                 if prior:db.execute("UPDATE nodes SET phase='retired' WHERE id=?",(prior['id'],))
                 db.execute('INSERT INTO nodes(ip,token,used,cycle,joined) VALUES (?,?,?,?,?)',(ip,key,used,cycle,now))
+                if ip in dates:
+                    db.execute('UPDATE nodes SET synced_until=? WHERE token=?',(dates[ip],key))
                 db.execute('COMMIT')
             except sqlite3.IntegrityError:
                 db.execute('ROLLBACK')
@@ -783,6 +799,8 @@ def make_app(root,auth,pin):
                 row=db.execute(lookup,(key,)).fetchone()
                 if not row:raise web.HTTPForbidden()
                 if row['ip']!=ip and not d.move(db,row,ip):raise web.HTTPConflict()
+                if ip in dates:
+                    db.execute('UPDATE nodes SET synced_until=? WHERE token=?',(dates[ip],key))
                 row=db.execute(lookup,(key,)).fetchone()
                 now=int(time.time())
                 cycle=d.month(now)
@@ -818,7 +836,7 @@ def make_app(root,auth,pin):
                 db.execute('UPDATE nodes SET ny_until=0 WHERE id=? AND ny_until=?',(row['id'],row['ny_until']))
             elif row['phase']!='live':
                 reply['ny_grace']=max(0,row['ny_until']-now)
-        if (net=='ok' and not row['old_ip'] and reply['ny_enabled'] and ny=='ready' and row['phase']=='live' and row['rid'] is not None
+        if (net=='ok' and d.deadline(row)>now and not row['old_ip'] and reply['ny_enabled'] and ny=='ready' and row['phase']=='live' and row['rid'] is not None
                 and not row['failures'] and row['cycle']==cycle and not exited
                 and 0<=now-row['checked']<=60 and 0<row['seen']<=now and now-row['seen']<180):
             reply['ny_start']=dict(token=settings['token'],url=settings['url'])
