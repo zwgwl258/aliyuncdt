@@ -1,5 +1,5 @@
 """Read-only inventory. Session cookies stay in memory."""
-import ipaddress, json, os
+import asyncio, ipaddress, json, os
 import re
 import aiohttp
 from yarl import URL
@@ -38,23 +38,26 @@ async def request(session,method,path,**kwargs):
         if method=='GET' and result.get('code') in (401,'401'):
             raise Expired('会话已失效。')
         if result.get('code')!=200:
+            if path=='/api/ecs/refresh' and str(result.get('code')) not in ('403','429'):
+                raise SyncError('实例状态刷新失败。')
             raise AuthError('登录未通过，请核对账号密码或验证要求。' if method=='POST' else '实例列表请求未通过，请检查会话与读取权限。')
         return result['data']
 
-async def inventory(account,password,jar=None):
+async def inventory(account,password,jar=None,reconcile=None):
     timeout=aiohttp.ClientTimeout(total=20)
     async with aiohttp.ClientSession(timeout=timeout,trust_env=False,cookie_jar=jar) as session:
         if session.cookie_jar.filter_cookies(URL(SITE+'/api/instances')):
             try:
-                return await read_pages(session)
+                return await read_pages(session,reconcile)
             except Expired:
                 session.cookie_jar.clear()
         user=await request(session,'POST','/api/login',json={'username':account,'password':password})
         if not isinstance(user,dict) or 'user_id' not in user:
             raise AuthError('无法确认登录成功。')
-        return await read_pages(session)
+        return await read_pages(session,reconcile)
 
-async def read_pages(session):
+async def read_pages(session,reconcile=None):
+    regions={}
     rows={}
     page=1
     while True:
@@ -72,6 +75,7 @@ async def read_pages(session):
             key=item['instance_id']
             if not re.fullmatch('i-[a-zA-Z0-9]{1,100}',key) or key in rows:
                 raise SyncError('实例 ID 无效或重复，请重新同步。')
+            regions[key]=item.get('region')
             ip=item['public_ip']
             ip=str(ipaddress.ip_address(ip)) if ip and ip not in ('-','—') else ''
             state=item['status']
@@ -81,4 +85,22 @@ async def read_pages(session):
         if page>=pages:break
         page+=1
     if len(rows)!=total:raise SyncError('已读取数量与平台总数不符。')
-    return list(rows.values())
+    result=list(rows.values())
+    if reconcile:
+        await reconcile(session,result,regions)
+    return result
+
+async def refresh_power(session,row,region):
+    if not isinstance(region,str) or not region.strip():return False
+    try:
+        data=await request(session,'GET','/api/ecs/refresh',
+                           params={'instance_id':row[0],'region':region},timeout=8)
+    except AuthError:
+        raise
+    except (SyncError,aiohttp.ClientError,asyncio.TimeoutError,ValueError,KeyError,TypeError,AttributeError):
+        return False
+    if not isinstance(data,dict) or data.get('instance_id',row[0])!=row[0]:return False
+    status=data.get('status')
+    if not isinstance(status,str) or not status.strip() or len(status)>40:return False
+    row[2]=STATES.get(status.lower(),status)
+    return True

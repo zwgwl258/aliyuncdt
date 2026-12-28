@@ -387,15 +387,33 @@ async def inventory_http():
         p=int(req.query['page'])
         item=dict(instance_id='i-'+str(1 if duplicate else p),public_ip='192.0.2.1' if p==1 else None,
                   status='Running' if p==1 else 'Stopped',remark='not retained')
-        if p==1:item.update(created_at='2026-12-28 17:57:16',expired_time='2027-01-29 00:00:00')
+        if p==1:item.update(region='cn-test',created_at='2026-12-28 17:57:16',expired_time='2027-01-29 00:00:00')
         return web.json_response(dict(code=200,data=dict(page=p,pages=2,total=2,items=[item])))
-    upstream.add_routes([web.post('/api/login',login),web.get('/api/instances',listing)])
+    calls=[]
+    async def refresh(req):
+        assert req.cookies.get('test')=='session'
+        calls.append(dict(req.query))
+        if req.query['instance_id']=='i-bad':return web.json_response(dict(code=500))
+        return web.json_response(dict(code=200,data=dict(status='Stopped')))
+    upstream.add_routes([web.post('/api/login',login),web.get('/api/instances',listing),
+                         web.get('/api/ecs/refresh',refresh)])
     async with TestServer(upstream) as server:
         with patch.object(hub.reseller,'SITE','http://localhost:'+str(server.port)):
             assert await hub.reseller.inventory('demo','example')==[['i-1','192.0.2.1','运行中','2026-12-28 17:57:16','2027-01-29 00:00:00'],['i-2','','已停止','','']]
             jar=hub.reseller.aiohttp.CookieJar()
             logins.clear()
-            await hub.reseller.inventory('demo','example',jar)
+            db=d.connect(':memory:')
+            d.init(db)
+            db.execute("INSERT INTO nodes(ip,token,used,cycle,seen) VALUES('192.0.2.1','demo',0,'m',0)")
+            async def check(session,rows,regions):
+                assert await hub.reconcile_power(db,session,rows,regions,180)==0
+                assert await hub.reconcile_power(db,session,rows,regions,180)==0
+                bad=[['i-bad','192.0.2.1','已停止']]
+                assert await hub.reconcile_power(db,session,bad,{'i-bad':'cn-test'},179)==1
+                assert bad[0][2]=='已停止'
+            result=await hub.reseller.inventory('demo','example',jar,check)
+            assert result[0][2]=='已停止' and calls==[dict(instance_id=k,region='cn-test') for k in ('i-1','i-bad')]
+            db.close()
             await hub.reseller.inventory('demo','example',jar)
             assert len(logins)==1
             jar.update_cookies({'test':'expired'},hub.reseller.URL(hub.reseller.SITE+'/'))

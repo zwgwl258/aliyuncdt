@@ -243,6 +243,17 @@ def carrier_usage(db,now):
         amounts[line]=total/d.GB
     return amounts
 
+async def reconcile_power(db,session,rows,regions,now,deadline=None):
+    details,_=instance_overview(db,rows,now)
+    pending=[row for row,state,probe,*_ in details
+             if (state,probe) in (('running','offline'),('stopped','online'))]
+    refreshed=0
+    for row in pending:
+        if deadline and time.monotonic()>=deadline:break
+        if await reseller.refresh_power(session,row,regions.get(row[0])):
+            refreshed+=1
+    return len(pending)-refreshed
+
 def instance_overview(db,rows,now):
     nodes=collections.defaultdict(list)
     for n in db.execute("SELECT ip,id,seen FROM nodes WHERE phase!='retired'"):
@@ -421,7 +432,12 @@ def make_app(root,auth,pin):
                 return
         try:
             jar=session_jar if reuse and session_jar is not None else reseller.aiohttp.CookieJar()
-            rows=await asyncio.wait_for(reseller.inventory(account,pw,jar),240)
+            deadline=time.monotonic()+225
+            async def reconcile(session,rows,regions):
+                nonlocal sync_error
+                failed=await reconcile_power(db,session,rows,regions,int(time.time()),deadline)
+                if failed:sync_error=f'{failed} 台实例刷新失败，仍显示列表状态。'
+            rows=await asyncio.wait_for(reseller.inventory(account,pw,jar,reconcile if reuse else None),240)
             if save:
                 try:token=reseller.credentials(keyfile,values=[account,pw])
                 except Exception:
