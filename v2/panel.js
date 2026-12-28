@@ -208,6 +208,12 @@ if(el('rows')){
   refresh();setInterval(refresh,15000);
 }
 
+if(el('accountOpen')){
+  const box=el('accountBox');
+  el('accountOpen').onclick=()=>box.showModal();
+  el('accountClose').onclick=()=>box.close();
+  box.onclose=()=>box.querySelector('form').reset();
+}
 if(el('syncBusy'))setTimeout(()=>location.reload(),5000);
 if(el('findInstance'))el('findInstance').oninput=e=>{
   const q=e.target.value.trim().toLowerCase();
@@ -215,5 +221,5 @@ if(el('findInstance'))el('findInstance').oninput=e=>{
 };
 
 if(el('autoSync')&&!el('syncBusy'))setInterval(()=>{
-  if(!document.hidden&&!document.querySelector('details[open]')&&!el('findInstance').value)location.reload();
+  if(!document.hidden&&!el('accountBox').open&&!el('findInstance').value)location.reload();
 },300000);

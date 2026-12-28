@@ -50,7 +50,14 @@
 #carrierUsage b{font-size:15px;color:#133044}
 #carrierUsage span.fast,#carrierUsage .fast b{background:#def7ef;color:#006b59}
 @media(max-width:1080px){ #carrierUsage{order:3;flex-basis:100%}}
-</style><script src="/panel-script?v=10" defer></script></head><body>
+#accountBox{border:0;border-radius:16px;width:min(560px,94vw);padding:24px;color:inherit}
+#accountBox::backdrop{background:#102b3e66}
+#accountBox h2,.agentTop h1{margin:0}
+.agentTop{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:18px 0 12px}
+.agentTop form{margin-left:auto}
+.agentTop button{padding:8px 14px}
+#accountBox .grid{margin-top:16px}
+</style><script src="/panel-script?v=11" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -83,26 +90,25 @@
 <div class="line tools"><small id="count"></small><button class="alt right" id="prev">上一页</button><button class="alt" id="next">下一页</button></div></div>
 <p class="note">新版常规 {{policy[0]}} GB，低峰 {{policy[2]}}～{{policy[3]}} 为 {{policy[1]}} GB，195 GB 本地强制关机。旧版 180 / 190 GB。鼠标悬停本月已用查看各机阈值。180 秒无心跳标为失联。流量仅为本地统计。</p>
 {% elif view=='reseller' %}
-<h1>代理商 · 实例管理</h1>
-<section class="box">
-{% if saved %}
-<p id="autoSync"><b class="{{'orange' if paused else 'green'}}">{{'自动同步已暂停，请核对凭据' if paused else '已保存 · 每 5 分钟自动同步'}}</b> · 关闭网页后仍由管理端执行</p>
-{% if not busy %}<form action="/reseller" method="post" class="line"><input type="hidden" name="csrf" value="{{csrf}}">
-<button name="action" value="now">{{'重试并恢复自动同步' if paused else '立即同步'}}</button>
-<button class="alt" name="action" value="clear">停止并清除凭据</button></form>{% endif %}
-{% endif %}
-{% if busy %}<b id="syncBusy" class="green">同步中，页面将自动刷新…</b>{% else %}
-{% if saved %}<details><summary>更新代理商账号或密码</summary>{% endif %}
+<div class="agentTop"><h1>代理商 · 实例管理</h1>
+<button id="accountOpen" type="button" aria-haspopup="dialog" {% if busy %}disabled{% endif %}>账号设置</button>
+{% if saved %}<small id="autoSync" class="{{'orange' if paused else 'green'}}">{{'自动同步已暂停' if paused else '每 5 分钟自动同步'}}</small>{% endif %}
+{% if busy %}<b id="syncBusy" class="green">同步中…</b>{% elif saved %}
+<form action="/reseller" method="post"><input type="hidden" name="csrf" value="{{csrf}}">
+<button class="alt" name="action" value="now">{{'重试并恢复自动同步' if paused else '立即同步'}}</button></form>{% endif %}
+</div>
+{% if error %}<p class="red">{{error}}</p>{% endif %}
+<dialog id="accountBox" aria-labelledby="accountTitle">
+<div class="line"><h2 id="accountTitle">代理商账号设置</h2><button id="accountClose" type="button" class="alt">关闭</button></div>
 <form action="/reseller" method="post" autocomplete="off">
 <input type="hidden" name="csrf" value="{{csrf}}">
 <div class="grid"><label>代理商账号<input name="account" required maxlength="254" placeholder="yoomiao.com 登录账号"></label>
 <label>代理商密码<input type="password" name="upstream_password" required maxlength="256" autocomplete="off"></label></div>
-<p class="note">只读同步至本面板。保存后管理端会加密存储账号密码，每 5 分钟登录 yoomiao.com。请仅通过可信 HTTPS 使用。</p>
+<p class="note">只读同步至本面板。保存后管理端会加密存储账号密码，每 5 分钟同步一次，优先复用登录会话。请仅通过可信 HTTPS 使用。</p>
 <button name="action" value="save">{{'验证并更新凭据' if saved else '保存并开启自动同步'}}</button>
 {% if not saved %}<button class="alt" name="action" value="once">仅同步一次</button>{% endif %}
-</form>{% if saved %}</details>{% endif %}{% endif %}
-{% if error %}<p class="red">{{error}}</p>{% endif %}
-</section>
+{% if saved %}<button class="alt" name="action" value="clear" formnovalidate>停止并清除凭据</button>{% endif %}
+</form></dialog>
 <div class="cards"><div>实例总数<b>{{items|length}}</b></div><div>运行中<b>{{running}}</b></div><div>已关机<b>{{stopped}}</b></div><div>其他状态<b>{{items|length-running-stopped}}</b></div></div>
 <div class="box panel"><div class="line tools"><input id="findInstance" placeholder="搜索实例 ID 或公网 IP"><small>{{stamp or '尚未同步'}} · 北京时间</small></div>
 <div class="scroll"><table><thead><tr>{% for label in ['实例 ID','公网 IP','运行状态'] %}<th>{{label}}</th>{% endfor %}</tr></thead>

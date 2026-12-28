@@ -369,9 +369,10 @@ def make_app(root,auth,pin):
                     checked=last['at'],now=now,cycle=cycle)
     sync_task=None
     sync_error=''
+    session_jar=None
     keyfile=root/'reseller.key'
     async def sync_reseller(account=None,pw=None,save=False):
-        nonlocal sync_error
+        nonlocal sync_error,session_jar
         sync_error=''
         saved=get(10,None)
         reuse=account is None
@@ -384,7 +385,8 @@ def make_app(root,auth,pin):
                 sync_error='无法读取凭据，自动同步已暂停。请检查加密依赖或清除后重新保存。'
                 return
         try:
-            rows=await asyncio.wait_for(reseller.inventory(account,pw),240)
+            jar=session_jar if reuse and session_jar is not None else reseller.aiohttp.CookieJar()
+            rows=await asyncio.wait_for(reseller.inventory(account,pw,jar),240)
             if save:
                 try:token=reseller.credentials(keyfile,values=[account,pw])
                 except Exception:
@@ -395,9 +397,11 @@ def make_app(root,auth,pin):
                 if save or reuse:
                     put(10,dict(token=token if save else saved['token'],paused=False,next=start+300))
                 put(9,dict(rows=rows,stamp=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S')))
+            if save or reuse:session_jar=jar
         except reseller.SyncError as exc:
             sync_error=str(exc)+' 已保留上次结果。'
             if reuse and isinstance(exc,reseller.AuthError):
+                session_jar=None
                 put(10,dict(saved,paused=True))
         except asyncio.TimeoutError:
             sync_error='代理商请求超时，已保留上次结果。'
@@ -446,10 +450,11 @@ def make_app(root,auth,pin):
         form=await req.post()
         if form.get('csrf')!=sess[1]:raise web.HTTPForbidden()
         if req.path=='/reseller':
-            nonlocal sync_task,sync_error
+            nonlocal sync_task,sync_error,session_jar
             if sync_task and not sync_task.done():raise web.HTTPConflict(text='正在同步')
             action=form.get('action','once')
             if action=='clear':
+                session_jar=None
                 db.execute('DELETE FROM settings WHERE id=10')
                 keyfile.unlink(missing_ok=True)
                 sync_error=''

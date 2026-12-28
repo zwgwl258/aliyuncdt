@@ -354,7 +354,10 @@ async def proxy(root):
 async def inventory_http():
     from aiohttp import web
     upstream=web.Application()
+    logins=[]
+    reject=None
     async def login(req):
+        logins.append(True)
         data=await req.json()
         if data!={'username':'demo','password':'example'}:return web.json_response({'code':403})
         res=web.json_response({'code':200,'data':{'user_id':7}})
@@ -363,6 +366,7 @@ async def inventory_http():
     duplicate=False
     async def listing(req):
         if req.cookies.get('test')!='session':raise web.HTTPUnauthorized()
+        if reject: return web.Response(status=reject)
         p=int(req.query['page'])
         item=dict(instance_id='i-'+str(1 if duplicate else p),public_ip='192.0.2.1' if p==1 else None,
                   status='Running' if p==1 else 'Stopped',remark='not retained')
@@ -371,6 +375,20 @@ async def inventory_http():
     async with TestServer(upstream) as server:
         with patch.object(hub.reseller,'SITE','http://localhost:'+str(server.port)):
             assert await hub.reseller.inventory('demo','example')==[['i-1','192.0.2.1','运行中'],['i-2','','已停止']]
+            jar=hub.reseller.aiohttp.CookieJar()
+            logins.clear()
+            await hub.reseller.inventory('demo','example',jar)
+            await hub.reseller.inventory('demo','example',jar)
+            assert len(logins)==1
+            jar.update_cookies({'test':'expired'},hub.reseller.URL(hub.reseller.SITE+'/'))
+            await hub.reseller.inventory('demo','example',jar)
+            assert len(logins)==2
+            for reject in (403,429,401):
+                try:await hub.reseller.inventory('demo','example',jar)
+                except hub.reseller.AuthError:pass
+                else:raise AssertionError('expected rejection')
+                assert len(logins)==(3 if reject==401 else 2)
+            reject=None
             duplicate=True
             for pw in ['example','invalid']:
                 try:await hub.reseller.inventory('demo',pw)
@@ -406,7 +424,8 @@ async def autosync(root):
         async with TestClient(TestServer(hub.make_app(root,auth,'a'*64))) as client:
             h,csrf=await setup(client)
             await asyncio.sleep(.1)
-            call.assert_awaited_once_with('demo','test-private')
+            call.assert_awaited_once()
+            assert call.await_args.args[:2]==('demo','test-private')
             text=await (await client.get('/?view=reseller',headers=h)).text()
             assert '自动同步已暂停' in text and '192.0.2.1' in text
             await client.post('/reseller',headers=h,data=dict(csrf=csrf,action='clear'),allow_redirects=False)
