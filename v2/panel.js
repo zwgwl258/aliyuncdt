@@ -208,6 +208,11 @@ if(el('rows')){
   refresh();setInterval(refresh,15000);
 }
 
+if(el('monthOpen')){
+  const box=el('monthBox');
+  el('monthOpen').onclick=()=>box.showModal();
+  el('monthClose').onclick=()=>box.close();
+}
 if(el('ipOpen')){
   const box=el('ipBox');
   el('ipOpen').onclick=()=>box.showModal();
@@ -304,7 +309,7 @@ if(el('findInstance')){
   };
   filterInstances();
   if(el('autoSync')&&!el('syncBusy'))setInterval(()=>{
-    if(document.hidden||el('accountBox').open||el('ipBox')?.open||search.value)return;
+    if(document.hidden||el('accountBox').open||el('ipBox')?.open||el('monthBox')?.open||search.value)return;
     try{sessionStorage.setItem('cdt.reseller.view',JSON.stringify({time:Date.now(),values:[power.value,probe.value,expiry.value,sort.value,page,all]}))}catch{return}
     location.reload();
   },300000);

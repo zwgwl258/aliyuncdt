@@ -51,14 +51,14 @@
 #carrierUsage span.fast,#carrierUsage .fast b{background:#def7ef;color:#006b59}
 @media(max-width:1080px){ #carrierUsage{order:3;flex-basis:100%}}
 #accountBox{border:0;border-radius:16px;width:min(560px,94vw);padding:24px;color:inherit}
-#ipBox{border:0;border-radius:16px;width:min(720px,94vw);padding:22px;color:inherit;max-height:85vh;overflow:auto}
+#monthBox,#ipBox{border:0;border-radius:16px;width:min(720px,94vw);padding:22px;color:inherit;max-height:85vh;overflow:auto}
 #ipBox h2{margin:0}
 #ipBox form{display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-top:1px solid #dde7ee;padding:14px 0}
 #ipBox label{display:flex;align-items:center;gap:8px;overflow-wrap:anywhere}
 #ipBox input[type=checkbox]{width:16px;height:16px;margin:0;flex:none;accent-color:#087864}
 #ipBox form button{margin-left:auto}
 #ipBox p{line-height:1.7;overflow-wrap:anywhere}
-#ipBox::backdrop,#accountBox::backdrop{background:#102b3e66}
+#monthBox::backdrop,#ipBox::backdrop,#accountBox::backdrop{background:#102b3e66}
 #accountBox h2,.agentTop h1{margin:0}
 .agentTop{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:18px 0 12px}
 .agentTop form{margin-left:auto}
@@ -89,7 +89,7 @@
 #instances [data-expiry=soon] td:last-child{color:#aa5900;font-weight:600}
 #instances [data-expiry=expired] td:last-child{color:#bd3737}
 #fleetStamp{display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;padding:0 14px 10px;color:#5d7485}
-</style><script src="/panel-script?v=14" defer></script></head><body>
+</style><script src="/panel-script?v=15" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -125,6 +125,7 @@
 <div class="agentTop"><h1>代理商 · 实例管理</h1>
 <button id="accountOpen" type="button" aria-haspopup="dialog" {% if busy %}disabled{% endif %}>账号设置</button>
 {% if saved %}<button id="ipOpen" type="button" aria-haspopup="dialog" aria-controls="ipBox"{% if busy %} disabled{% endif %}>公网 IP 管理 · {{choices|length}} 台</button>
+<button type="button" id="monthOpen" aria-haspopup="dialog" aria-controls="monthBox"{% if busy %} disabled{% endif %}>跨月自动开机 · {{'开' if month_auto else '关'}}</button>
 <small id="autoSync" class="{{'orange' if paused else 'green'}}">{{'自动同步已暂停' if paused else '每 5 分钟自动同步'}}</small>{% endif %}
 {% if busy %}<b id="syncBusy" class="green">同步中…</b>{% elif saved %}
 <form action="/reseller" method="post"><input type="hidden" name="csrf" value="{{csrf}}">
@@ -132,6 +133,15 @@
 </div>
 {% if error %}<p class="red">{{error}}</p>{% endif %}
 {% if saved %}
+<dialog id="monthBox" aria-labelledby="monthTitle">
+<div class="line"><h2 id="monthTitle">跨月自动开机</h2><button type="button" id="monthClose" class="alt">关闭</button></div>
+<p>仅恢复有流量保护关机记录、上月用量非零且未到期的实例。新月连续两次定时同步确认归零，每轮最多启动 10 台。实际开机可能产生费用。</p>
+<form action="/reseller" method="post"><input type="hidden" name="csrf" value="{{csrf}}">
+<button name="action" value="{{'disable-month' if month_auto else 'enable-month'}}">{{'停用' if month_auto else '启用'}}跨月自动开机</button></form>
+<p>{% for stat in start_counts %}{{stat.status}} {{stat.n}} 台　{% endfor %}</p>
+<h3>最近 30 条记录 · 北京时间</h3>
+{% for e in starts %}<p>#{{e.node}} · {{e.ip}} · {{e.stop_cn}} · {{e.status}} · 尝试 {{e.attempts}} 次</p>{% else %}<p>暂无流量保护关机记录</p>{% endfor %}
+</dialog>
 <dialog id="ipBox" aria-labelledby="ipTitle">
 <div class="line"><h2 id="ipTitle">公网 IP 管理</h2><button type="button" class="alt" id="ipClose">关闭</button></div>
 <p><b>自动换 IP {{'已开启' if automatic else '已关闭'}} · 可操作 {{choices|length}} 台</b></p>

@@ -58,6 +58,7 @@ async def inventory(account,password,jar=None,reconcile=None):
 
 async def read_pages(session,reconcile=None):
     regions={}
+    meters={}
     rows={}
     page=1
     while True:
@@ -76,6 +77,12 @@ async def read_pages(session,reconcile=None):
             if not re.fullmatch('i-[a-zA-Z0-9]{1,100}',key) or key in rows:
                 raise SyncError('实例 ID 无效或重复，请重新同步。')
             regions[key]=item.get('region')
+            try:
+                used,total=float(item['traffic_used']),float(item['traffic_total'])
+                if (0<=used<1e9 and 0<total<1e9 and type(item['traffic_used']) is not bool
+                        and type(item['traffic_total']) is not bool):
+                    meters[key]=(used,total,item.get('traffic_exceeded') is False)
+            except (KeyError,ValueError,TypeError,OverflowError):pass
             ip=item['public_ip']
             ip=str(ipaddress.ip_address(ip)) if ip and ip not in ('-','—') else ''
             state=item['status']
@@ -87,7 +94,7 @@ async def read_pages(session,reconcile=None):
     if len(rows)!=total:raise SyncError('已读取数量与平台总数不符。')
     result=list(rows.values())
     if reconcile:
-        await reconcile(session,result,regions)
+        await reconcile(session,result,regions,meters)
     return result
 
 async def refresh_power(session,row,region):
@@ -118,3 +125,15 @@ async def change_ip(session,key,region,old):
             return str(new) if new.is_global and str(new)!=old else ''
     except (asyncio.TimeoutError,aiohttp.ClientError,ValueError,TypeError,AttributeError):
         return ''
+
+
+async def start_instance(session,key,region):
+    try:
+        async with session.post(SITE+'/api/ecs/start',allow_redirects=False,timeout=8,
+                                json=dict(instance_id=key,region=region)) as response:
+            if response.status!=200:return '待核实'
+            result=await response.json()
+            if result.get('code')==200:return '开机中'
+            return '拒绝' if result.get('code') in (400,409) else '待核实'
+    except (aiohttp.ClientError,asyncio.TimeoutError,ValueError,AttributeError):
+        return '待核实'

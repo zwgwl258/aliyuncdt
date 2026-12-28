@@ -376,6 +376,41 @@ def overview_test():
     db.close()
     print('PASS: reseller matching, conflicts, offline, expiry and old records')
 
+async def month_start_test():
+    db=d.connect(':memory:')
+    d.init(db)
+    hub.init_starts(db)
+    now=int(d.dt.datetime(2027,1,1,tzinfo=d.TZ).timestamp())
+    rows=[]
+    regions={}
+    meters={}
+    for i in range(1,16):
+        key,ip=f'i-{i}',f'192.0.2.{i}'
+        db.execute("INSERT INTO nodes(ip,token,used,cycle,seen) VALUES(?,?,?,'2026-12',?)",(ip,key,195*d.GB,now-3600))
+        row=[key,ip,'已停止','','2027-01-20 00:00:00' if i!=12 else '2027-01-01 00:00:00']
+        rows.append(row)
+        regions[key]='cn-test'
+        meters[key]=(0,200,True)
+        if i!=13:
+            hub.record_limit(db,db.execute('SELECT * FROM nodes WHERE id=?',(i,)).fetchone(),
+                             dict(cycle='2026-12',rows=[row],meters={key:[195,200,False]}),now-3600)
+    meters['i-14']=(0,200,False)
+    meters['i-15']=(5,200,True)
+    async def tick(at):
+        with patch.object(time,'time',return_value=at):
+            await hub.recover_month(db,None,rows,regions,meters,at,float('inf'))
+    with patch.object(hub.reseller,'refresh_power',return_value=True),patch.object(hub.reseller,'start_instance',return_value='开机中') as start:
+        await tick(now)
+        assert not start.called
+        await tick(now+300)
+        assert start.await_count==10
+        await tick(now+600)
+        await tick(now+900)
+        assert start.await_count==11
+        assert {c.args[1] for c in start.await_args_list}=={f'i-{i}' for i in range(1,12)}
+    db.close()
+    print('PASS: December rollover, two resets, 10+1, manual stop, expiry, quota and replay')
+
 async def change_test():
     from aiohttp import web,ClientSession
     db=d.connect(':memory:')
@@ -445,7 +480,7 @@ async def inventory_http():
             db=d.connect(':memory:')
             d.init(db)
             db.execute("INSERT INTO nodes(ip,token,used,cycle,seen) VALUES('192.0.2.1','demo',0,'m',0)")
-            async def check(session,rows,regions):
+            async def check(session,rows,regions,meters):
                 assert await hub.reconcile_power(db,session,rows,regions,180)==0
                 assert await hub.reconcile_power(db,session,rows,regions,180)==0
                 bad=[['i-bad','192.0.2.1','已停止']]
@@ -792,6 +827,7 @@ if __name__=='__main__':
         asyncio.run(proxy(Path(tmp)/'proxy'))
         asyncio.run(autosync(Path(tmp)/'auto'))
         overview_test()
+        asyncio.run(month_start_test())
         asyncio.run(change_test())
         asyncio.run(inventory_http())
         asyncio.run(panel(Path(tmp)))
