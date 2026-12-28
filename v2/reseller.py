@@ -76,7 +76,8 @@ async def read_pages(session):
             ip=str(ipaddress.ip_address(ip)) if ip and ip not in ('-','—') else ''
             state=item['status']
             if not isinstance(state,str) or len(state)>40:raise SyncError('实例状态格式异常。')
-            rows[key]=[key,ip,STATES.get(state.lower(),state)]
+            rows[key]=[key,ip,STATES.get(state.lower(),state),
+                       item.get('created_at') or '',item.get('expired_time') or '']
         if page>=pages:break
         page+=1
     if len(rows)!=total:raise SyncError('已读取数量与平台总数不符。')

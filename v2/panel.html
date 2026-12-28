@@ -122,10 +122,11 @@
 </form></dialog>
 <div class="cards"><div>实例总数<b>{{items|length}}</b></div><div>运行中<b>{{running}}</b></div><div>已关机<b>{{stopped}}</b></div><div>其他状态<b>{{items|length-running-stopped}}</b></div></div>
 <div class="box panel"><div class="line tools"><input id="findInstance" placeholder="搜索实例 ID 或公网 IP"><small>{{stamp or '尚未同步'}} · 北京时间</small></div>
-<div class="scroll"><table><thead><tr>{% for label in ['实例 ID','公网 IP','运行状态'] %}<th>{{label}}</th>{% endfor %}</tr></thead>
+<div class="scroll"><table><thead><tr>{% for label in ['实例 ID','公网 IP','运行状态','开通时间','到期时间'] %}<th>{{label}}</th>{% endfor %}</tr></thead>
 <tbody id="instances">{% for row in items %}
 <tr{% if loop.index>20 %} hidden{% endif %}><td>{{row[0]}}</td><td>{{row[1] or '—'}}</td>
-<td><span class="instanceState {{'on' if row[2]=='运行中' else 'off' if row[2] in ('已停止','已关机') else 'wait' if row[2] in ('启动中','停止中','开机中','关机中','重启中') else ''}}">{{row[2] or '未知'}}</span></td></tr>
+<td><span class="instanceState {{'on' if row[2]=='运行中' else 'off' if row[2] in ('已停止','已关机') else 'wait' if row[2] in ('启动中','停止中','开机中','关机中','重启中') else ''}}">{{row[2] or '未知'}}</span></td>
+<td>{{row[3] if row|length==5 and row[3] else '—'}}</td><td>{{row[4] if row|length==5 and row[4] else '—'}}</td></tr>
 {% endfor %}</tbody></table></div>
 <div class="line" id="instancePager" role="navigation" aria-label="实例分页"></div></div>
 {% elif view=='compare' %}

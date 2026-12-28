@@ -370,11 +370,12 @@ async def inventory_http():
         p=int(req.query['page'])
         item=dict(instance_id='i-'+str(1 if duplicate else p),public_ip='192.0.2.1' if p==1 else None,
                   status='Running' if p==1 else 'Stopped',remark='not retained')
+        if p==1:item.update(created_at='2026-12-28 17:57:16',expired_time='2027-01-29 00:00:00')
         return web.json_response(dict(code=200,data=dict(page=p,pages=2,total=2,items=[item])))
     upstream.add_routes([web.post('/api/login',login),web.get('/api/instances',listing)])
     async with TestServer(upstream) as server:
         with patch.object(hub.reseller,'SITE','http://localhost:'+str(server.port)):
-            assert await hub.reseller.inventory('demo','example')==[['i-1','192.0.2.1','运行中'],['i-2','','已停止']]
+            assert await hub.reseller.inventory('demo','example')==[['i-1','192.0.2.1','运行中','2026-12-28 17:57:16','2027-01-29 00:00:00'],['i-2','','已停止','','']]
             jar=hub.reseller.aiohttp.CookieJar()
             logins.clear()
             await hub.reseller.inventory('demo','example',jar)
