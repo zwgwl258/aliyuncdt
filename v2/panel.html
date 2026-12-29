@@ -94,7 +94,10 @@
 #instances [data-expiry=soon] td:last-child{color:#aa5900;font-weight:600}
 #instances [data-expiry=expired] td:last-child{color:#bd3737}
 #fleetStamp{display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;padding:0 14px 10px;color:#5d7485}
-</style><script src="/panel-script?v=16" defer></script></head><body>
+#instances .instanceAction{width:112px;padding:5px 8px;font-size:13px;cursor:pointer}
+#instances .instanceAction:disabled{cursor:not-allowed}
+#instances td:last-child{padding-block:6px}
+</style><script src="/panel-script?v=17" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -136,7 +139,7 @@
 <form action="/reseller" method="post"><input type="hidden" name="csrf" value="{{csrf}}">
 <button class="alt" name="action" value="now">{{'重试并恢复自动同步' if paused else '立即同步'}}</button></form>{% endif %}
 </div>
-{% if error %}<p class="red">{{error}}</p>{% endif %}
+{% if error %}<p role="status" class="{{'green' if error.endswith('成功，已核实。') else 'red'}}">{{error}}</p>{% endif %}
 {% if saved %}
 <dialog id="monthBox" aria-labelledby="monthTitle">
 <div class="line"><h2 id="monthTitle">跨月自动开机</h2><button type="button" id="monthClose" class="alt">关闭</button></div>
@@ -207,13 +210,22 @@
 <select id="sortInstances" aria-label="时间排序"><option value="">平台顺序</option><option value="end">最早到期</option><option value="latest">最晚到期</option><option value="new">最新开通</option><option value="old">最早开通</option></select>
 <button class="alt" id="resetInstances">重置</button><button id="copyFiltered">复制筛选 IP</button></div>
 <small id="fleetStamp"><span>上次成功同步：{{stamp or '暂无'}} · 北京时间</span><span id="copyInfo" role="status">按公网 IP 核对 CDT，未匹配不代表未安装。</span></small>
-<div class="scroll"><table><thead><tr>{% for label in ['实例 ID','公网 IP','运行状态','CDT 探针','开通时间','到期时间','剩余时间'] %}<th>{{label}}</th>{% endfor %}</tr></thead>
+<div class="scroll"><table><thead><tr>{% for label in ['实例 ID','公网 IP','运行状态','CDT 探针','开通时间','到期时间','剩余时间','操作'] %}<th>{{label}}</th>{% endfor %}</tr></thead>
 <tbody id="instances">{% for row,state,probe,label,expiry,remaining in details %}
 <tr data-power="{{state}}" data-probe="{{probe}}" data-expiry="{{expiry}}"{% if loop.index>20 %} hidden{% endif %}><td>{{row[0]}}</td><td>{{row[1] or '—'}}</td>
 <td><span class="instanceState {{'on' if state=='running' else 'off' if state=='stopped' else 'wait' if row[2] in ('启动中','停止中','开机中','关机中','重启中') else ''}}">{{row[2] or '未知'}}</span></td>
 <td class="{{'green' if probe=='online' else 'red' if probe=='conflict' or (probe=='offline' and state=='running') else 'orange' if probe=='missing' and state=='running' else ''}}">{{label if label!='—' else ''}} {{dict(online='在线',offline='失联',missing='未匹配',conflict='IP 冲突',noip='无公网 IP')[probe]}}</td>
-<td>{{row[3] if row|length==5 and row[3] else '—'}}</td><td>{{row[4] if row|length==5 and row[4] else '—'}}</td><td>{{remaining}}</td></tr>
+<td>{{row[3] if row|length==5 and row[3] else '—'}}</td><td>{{row[4] if row|length==5 and row[4] else '—'}}</td><td>{{remaining}}</td>
+<td><select class="instanceAction" aria-label="{{row[0]}} 操作" data-node="{{choices[row[0]][0] if row[0] in choices else ''}}" {% if busy or paused or not saved %}disabled{% endif %}>
+<option value="">请选择</option>
+{% if state=='running' %}<option value="power-off">关机</option>{% elif state=='stopped' %}<option value="power-on">开机</option>{% endif %}
+<option value="change-ip" {% if row[0] not in choices %}disabled{% endif %}>更换公网 IP</option>
+</select></td></tr>
 {% endfor %}</tbody></table></div>
+<dialog id="instanceConfirm"><form action="/reseller" method="post">
+<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="instance"><input type="hidden" name="old"><input type="hidden" name="node"><input type="hidden" name="action">
+<h2 id="operationTitle"></h2><p id="operationInfo"></p><p id="operationRisk" class="orange"></p>
+<button type="button" class="alt" id="operationCancel">取消</button> <button name="confirmed" value="yes">确认执行</button></form></dialog>
 <div class="line" id="instancePager" role="navigation" aria-label="实例分页"></div></div>
 {% elif view=='compare' %}
 <section class="box"><h1>批量 IP 核对</h1>

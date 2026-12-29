@@ -94,10 +94,10 @@ async def read_pages(session,reconcile=None):
                 raise SyncError('实例 ID 无效或重复，请重新同步。')
             regions[key]=item.get('region')
             try:
-                used,total=float(item['traffic_used']),float(item['traffic_total'])
-                if (0<=used<1e9 and 0<total<1e9 and type(item['traffic_used']) is not bool
+                used,quota=float(item['traffic_used']),float(item['traffic_total'])
+                if (0<=used<1e9 and 0<quota<1e9 and type(item['traffic_used']) is not bool
                         and type(item['traffic_total']) is not bool):
-                    meters[key]=(used,total,item.get('traffic_exceeded') is False)
+                    meters[key]=(used,quota,item.get('traffic_exceeded') is False)
             except (KeyError,ValueError,TypeError,OverflowError):pass
             ip=item['public_ip']
             ip=str(ipaddress.ip_address(ip)) if ip and ip not in ('-','—') else ''
@@ -201,6 +201,38 @@ async def change_ip(session,key,region,old,pause):
             return '','未返回不同的公网 IP'
     except (asyncio.TimeoutError,aiohttp.ClientError,ValueError,TypeError,AttributeError) as exc:
         return '',type(exc).__name__
+
+
+async def manual_power(session,rows,regions,target):
+    action,key,ip=target
+    title,expected,final,path={'power-on':('开机',('已停止','已关机'),'运行中','/api/ecs/start'),
+                               'power-off':('关机',('运行中',),'已停止','/api/ecs/stop')}[action]
+    matches=[row for row in rows if row[0]==key and row[1]==ip]
+    region=regions.get(key)
+    if len(matches)!=1 or not isinstance(region,str) or not region.strip():
+        return '实例信息已变化，未提交。'
+    row=matches[0]
+    if not await refresh_power(session,row,region) or row[2] not in expected:
+        return '电源状态已变化或未能核实，未提交。'
+    # Never propagate Expired after a write: inventory may retry a read with fresh login.
+    try:
+        async with session.post(SITE+path,allow_redirects=False,timeout=30,
+                                json=dict(instance_id=key,region=region)) as response:
+            if response.status!=200:return f'{title}未确认：HTTP {response.status}，请核对状态。'
+            result=await response.json()
+            if not isinstance(result,dict) or result.get('code')!=200:
+                return title+'未确认：'+(change_error(result) if isinstance(result,dict) else '响应异常')
+    except (aiohttp.ClientError,asyncio.TimeoutError,ValueError):
+        return title+'结果未知，请先核对状态，不要重复提交。'
+    for delay in (2,4,6):
+        await asyncio.sleep(delay)
+        try:
+            if await refresh_power(session,row,region) and (row[2]==final or (action=='power-off' and row[2]=='已关机')):
+                return title+'成功，已核实。'
+        except SyncError:
+            break
+    row[2]=title+'待核实'
+    return title+'请求已受理，电源状态待核实，请稍后同步。'
 
 
 async def start_instance(session,key,region):

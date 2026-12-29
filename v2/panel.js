@@ -263,6 +263,24 @@ if(el('findInstance')){
       [power.value,probe.value,expiry.value,sort.value,page,all]=prev.values;
     }
   }catch{}
+  const modal=el('instanceConfirm'),op=modal.querySelector('form');
+  body.addEventListener('change',e=>{
+    const select=e.target;
+    if(!select.matches('.instanceAction')||!select.value)return;
+    const cells=select.closest('tr').cells,action=select.value;
+    el('operationTitle').textContent='确认'+select.selectedOptions[0].textContent;
+    select.selectedIndex=0;
+    const key=cells[0].textContent,ip=cells[1].textContent;
+    op.elements.namedItem('instance').value=key;
+    op.elements.namedItem('old').value=ip==='—'?'':ip;
+    op.elements.namedItem('node').value=select.dataset.node;
+    op.elements.namedItem('action').value=action;
+    el('operationInfo').textContent=key+' · '+ip;
+    el('operationRisk').textContent={'power-on':'开机可能产生费用，流量保护仍生效。','power-off':'关机会中断服务。请先确认已停止业务。','change-ip':'旧 IP 将被释放，连接可能中断。请确认无进行中的换址任务。'}[action];
+    modal.showModal();
+  });
+  el('operationCancel').onclick=()=>modal.close();
+  op.onsubmit=e=>{if(op.dataset.sent)e.preventDefault();else op.dataset.sent='1'};
   function filterInstances(){
     const q=search.value.trim().toLowerCase();
     for(const btn of cards)btn.setAttribute('aria-pressed',String(!q&&presets[btn.dataset.mode].join()===[power.value,probe.value,expiry.value].join()));
@@ -333,7 +351,7 @@ if(el('findInstance')){
   };
   filterInstances();
   if(el('autoSync')&&!el('syncBusy'))setInterval(()=>{
-    if(document.hidden||el('accountBox').open||el('ipBox')?.open||el('monthBox')?.open||search.value)return;
+    if(document.hidden||modal.open||el('accountBox').open||el('ipBox')?.open||el('monthBox')?.open||search.value)return;
     try{sessionStorage.setItem('cdt.reseller.view',JSON.stringify({time:Date.now(),values:[power.value,probe.value,expiry.value,sort.value,page,all]}))}catch{return}
     location.reload();
   },300000);

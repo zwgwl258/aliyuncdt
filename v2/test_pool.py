@@ -555,6 +555,28 @@ async def change_test():
     print('PASS: simulated #168, unique match, stale, wrong target, replay and usage')
 
 async def inventory_http():
+    from aiohttp import web,ClientSession
+    from unittest.mock import AsyncMock
+    for action,initial,final,path in [('power-on','已停止','运行中','start'),('power-off','运行中','已停止','stop')]:
+        ops=[]
+        async def post(req):
+            ops.append(await req.json())
+            return web.json_response({'code':200})
+        async def refresh(session,row,region):
+            row[2]=final if ops else initial
+            return True
+        app=web.Application()
+        app.router.add_post('/api/ecs/'+path,post)
+        async with TestServer(app) as server,ClientSession() as client:
+            rows=[['i-demo','192.0.2.1',initial]]
+            args=(client,rows,{'i-demo':'cn-test'})
+            target=(action,'i-demo','192.0.2.1')
+            with patch.object(hub.reseller,'SITE',str(server.make_url('')).rstrip('/')),patch.object(hub.reseller,'refresh_power',refresh),patch.object(asyncio,'sleep',AsyncMock()):
+                assert '未提交' in await hub.reseller.manual_power(*args,(action,'i-demo','192.0.2.2'))
+                assert not ops
+                assert '已核实' in await hub.reseller.manual_power(*args,target)
+                assert '未提交' in await hub.reseller.manual_power(*args,target)
+                assert ops==[dict(instance_id='i-demo',region='cn-test')]
     from aiohttp import web
     upstream=web.Application()
     logins=[]
@@ -651,6 +673,10 @@ async def autosync(root):
             await asyncio.sleep(.1)
             text=await (await client.get('/?view=reseller',headers=h)).text()
             assert '每 5 分钟自动同步' in text and 'test-private' not in text
+            assert 'instanceAction' in text and 'value="power-off"' in text
+            for ip,confirm in [('192.0.2.1','no'),('192.0.2.2','yes')]:
+                res=await client.post('/reseller',headers=h,data=dict(csrf=csrf,action='power-off',instance='i-demo',old=ip,confirmed=confirm),allow_redirects=False)
+                assert res.status==409
     db=d.connect(root/'pool.sqlite')
     import json
     entry=json.loads(db.execute('SELECT data FROM settings WHERE id=10').fetchone()[0])

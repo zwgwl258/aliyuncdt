@@ -632,7 +632,7 @@ def make_app(root,auth,pin):
     sync_error=''
     session_jar=None
     keyfile=root/'reseller.key'
-    async def sync_reseller(account=None,pw=None,save=False,target=None,scheduled=False):
+    async def sync_reseller(account=None,pw=None,save=False,target=None,scheduled=False,power=None):
         nonlocal sync_error,session_jar,dates
         sync_error=''
         saved=get(10,None)
@@ -654,6 +654,10 @@ def make_app(root,auth,pin):
                 readings.update(meters)
                 if not reuse:return
                 nonlocal sync_error
+                if power:
+                    sync_error=power[1]+' · '+await reseller.manual_power(session,rows,regions,power)
+                    print('实例操作 '+sync_error,flush=True)
+                    return
                 failed=await reconcile_power(db,session,rows,regions,int(time.time()),deadline)
                 if scheduled and get(12,False) and not failed and d.month(start)==d.month(time.time()):
                     await recover_month(db,session,rows,regions,meters,int(time.time()),deadline)
@@ -750,6 +754,16 @@ def make_app(root,auth,pin):
             nonlocal sync_task,sync_error,session_jar
             if sync_task and not sync_task.done():raise web.HTTPConflict(text='正在同步')
             action=form.get('action','once')
+            if action in ('power-on','power-off'):
+                saved=get(10,None)
+                key,ip=form.get('instance',''),form.get('old','')
+                expected=('运行中',) if action=='power-off' else ('已停止','已关机')
+                if not saved or saved['paused'] or form.get('confirmed')!='yes':
+                    raise web.HTTPConflict(text='请核对账号和操作确认')
+                matches=[r for r in get(9,{}).get('rows',[]) if r[0]==key and r[1]==ip and r[2] in expected]
+                if len(matches)!=1:raise web.HTTPConflict(text='实例状态已变化，请重新同步')
+                sync_task=asyncio.create_task(sync_reseller(power=(action,key,ip)))
+                return web.HTTPSeeOther('/?view=reseller')
             if action in ('approve-stops','exclude-stops'):
                 if not get(10,None):raise web.HTTPConflict()
                 review_starts(db,form.getall('pick',[]),action=='approve-stops',time.time())
