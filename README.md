@@ -31,7 +31,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/0d62c6cd307d7019df42f76f63173ef1552399fe/v2/upgrade-ny.sh && echo "c5937635681e0e29838b50bd9894b58afb9ac6f0faf20befe6e73e33b39281db  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/1685025998701f24fbbbbaab7e6391d3a763976a/v2/upgrade-ny.sh && echo "a292998b0c89b7cd7f4a04cd23cadd76cdb454ca4e13233f527a7632fc58d186  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
@@ -58,7 +58,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/0d62c6cd307d7019df42f76f63173ef1552399fe/v2/manager.sh && echo "01d816bd82248aebe4566a7cd23af4c00e790e33f02be4bc4f3a35a0b4c0c119  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/1685025998701f24fbbbbaab7e6391d3a763976a/v2/manager.sh && echo "01d816bd82248aebe4566a7cd23af4c00e790e33f02be4bc4f3a35a0b4c0c119  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
@@ -196,3 +196,7 @@ systemctl disable --now cdt-node
 ### 管理端单实例手动换址
 
 在管理端交互终端以 root 运行 `python3 -I /opt/cdt-hub/change_ip_cli.py 实例ID`。输入 CDT 管理员密码，核实节点和将释放的公网地址后输入 YES。只向本机面板提交一次，不开启自动换址。目标不在可操作名单时不提交；结果不明请核对实例记录，不要重复执行。
+
+### 多主机记录与公共节点池
+
+「域名管理」沿用原主机记录作为首组。各组共享主域名、DNSPod 密钥、NY 配置和节点池。新增只填主机名（例如 hk2），请选择独立、空闲的记录名。普通模式每组 0–30 台，三网模式每个运营商 1–10 台。优先级 1–99，数字小先补位，不抢占其他组已分配的节点。暂停后等待记录清退，再变更模式或 TTL；附加组可在清退后删除。删除组不会删除节点。近一小时按分钟统计，今日和本月按北京时间累计，按主机记录汇总心跳流量增量，不追溯升级前用量。多组启用后，回退单组旧版前先清退并删除附加组。
