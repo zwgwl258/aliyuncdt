@@ -183,7 +183,7 @@ def archive_expired(db,cfg,now):
     due=[r for r in candidates if d.deadline(r)<=now]
     if not due:return
     # Only dispatch owns DNS deletion. Recheck after the network call in case of a heartbeat.
-    addresses={r['Value'] for r in d.snapshot(cfg).values()}
+    addresses={r['Value'] for g in (d.groups(cfg) or [cfg]) for r in d.snapshot(g).values()}
     db.execute('BEGIN IMMEDIATE')
     try:
         db.executemany("""UPDATE nodes SET phase='retired',archived_at=?
@@ -522,6 +522,25 @@ def make_app(root,auth,pin):
         return json.loads(r[0]) if r else default
     def put(key,data):
         db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',(key,json.dumps(data)))
+    d.adopt(db,get(2,{}))
+    def group_view(cfg,stats=False):
+        now=int(time.time())
+        day=dt.datetime.fromtimestamp(now,d.TZ).replace(hour=0,minute=0,second=0,microsecond=0)
+        result=[]
+        for g in d.groups(cfg):
+            item={k:g[k] for k in ('sub','limit','ttl','lines','priority','paused') if k in g}
+            if stats:
+                rows=d.pool(db,g['sub'])
+                item.update(active=len(rows),live=sum(r['phase']=='live' for r in rows),
+                            failed=sum(bool(r['failures']) for r in rows))
+                usage=db.execute("""SELECT sum(CASE WHEN minute>? THEN amount ELSE 0 END),
+                    sum(CASE WHEN minute>=? THEN amount ELSE 0 END),sum(CASE WHEN minute>=? THEN amount ELSE 0 END)
+                    FROM group_usage WHERE sub=? AND minute>=?""",
+                    (now//60-60,int(day.timestamp())//60,int(day.replace(day=1).timestamp())//60,g['sub'],min(now//60-60,int(day.replace(day=1).timestamp())//60))).fetchone()
+                item['usage']=['%.2f'%((v or 0)/d.GB) for v in usage]
+            result.append(item)
+        return sorted(result,key=lambda g:g.get('priority',1))
+
     if not get(1,None):put(1,secrets.token_hex(32))
     db.execute('BEGIN IMMEDIATE')
     with db:dates=update_expiries(db,get(9,{}).get('rows',[]))
@@ -604,6 +623,9 @@ def make_app(root,auth,pin):
         if tab=='waiting':
             cond+=ready
             args.extend([cutoff,cycle])
+        if req.query.get('group'):
+            cond+=" AND dns_group=? AND (phase IN ('adding','live','removing') OR ny_until>?)"
+            args.extend([req.query['group'],now])
         count=db.execute('SELECT count(*) FROM nodes'+cond,args).fetchone()[0]
         pages=max(1,(count+49)//50)
         try:page=max(1,min(pages,int(req.query.get('page',1))))
@@ -616,8 +638,9 @@ def make_app(root,auth,pin):
                 WHEN seen<=? THEN CASE WHEN cycle=? AND (reached_at IS NOT NULL OR used>=exit_gb*1000000000) THEN 8 ELSE 7 END
                 WHEN phase='removing' OR (phase='waiting' AND (ny_until>? OR ny_until=-1 OR
                      (cycle=? AND (reached_at IS NOT NULL OR used>=exit_gb*1000000000)))) THEN 0
-                WHEN phase IN ('live','adding') THEN CASE carrier WHEN '电信' THEN 1 WHEN '联通' THEN 2 WHEN '移动' THEN 3 ELSE 4 END
-                ELSE 5 END,'''+order
+                WHEN phase IN ('live','adding') THEN 1 ELSE 5 END,
+                CASE WHEN phase IN ('live','adding') THEN dns_group END,
+                CASE WHEN phase IN ('live','adding') THEN CASE carrier WHEN '电信' THEN 1 WHEN '联通' THEN 2 WHEN '移动' THEN 3 ELSE 4 END END,'''+order
             args.extend([cutoff,cycle,now,cycle])
         for r in db.execute('SELECT * FROM nodes'+cond+' ORDER BY '+order+' LIMIT 50 OFFSET ?',args+[(page-1)*50]):
             expires=dt.datetime.fromtimestamp(r['synced_until'],d.TZ).strftime('%Y-%m-%d %H:%M:%S') if r['synced_until'] else None
@@ -635,10 +658,10 @@ def make_app(root,auth,pin):
             if r['net']=='bad' and r['phase']=='waiting':phase='等待换 IP'
             rows.append(dict(hard=hard,exit_gb=r['exit_gb'],exited=exited,shutdown_at=r['reached_at']+duration if r['reached_at'] and exited else None,
                         ny_until=r['ny_until'] if r['ny']=='running' and r['net']!='bad' and used is not None and not exited else 0,net=r['net'],id=r['id'],ip=r['ip'],expires=expires,online=age<180,age=age,used=used,
-                        left=None if used is None else max(0,hard-used),phase=phase,carrier=('—' if r['phase']=='waiting' else r['carrier']+(' + 默认' if r['alias_id'] else '')),note=r['note'],ny=NY_LABEL.get(r['ny'],'未知'),bbr=r['bbr']))
+                        left=None if used is None else max(0,hard-used),phase=phase,group=r['dns_group'] if r['phase']!='waiting' or r['ny_until']>now else '',carrier=('—' if r['phase']=='waiting' else r['carrier']+(' + 默认' if r['alias_id'] else '')),note=r['note'],ny=NY_LABEL.get(r['ny'],'未知'),bbr=r['bbr']))
         cfg=get(2,{})
-        return dict(carrier_gb=carrier_usage(db,now) if cfg.get('lines') and cfg.get('limit') else None,traffic=forecast,usable=forecast["usable"],remaining=forecast["remaining"],rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,
-                    count=count,pages=pages,page=page,limit=cfg.get('limit',10),message=last['msg'],
+        return dict(carrier_gb=carrier_usage(db,now) if any(g.get('lines') and g['limit'] and not g.get('paused') for g in d.groups(cfg)) else None,traffic=forecast,usable=forecast["usable"],remaining=forecast["remaining"],rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,
+                    count=count,pages=pages,page=page,limit=sum(g['limit'] for g in d.groups(cfg) if not g.get('paused')) if cfg else 10,message=last['msg'],
                     checked=last['at'],now=now,cycle=cycle)
     sync_task=None
     sync_error=''
@@ -746,7 +769,7 @@ def make_app(root,auth,pin):
         cmd=''
         if view=='join':
             cmd=f"""(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" {NODE} && echo "{DIGEST}  $f" | sha256sum -c - && bash "$f") <<< '{auth["host"]} {pin} {get(1,None)} 0'"""
-        return html(view=view,csrf=sess[1],domain=get(4,''),cmd=cmd,cfg={k:cfg[k] for k in ('zone','sub','limit','ttl','lines') if k in cfg},
+        return html(view=view,csrf=sess[1],domain=get(4,''),cmd=cmd,groups=group_view(cfg,view=='setup'),cfg={k:cfg[k] for k in ('zone','sub','limit','ttl','lines') if k in cfg},
                     ok=req.query.get('ok')=='1')
     async def inventory(req):
         if not session(req):raise web.HTTPUnauthorized()
@@ -928,13 +951,39 @@ def make_app(root,auth,pin):
         async with gate:
             old=get(2,{})
             try:
+                target=form.get('target',old.get('sub',''))
+                extra=target!=old.get('sub','')
+                current=next((g for g in d.groups(old) if g['sub']==target),{})
+                if not old and not form.get('zone'):raise RuntimeError('请先配置主域名')
+                if target and not current:raise RuntimeError('记录已变动，请刷新页面')
+                others=[g for g in old.get('groups',[]) if g['sub']!=target]
+                active=d.pool(db,target)
+                action=form.get('action','save')
+                if action in ('pause','resume','delete'):
+                    if not current:raise RuntimeError('找不到该组')
+                    if action=='delete':
+                        if not extra or active or not current.get('paused'):
+                            raise RuntimeError('请先暂停附加组，待记录全部退出后再删除')
+                        old['groups']=others
+                    else:
+                        item=next(g for g in [old]+old.get('groups',[]) if g['sub']==target)
+                        if action=='resume' and active:raise RuntimeError('请等待本组清退完成再恢复')
+                        if action=='resume' and await asyncio.to_thread(d.snapshot,current):
+                            raise RuntimeError('已有 A 记录，请先核对归属')
+                        item['paused']=action=='pause'
+                    put(2,old)
+                    wake.set()
+                    return web.HTTPSeeOther('/?view=setup&ok=1')
                 cfg={k:form.get(k,'').strip() for k in ('zone','sub','id','key')}
+                if extra:cfg.update(zone=old['zone'],id=old['id'],key=old['key'])
+                cfg.update(priority=int(form.get('priority',current.get('priority',1))),paused=current.get('paused',False))
+                if not 1<=cfg['priority']<=99:raise RuntimeError('优先级限 1～99')
                 cfg.update(limit=int(form['limit']),ttl=int(form['ttl']))
                 if form.get('split')=='1':
                     cfg['lines']={k:int(form.get(k,'0')) for k in d.CARRIERS}
                     if not all(1<=n<=10 for n in cfg['lines'].values()):raise RuntimeError('每条线路限 1～10 台')
                     cfg['limit']=sum(cfg['lines'].values())
-                if d.pool(db) and bool(old.get('lines'))!=bool(cfg.get('lines')):
+                if active and bool(current.get('lines'))!=bool(cfg.get('lines')):
                     if cfg.get('lines') or cfg['limit']:
                         raise RuntimeError('切换模式请先取消分线路并将普通目标设为 0，等全部退出后再切换')
                     cfg['lines']=dict.fromkeys(d.CARRIERS,0)
@@ -946,18 +995,29 @@ def make_app(root,auth,pin):
                 if not 1<=cfg['ttl']<=604800 or (not cfg.get('lines') and not 0<=cfg['limit']<=30):raise RuntimeError('名额或 TTL 无效')
                 if not cfg['id'] and not cfg['key'] and old:cfg.update(id=old['id'],key=old['key'])
                 if not cfg['key'] or not cfg['id']:raise RuntimeError('请同时填写 SecretId 和 SecretKey')
-                if d.pool(db) and any(cfg[k]!=old[k] for k in ('zone','sub','ttl')):
+                if any(g['sub']==cfg['sub'] and g['sub']!=target for g in d.groups(old)):
+                    raise RuntimeError('主机记录重复')
+                if extra and (not re.fullmatch('[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?',cfg['sub']) or (target and cfg['sub']!=target)):
+                    raise RuntimeError('附加组只支持单级主机记录，改名请新建')
+                if others and cfg['zone']!=old['zone']:raise RuntimeError('请先移除附加组再更换主域名')
+                if active and any(cfg[k]!=current[k] for k in ('zone','sub','ttl')):
                     raise RuntimeError('请先将名额设为 0，待旧记录全部退出后再修改域名或 TTL')
                 records=await asyncio.to_thread(d.snapshot,cfg)
                 if cfg.get('lines') and cfg['limit']:
-                    owned={rid for r in d.pool(db) for rid in (r['rid'],r['alias_id']) if rid}
+                    owned={rid for r in active for rid in (r['rid'],r['alias_id']) if rid}
                     if records.keys()-owned:raise RuntimeError('存在非本系统线路记录，请先核对')
-                if not d.pool(db) and records and cfg['limit']:
+                if not active and records and cfg['limit']:
                     raise RuntimeError('请使用独立主机记录；此名称已有 A 记录')
+                if extra:
+                    item={k:v for k,v in cfg.items() if k not in ('zone','id','key')}
+                    position=next((i for i,g in enumerate(old.get('groups',[])) if g['sub']==target),len(others))
+                    others.insert(position,item)
+                    cfg=old
+                if others:cfg['groups']=others
                 put(2,cfg)
                 wake.set()
             except Exception as e:
-                return html(view='setup',csrf=sess[1],cfg={k:old.get(k) for k in ('zone','sub','limit','ttl','lines') if k in old},error=public_error(e))
+                return html(view='setup',csrf=sess[1],groups=group_view(old,True),cfg={k:old.get(k) for k in ('zone','sub','limit','ttl','lines') if k in old},error=public_error(e))
         return web.HTTPSeeOther('/?view=setup&ok=1')
     async def node(req):
         join=req.path=='/api/join'
@@ -1075,6 +1135,7 @@ def make_app(root,auth,pin):
                 d.refresh(con,cfg)
                 if time.monotonic()>=next_archive:
                     next_archive=time.monotonic()+3600
+                    con.execute('DELETE FROM group_usage WHERE minute<?',(int(time.time())//60-32*1440,))
                     archive_expired(con,cfg,int(time.time()))
             finally:con.close()
         while True:

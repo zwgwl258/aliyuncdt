@@ -103,6 +103,18 @@ def init(db):
     if 'ny_until' not in columns:
         db.execute('ALTER TABLE nodes ADD COLUMN ny_until INTEGER NOT NULL DEFAULT 0')
 
+    if 'dns_group' not in columns:
+        db.execute("ALTER TABLE nodes ADD COLUMN dns_group TEXT NOT NULL DEFAULT ''")
+    db.executescript("""
+    CREATE TABLE IF NOT EXISTS group_usage(sub TEXT,minute INTEGER,amount INTEGER,PRIMARY KEY(sub,minute));
+    CREATE TRIGGER IF NOT EXISTS group_delta AFTER UPDATE OF used ON nodes
+    WHEN NEW.dns_group!='' AND (NEW.phase IN ('live','removing') OR NEW.ny_until>NEW.seen)
+       AND OLD.seen>0 AND NEW.seen-OLD.seen BETWEEN 0 AND 179 BEGIN
+        INSERT INTO group_usage VALUES(NEW.dns_group,NEW.seen/60,
+            max(0,NEW.used-CASE WHEN NEW.cycle=OLD.cycle THEN OLD.used ELSE 0 END))
+        ON CONFLICT(sub,minute) DO UPDATE SET amount=amount+excluded.amount;
+    END;
+    """)
     # Migrate outstanding legacy 15-minute deadlines once, preserving their start.
     db.execute('BEGIN IMMEDIATE')
     with db:
@@ -120,16 +132,26 @@ def move(db,row,ip):
                 WHERE id=?""",(ip,old,row['id']))
     return True
 
-def pool(db):
-    return db.execute("SELECT * FROM nodes WHERE phase IN ('adding','live','removing') ORDER BY "+QUEUE_ORDER).fetchall()
+def groups(cfg):
+    if not cfg:return []
+    return [cfg]+[dict(cfg,lines=None) | item for item in cfg.get('groups',[])]
+
+def adopt(db,cfg):
+    if cfg and cfg.get('sub'):
+        db.execute("UPDATE nodes SET dns_group=? WHERE dns_group='' AND (phase IN ('live','adding','removing') OR ny_until>0)",(cfg['sub'],))
+
+def pool(db,sub=None):
+    sql="SELECT * FROM nodes WHERE phase IN ('adding','live','removing')"
+    if sub is not None:sql+=' AND dns_group=?'
+    return db.execute(sql+' ORDER BY '+QUEUE_ORDER,() if sub is None else (sub,)).fetchall()
 
 def fail(db,row,now,msg):
     db.execute("UPDATE nodes SET failures=failures+1,note=?,checked=? WHERE id=?",(msg[:120],now,row['id']))
 
-def candidates(db,now,cycle,ny,limit):
-    return db.execute(f"""SELECT * FROM nodes WHERE phase='waiting' AND net='ok' AND failures<3 AND seen>?
+def candidates(db,now,cycle,ny,limit,sub=''):
+    return db.execute(f"""SELECT * FROM nodes WHERE phase='waiting' AND (ny_until<=? OR dns_group=?) AND net='ok' AND failures<3 AND seen>?
         AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000 AND (?=0 OR ny IN ('ready','running')) AND coalesce(synced_until,expires(joined))>?
-        ORDER BY {QUEUE_ORDER} LIMIT ?""",(now-180,cycle,ny,now,limit)).fetchall()
+        ORDER BY {QUEUE_ORDER} LIMIT ?""",(now,sub,now-180,cycle,ny,now,limit)).fetchall()
 
 CARRIERS=('电信','联通','移动')
 
@@ -161,7 +183,7 @@ def drop_alias(db,c,row,records):
 
 def sync_defaults(db,c,now):
     records=snapshot(c)
-    active=pool(db)
+    active=pool(db,c.get('sub',''))
     owners={r['alias_id'] for r in active if r['alias_id']}
     if any(k not in owners and v['Line']=='默认' for k,v in records.items()):
         raise RuntimeError('默认线路存在非本系统记录，请核对')
@@ -194,8 +216,21 @@ def sync_defaults(db,c,now):
 
 def refresh(db,c,now=None):
     now=int(time.time()) if now is None else now
+    adopt(db,c)
+    errors=[]
+    for group in sorted(groups(c),key=lambda g:g.get('priority',1)):
+        if group.get('paused'):
+            group=dict(group,limit=0,lines=dict.fromkeys(CARRIERS,0) if group.get('lines') else None)
+        try:
+            refresh_group(db,group,now)
+        except Exception as exc:
+            if not c.get('groups'):raise
+            errors.append(group['sub']+'：'+(str(exc) if isinstance(exc,RuntimeError) else '同步异常'))
+    if errors:raise RuntimeError('；'.join(errors))
+
+def refresh_group(db,c,now):
     cycle=month(now)
-    active=pool(db)
+    active=pool(db,c.get('sub',''))
     if not active and not c['limit']:return
     try:
         all_records=snapshot(c)
@@ -232,7 +267,7 @@ def refresh(db,c,now=None):
                     and records[r['rid']]['Status'].upper()=='ENABLE'
                     and (not ny or r['ny']=='running') for r in active)):
         ips={r['ip'] for r in active}
-        first=next((r for r in candidates(db,now,cycle,ny,len(ips)+1) if r['ip'] not in ips),None)
+        first=next((r for r in candidates(db,now,cycle,ny,len(ips)+1,c.get("sub","")) if r['ip'] not in ips),None)
         last=eligible[-1]
         if (first and first['joined'] and last['joined'] and last['net']=='ok'
                 and (deadline(first)+28800)//86400<(deadline(last)+28800)//86400):
@@ -303,21 +338,21 @@ def refresh(db,c,now=None):
         except Exception as exc:
             fail(db,row,now,str(exc))
     # Reuse the confirmed DNS snapshot to fill freed slots in this pass.
-    active=pool(db)
+    active=pool(db,c.get('sub',''))
     slots=targets.copy()
     for rec in records.values():
         slots[rec.get('Line','默认')]-=1
     for r in active:
         if r['rid'] not in records:slots[r['carrier']]-=1
     vacancies=[line for i in range(max(slots.values())) for line in slots if slots[line]>i]
-    ips={v['Value'] for v in records.values()} | {r['ip'] for r in active}
-    queue=candidates(db,now,cycle,ny,len(vacancies)+len(ips)) if vacancies else []
+    ips={v['Value'] for v in records.values()} | {ip for r in pool(db) for ip in (r['ip'],r['old_ip']) if ip}
+    queue=candidates(db,now,cycle,ny,len(vacancies)+len(ips),c.get('sub','')) if vacancies else []
     for row in queue:
         if not vacancies:break
         if row['ip'] in ips:continue
         ips.add(row['ip'])
         line=vacancies.pop(0)
-        db.execute("UPDATE nodes SET phase='adding',carrier=? WHERE id=?",(line,row['id']))
+        db.execute("UPDATE nodes SET phase='adding',carrier=?,dns_group=? WHERE id=? AND phase='waiting'",(line,c.get('sub',''),row['id']))
         try:
             create(db,c,row,now)
         except Exception as exc:

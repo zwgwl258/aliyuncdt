@@ -200,6 +200,62 @@ def priority(root):
     db.close()
     print('PASS: Beijing date, usage, registration time, ID and month boundary')
 
+def multi_dns(root):
+    db=d.connect(root/'multi.db')
+    d.init(db)
+    now=int(time.time())
+    db.executemany("INSERT INTO nodes(ip,token,used,cycle,seen,net) VALUES (?,?,?,?,?,'ok')",
+        [(f'10.0.1.{i}',str(i),0,d.month(now),now) for i in range(1,5)])
+    cfg=dict(sub='a',ttl=60,limit=2)
+    records={'a':{},'b':{}}
+    rid=0
+    def api(c,action,**args):
+        nonlocal rid
+        target=records[c['sub']]
+        if action=='CreateRecord':
+            rid+=1
+            target[rid]=dict(Value=args['Value'],Status='ENABLE')
+            return dict(RecordId=rid)
+        assert action=='DeleteRecord'
+        del target[args['RecordId']]
+    def sync():
+        d.refresh(db,cfg,now)
+    with patch.object(dnspod,'records',side_effect=lambda c:dict(records[c['sub']])),patch.object(dnspod,'api',side_effect=api):
+        sync();sync()
+        db.execute("UPDATE nodes SET dns_group=''")
+        orig=dict(records['a'])
+        cfg['groups']=[dict(sub='b',limit=2,ttl=60)]
+        sync();sync()
+        assert records['a']==orig and len(records['b'])==2
+        assert len({r['Value'] for group in records.values() for r in group.values()})==4
+        db.execute("UPDATE nodes SET used=100 WHERE dns_group='b'")
+        assert db.execute("SELECT sum(amount) FROM group_usage WHERE sub='b'").fetchone()[0]==200
+        cfg['groups'][0]['paused']=True
+        cfg['limit']=4
+        sync();sync()
+        assert records['a']==orig and not records['b']
+        db.execute('UPDATE nodes SET ny_until=0')
+        sync();sync()
+        assert len(records['a'])==4 and not records['b']
+        cfg['groups'][0]['paused']=False
+        cfg['paused']=True
+        with patch.object(dnspod,'records',side_effect=lambda c:dict(records['a']) if c['sub']=='a' else 1/0):
+            try:sync()
+            except RuntimeError:pass
+            else:raise AssertionError()
+        assert not records['a']
+        db.execute('UPDATE nodes SET ny_until=0')
+        cfg.update(paused=False,priority=2)
+        cfg['groups'][0]['priority']=1
+        sync();sync()
+        assert len(records['b'])==2 and len(records['a'])==2
+        cfg['priority']=1
+        cfg['groups'][0]['priority']=2
+        sync()
+        assert len(records['b'])==2 and len(records['a'])==2
+    db.close()
+    print('PASS: multi-domain ownership, usage, pause, grace, isolated failure')
+
 def fleet(root):
     db=d.connect(root/'test.db')
     d.init(db)
@@ -767,6 +823,13 @@ async def panel(root):
             res=await client.post('/settings',headers=login,data=form,allow_redirects=False)
             assert res.status==303,res.status
             assert 'TEST-SECRET' not in await (await client.get('/?view=setup',headers=login)).text()
+            async def group_post(**values):
+                return await client.post('/settings',headers=login,data=dict(csrf=csrf,**values),allow_redirects=False)
+            assert (await group_post(target='',sub='hk2',limit=1,ttl=60)).status==303
+            assert 'hk2.example.com' in await (await client.get('/?view=setup',headers=login)).text()
+            assert '记录重复' in await (await group_post(target='',sub='HK2',limit=1,ttl=60)).text()
+            for action in ('pause','resume','pause','delete'):
+                assert (await group_post(target='hk2',action=action)).status==303
             html=await (await client.get('/?view=join',headers=login)).text()
             invite=re.search(r'([0-9a-f]{64}) 0(?![0-9a-f])',html)[1]
             payload=dict(token='b'*64,used=0,net='ok',probe_ip='1.0.0.1')
@@ -1012,6 +1075,7 @@ if __name__=='__main__':
         handoff(Path(tmp))
         priority(Path(tmp))
         migration(Path(tmp))
+        multi_dns(Path(tmp))
         fleet(Path(tmp))
         asyncio.run(proxy(Path(tmp)/'proxy'))
         asyncio.run(autosync(Path(tmp)/'auto'))

@@ -89,7 +89,7 @@ if(el('rows')){
   async function refresh(){
     const id=++seq;
     try{
-      const res=await fetch('/data?'+new URLSearchParams({page,q:el('q').value,tab:el('tab').value}));
+      const res=await fetch('/data?'+new URLSearchParams({page,q:el('q').value,tab:el('tab').value,group:el('dnsFilter')?.value||''}));
       if(res.status===401){location.reload();return}
       if(!res.ok)throw Error();
       const data=await res.json();
@@ -183,7 +183,11 @@ if(el('rows')){
         }
         cell(tr,gb(r.left));
         cell(tr,r.phase,r.phase==='已解析'?'green':r.phase.includes('异常')?'red':['候补','未解析'].includes(r.phase)?'muted':'orange').title=r.note;
-        cell(tr,r.carrier);
+        const line=cell(tr,r.carrier);
+        if(el('dnsFilter') && r.group){
+          const label=document.createElement('small');
+          label.className='dnsLabel';label.textContent=label.title=r.group;line.append(label)
+        }
         if(r.online && r.exited){
           const td=cell(tr,'关机时间未知','orange');
           td.title='NY：'+r.ny+' · 按管理端首次收到达标心跳估算，'+r.hard+' GB 提前关机';
@@ -204,6 +208,7 @@ if(el('rows')){
   el('next').onclick=()=>{page++;refresh()};
   el('search').onsubmit=e=>{e.preventDefault();page=1;refresh()};
   el('tab').onchange=()=>{page=1;refresh()};
+  if(el('dnsFilter'))el('dnsFilter').onchange=el('tab').onchange;
   el('refresh').onclick=refresh;
   refresh();setInterval(refresh,15000);
 }
@@ -355,4 +360,17 @@ if(el('findInstance')){
     try{sessionStorage.setItem('cdt.reseller.view',JSON.stringify({time:Date.now(),values:[power.value,probe.value,expiry.value,sort.value,page,all]}))}catch{return}
     location.reload();
   },300000);
+}
+
+for(const form of document.querySelectorAll('.dnsForm')){
+  const mode=form.elements.split;
+  mode.onchange=()=>{
+    form.querySelector('[data-normal]').hidden=mode.value==='1';
+    form.querySelector('[data-split]').hidden=mode.value!=='1';
+  };
+  mode.onchange();
+  form.onsubmit=e=>{
+    const action=e.submitter?.value;
+    if(['pause','delete'].includes(action) && !confirm('确认'+e.submitter.textContent+'：'+form.elements.sub.value+'？'))e.preventDefault();
+  };
 }
