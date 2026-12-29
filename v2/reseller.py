@@ -178,6 +178,20 @@ async def verify_change(session,key,old,expected):
         return '','核对失败 · '+type(exc).__name__
 
 
+def check_change_fields(key,region,old):
+    if not isinstance(key,str) or not re.fullmatch(r'i-[a-zA-Z0-9]{1,100}',key):
+        raise ValueError('instance_id')
+    if not isinstance(region,str) or not re.fullmatch(r'[a-z][a-z0-9]*(?:-[a-z0-9]+)+',region) or len(region)>64:
+        raise ValueError('region')
+    try:
+        addr=ipaddress.IPv4Address(old)
+    except ValueError:
+        raise ValueError('eip') from None
+    if not isinstance(old,str) or not addr.is_global or addr.is_multicast:
+        raise ValueError('eip')
+    return f'instance_id=i-***{key[-4:] if len(key)>6 else ""} · region={region} · eip={old.split(".")[0]}.*.*.{old.split(".")[-1]}'
+
+
 async def change_ip(session,key,region,old,pause):
     # Never replay an ambiguous write, including on session expiry.
     try:

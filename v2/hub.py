@@ -365,7 +365,13 @@ async def replace_ip(db,session,rows,regions,target,now):
     for key,(node,old) in choices.items():
         if target and (key,node,old)!=target:continue
         region=regions.get(key)
-        if not isinstance(region,str) or not region.strip():continue
+        try:
+            summary=reseller.check_change_fields(key,region,old)
+        except ValueError as exc:
+            reason=f'换址参数 #{node} · {exc} 格式无效，未提交'
+            print(reason,flush=True)
+            if target:return reason
+            continue
         with db:
             db.execute('INSERT INTO ip_changes(stamp,node,instance,old,new,mode) VALUES(?,?,?,?,?,?)',
                        (now,node,key,old,'','手动' if target else '自动'))
@@ -377,7 +383,7 @@ async def replace_ip(db,session,rows,regions,target,now):
             db.execute("INSERT OR REPLACE INTO settings(id,data) VALUES(11,'false'),(13,'true')")
         expected,reason=await reseller.change_ip(session,key,region,old,pause)
         elapsed=time.monotonic()-started
-        note=f'{elapsed:.3f} 秒 · '+(reason or '平台返回成功')
+        note=f'{elapsed:.3f} 秒 · {summary} · '+(reason or '平台返回成功')
         if denied:note+=' · 自动换 IP 已暂停'
         event=(key,old,now)
         db.execute('UPDATE ip_changes SET reason=? WHERE instance=? AND old=? AND stamp=?',(note+' · 核对中',*event))

@@ -501,6 +501,14 @@ async def change_test():
             args=(db,session,rows,{'i-demo':'cn-test'})
             assert await hub.replace_ip(*args,('i-demo',167,old),now)
             assert not calls
+            for bad in (None,'','cn-test ','cn-test\n','香港'):
+                result=await hub.replace_ip(db,session,rows,{'i-demo':bad},('i-demo',168,old),now)
+                assert 'region' in result and '未提交' in result
+            assert not calls and not db.execute('SELECT 1 FROM ip_changes').fetchone()
+            for key,ip in [('25195',old),('i-demo','127.0.0.1')]:
+                try:hub.reseller.check_change_fields(key,'cn-hongkong',ip)
+                except ValueError:pass
+                else:raise AssertionError('invalid fields accepted')
             assert not await hub.replace_ip(*args,('i-demo',168,old),now)
             assert rows[0][1]=='8.8.8.8'
             rows[0][1]=old
@@ -510,6 +518,7 @@ async def change_test():
             assert checks==['GET']
             note=db.execute('SELECT reason FROM ip_changes').fetchone()[0]
             assert '秒' in note and '平台列表已核实' in note
+            assert 'region=cn-test' in note and 'eip=47.*.*.201' in note and old not in note
             error=hub.reseller.change_error(dict(code=403,msg='权限不足 token=SECRET'))
             assert '权限不足' in error and 'SECRET' not in error
             for field in ('message','detail','error'):
