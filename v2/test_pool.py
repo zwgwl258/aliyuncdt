@@ -889,21 +889,27 @@ async def relink_test(root):
                 page=await (await client.get('/?view=aliyun',headers=login)).text()
                 assert 'i-demo' in page and 'demoSecret' not in page
                 with patch.object(hub,'aliyun_inventory',return_value={}) as api:
-                    for opts,answer in [(dict(action='image',bucket='test-oss',object='debian.qcow2'),{'ImageId':'m-test'}),
-                            (dict(action='launch',image='m-test',vsw='vsw-test',sg='sg-test'),{'InstanceIdSets':{'InstanceIdSet':['i-test']}})]:
-                        api.return_value={}
-                        preview=await (await cloud(uid='123',**opts)).text()
-                        ticket=re.search('name="ticket" value="([a-f0-9]+)"',preview)[1]
+                    assert 'OSS' not in page and '全局镜像设置' in page
+                    assert (await cloud(action='image',uid='123')).status==400
+                    assert (await cloud(action='save_image',image='invalid')).status==400
+                    opts=dict(action='launch',uid='123',image='m-ignore',vsw='vsw-test',sg='sg-test')
+                    assert (await cloud(**opts)).status==400
+                    api.assert_not_called()
+                    for image in ['m-other','m-test']:
+                        assert (await cloud(action='save_image',image=image)).status==303
+                        preview=await (await cloud(**opts)).text()
                         params=api.call_args.args[2][2]
-                        assert params['DryRun']=='true'
-                        if opts['action']=='launch':
-                            assert params['SystemDisk.Size']==2 and params['PasswordInherit']=='true'
-                        submit=dict(action='execute',uid='123',ticket=ticket)
-                        assert (await cloud(**submit)).status==409
-                        api.return_value=answer
-                        assert (await cloud(**submit,confirm='yes')).status==303
-                        assert api.call_args.args[2][2]['DryRun']=='false'
-                        assert (await cloud(**submit,confirm='yes')).status==409
+                        assert params['ImageId']==image and params['DryRun']=='true'
+                        assert params['SystemDisk.Size']==2 and params['PasswordInherit']=='true'
+                        ticket=re.search('name="ticket" value="([a-f0-9]+)"',preview)[1]
+                        if image=='m-other':stale=ticket
+                    assert (await cloud(action='execute',ticket=stale,uid='123',confirm='yes')).status==409
+                    submit=dict(action='execute',uid='123',ticket=ticket)
+                    assert (await cloud(**submit)).status==409
+                    api.return_value={'InstanceIdSets':{'InstanceIdSet':['i-test']}}
+                    assert (await cloud(**submit,confirm='yes')).status==303
+                    assert api.call_args.args[2][2]['DryRun']=='false'
+                    assert (await cloud(**submit,confirm='yes')).status==409
                 with patch.object(hub,'aliyun_inventory',side_effect=[{},dict(InstanceIdSets=dict(InstanceIdSet=['i-test'])),'1.0.0.1']):
                     page=await (await cloud(action='launch',uid='123',image='m-test',vsw='vsw-test',sg='sg-test',public='yes')).text()
                     assert 'name="network"' in page
