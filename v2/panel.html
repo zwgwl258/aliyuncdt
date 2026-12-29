@@ -326,8 +326,8 @@
 <div class="line toolbar"><div id="cloudTabs" class="tools"><button data-tab="accounts">账号管理</button><button data-tab="instances">实例列表</button><button data-tab="jobs">部署记录 · {{jobs|length}}</button></div>
 <div class="tools"><input id="cloudSearch" type="search" aria-label="搜索当前列表"><a href="/?view=aliyun" id="cloudRefresh">刷新</a></div></div>
 <div class="scroll">
-<table data-list="accounts"><thead><tr><th>账号备注</th><th>账号 UID</th><th>实例数</th><th>上次同步（北京时间）</th><th>操作</th></tr></thead><tbody>
-{% for a in accounts %}<tr data-uid="{{a.uid}}"><td><b>{{a.label}}</b></td><td>{{a.uid}}</td><td><button class="link" data-instances="{{a.uid}}">{{a.rows|length}} 台</button></td><td>{{a.stamp}}</td>
+<table data-list="accounts"><thead><tr><th>账号备注</th><th>账号 UID</th><th>实例数</th><th>EIP · CDT（人工确认）</th><th>上次同步（北京时间）</th><th>操作</th></tr></thead><tbody>
+{% for a in accounts %}<tr data-uid="{{a.uid}}"><td><b>{{a.label}}</b></td><td>{{a.uid}}</td><td><button class="link" data-instances="{{a.uid}}">{{a.rows|length}} 台</button></td><td><span class="pill {{'green' if a.cdt=='yes' else 'red' if a.cdt=='no' else 'gray'}}">{{'已接入' if a.cdt=='yes' else '未接入' if a.cdt=='no' else '待确认'}}</span> <button class="link" data-open="cloudCdt">确认 CDT</button>{% if a.checked %}<br><small>{{a.checked}} 北京时间</small>{% endif %}</td><td>{{a.stamp}}</td>
 <td><div class="tools"><button data-open="cloudLaunch" {% if not shared_image %}disabled title="请先设置全局共享镜像"{% endif %}>创建实例</button>
 <form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><button class="alt" name="action" value="sync">立即同步</button></form>
 <button class="link unlink" data-open="cloudRemove">移除</button></div></td></tr>{% endfor %}
@@ -354,6 +354,9 @@
 <dialog id="cloudLaunch" aria-label="创建香港抢占式实例"><div class="line"><h2>创建香港抢占式实例</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small><p class="note">ecs.e-c4m1.large · ESSD PL0 2 GiB · 继承镜像密码 · 可选自动绑定 EIP。网络留空时按库存自动选择可用区，复用或创建 cdt-managed 专用网络，不自动开放入站端口。手填时请同时指定同一 VPC 内的两个 ID。只读授权不能创建资源。</p>
 <form method="post" action="/aliyun#jobs" class="fields"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="">
 <p>全局共享镜像：<strong>{{shared_image}}</strong></p><label>交换机 ID<input name="vsw" placeholder="自动获取 / 创建"></label><label>安全组 ID<input name="sg" placeholder="自动获取 / 创建"></label><label><input type="checkbox" checked name="public" value="yes"> 自动绑定 EIP · BGP 200 Mbps</label><label><input type="checkbox" checked name="probe" value="yes"> 自动安装 CDT 探针（需 cloud-init）</label><button name="action" value="launch">预检创建</button></form></dialog>
+<dialog id="cloudCdt" aria-label="确认 CDT"><div class="line"><h2>确认 EIP 计费状态</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small>
+<p class="note">登录上方 UID 对应的阿里云账号，在云数据传输 CDT → 升级总览中核对「弹性公网 IP」，不要选「任播弹性公网 IP」。仅记录人工核对结果，不会开通服务或验证剩余额度。</p>
+<form method="post" action="/aliyun" class="tools"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid"><input type="hidden" name="action" value="confirm_cdt"><button name="status" value="yes">确认已接入</button><button name="status" value="no" class="alt">确认未接入</button><button name="status" value="unknown" class="link">恢复待确认</button></form></dialog>
 <dialog id="cloudRemove" aria-label="移除账号"><div class="line"><h2>移除账号</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small><form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value=""><label><input type="checkbox" name="confirm" value="yes" required>仅移除本地授权和实例列表，不删除云资源</label> <button class="danger" name="action" value="remove">确认移除</button></form></dialog>
 </div>
 {% elif view=='reseller' %}

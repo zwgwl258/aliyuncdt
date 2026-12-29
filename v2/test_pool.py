@@ -889,6 +889,14 @@ async def relink_test(root):
                 assert (await cloud(action='sync',uid='123')).status==303
                 page=await (await client.get('/?view=aliyun',headers=login)).text()
                 assert 'i-demo' in page and 'demoSecret' not in page
+                assert '确认 CDT' in page and '待确认' in page
+                assert (await cloud(action='confirm_cdt',uid='999',status='yes')).status==404
+                assert (await cloud(action='confirm_cdt',uid='123',status='bad')).status==400
+                for state,label in [('no','未接入'),('unknown','待确认'),('yes','已接入')]:
+                    assert (await cloud(action='confirm_cdt',uid='123',status=state)).status==303
+                    assert (await cloud(action='sync',uid='123')).status==303
+                    updated=await (await client.get('/?view=aliyun',headers=login)).text()
+                    assert '>'+label+'</span>' in updated
                 import httpx
                 with patch.object(hub,'aliyun_inventory',new=real_inventory), patch.object(httpx.AsyncClient,'request',side_effect=[
                         httpx.Response(200,json=dict(IdentityType='RAMUser',AccountId='123')),
@@ -947,6 +955,7 @@ async def relink_test(root):
                     db.execute("DELETE FROM nodes WHERE ip='9.9.9.9'")
                 assert 'm-test' in await (await client.get('/?view=aliyun',headers=login)).text()
                 assert (await cloud(action='remove',uid='123',confirm='yes')).status==303
+                assert not db.execute("SELECT 1 FROM aliyun_cdt WHERE uid='123'").fetchone()
             form=dict(csrf=csrf,action='link-node',original='47|8.8.8.8',target='i-test|'+ip,confirm='yes')
             page=await (await client.post('/reseller',headers=login,data=form)).text()
             invite=re.search(r'([0-9a-f]{64}) 180[.]210000000',page)[1]

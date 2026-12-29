@@ -939,6 +939,7 @@ def make_app(root,auth,pin):
     sync_task=None
     sync_error=''
     session_jar=None
+    db.execute("CREATE TABLE IF NOT EXISTS aliyun_cdt(uid TEXT PRIMARY KEY,status TEXT,checked TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS aliyun_accounts(uid TEXT PRIMARY KEY,label TEXT,encrypted TEXT,inventory TEXT,stamp TEXT)")
     cloud_key=root/'aliyun.key'
     db.execute("CREATE TABLE IF NOT EXISTS cloud_jobs(ticket TEXT PRIMARY KEY,uid TEXT,action TEXT,created INTEGER,result TEXT)")
@@ -1075,8 +1076,8 @@ def make_app(root,auth,pin):
         if view not in ('setup','join','pool','password','ny','access','compare','reseller','aliyun'):view='pool'
         cfg=get(2,{})
         if view=='aliyun':
-            accounts=[dict(uid=u,label=l,rows=json.loads(i),stamp=t) for u,l,i,t in
-                db.execute("SELECT uid,label,inventory,stamp FROM aliyun_accounts ORDER BY label,uid")]
+            accounts=[dict(uid=u,label=l,rows=json.loads(i),stamp=t,cdt=c,checked=k) for u,l,i,t,c,k in
+                db.execute("SELECT uid,label,inventory,stamp,status,checked FROM aliyun_accounts LEFT JOIN aliyun_cdt USING(uid) ORDER BY label,uid")]
             return html(view=view,csrf=sess[1],accounts=accounts,shared_image=get(31,''),jobs=db.execute(
                 "SELECT uid,action,datetime(created,'unixepoch','+8 hours'),result FROM cloud_jobs ORDER BY rowid DESC LIMIT 20").fetchall())
         if view=='reseller':
@@ -1148,7 +1149,18 @@ def make_app(root,auth,pin):
                 raise web.HTTPConflict(text='此账号正在绑定公网 IP，请等待核对完成')
             if action=='remove':
                 if form.get('confirm')!='yes':raise web.HTTPBadRequest()
+                db.execute('DELETE FROM aliyun_cdt WHERE uid=?',(uid,))
                 db.execute('DELETE FROM aliyun_accounts WHERE uid=?',(uid,))
+                raise web.HTTPSeeOther('/?view=aliyun')
+            if action=='confirm_cdt':
+                state=form.get('status')
+                if state not in ('yes','no','unknown'):raise web.HTTPBadRequest()
+                if not db.execute('SELECT 1 FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone():raise web.HTTPNotFound()
+                if state=='unknown':
+                    db.execute('DELETE FROM aliyun_cdt WHERE uid=?',(uid,))
+                else:
+                    db.execute('INSERT OR REPLACE INTO aliyun_cdt VALUES(?,?,?)',
+                               (uid,state,dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M')))
                 raise web.HTTPSeeOther('/?view=aliyun')
             if action=='save_image':
                 image=form.get('image','').strip()
