@@ -556,7 +556,7 @@ async def inventory_http():
         logins.append(True)
         data=await req.json()
         if data!={'username':'demo','password':'example'}:return web.json_response({'code':403})
-        res=web.json_response({'code':200,'data':{'user_id':7}})
+        res=web.json_response({'code':200,'data':{'user_id':7,'username':'demo','role':'user'}})
         res.set_cookie('test','session')
         return res
     duplicate=False
@@ -574,7 +574,13 @@ async def inventory_http():
         calls.append(dict(req.query))
         if req.query['instance_id']=='i-bad':return web.json_response(dict(code=500))
         return web.json_response(dict(code=200,data=dict(status='Stopped')))
-    upstream.add_routes([web.post('/api/login',login),web.get('/api/instances',listing),
+    profile=dict(id=7,username='demo',role='user')
+    checks=[]
+    async def current(req):
+        if req.cookies.get('test')!='session':raise web.HTTPUnauthorized()
+        checks.append(1)
+        return web.json_response(dict(code=200,data=profile))
+    upstream.add_routes([web.get('/api/current_user',current),web.post('/api/login',login),web.get('/api/instances',listing),
                          web.get('/api/ecs/refresh',refresh)])
     async with TestServer(upstream) as server:
         with patch.object(hub.reseller,'SITE','http://localhost:'+str(server.port)):
@@ -594,6 +600,12 @@ async def inventory_http():
             assert result[0][2]=='已停止' and calls==[dict(instance_id=k,region='cn-test') for k in ('i-1','i-bad')]
             db.close()
             await hub.reseller.inventory('demo','example',jar)
+            assert len(logins)==1 and len(checks)==3
+            for field,value in [('id',8),('role','changed'),('username','other'),('role',None)]:
+                with patch.dict(profile,{field:value}):
+                    try:await hub.reseller.inventory('demo','example',jar)
+                    except hub.reseller.AuthError:pass
+                    else:raise AssertionError('identity mismatch accepted')
             assert len(logins)==1
             jar.update_cookies({'test':'expired'},hub.reseller.URL(hub.reseller.SITE+'/'))
             await hub.reseller.inventory('demo','example',jar)
@@ -604,6 +616,10 @@ async def inventory_http():
                 else:raise AssertionError('expected rejection')
                 assert len(logins)==(3 if reject==401 else 2)
             reject=None
+            with patch.dict(profile,{'id':99}):
+                try:await hub.reseller.inventory('demo','example')
+                except hub.reseller.AuthError:pass
+                else:raise AssertionError('fresh login identity mismatch accepted')
             duplicate=True
             for pw in ['example','invalid']:
                 try:await hub.reseller.inventory('demo',pw)

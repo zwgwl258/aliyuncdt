@@ -43,17 +43,33 @@ async def request(session,method,path,**kwargs):
             raise AuthError('登录未通过，请核对账号密码或验证要求。' if method=='POST' else '实例列表请求未通过，请检查会话与读取权限。')
         return result['data']
 
+def identity(data,id_field,account):
+    if (not isinstance(data,dict) or type(data.get(id_field)) is not int
+            or data.get('username')!=account or not isinstance(data.get('role'),str)
+            or not data['role'].strip()):
+        raise AuthError('代理商身份资料不完整或账号不符，已停止本轮操作。')
+    return data[id_field],data['username'],data['role']
+
+async def verify_identity(session,account,expected):
+    current=await request(session,'GET','/api/current_user')
+    if identity(current,'id',account)!=expected:
+        raise AuthError('代理商账号 ID 或角色与登录记录不符，已停止本轮操作。')
+
 async def inventory(account,password,jar=None,reconcile=None):
     timeout=aiohttp.ClientTimeout(total=20)
     async with aiohttp.ClientSession(timeout=timeout,trust_env=False,cookie_jar=jar) as session:
-        if session.cookie_jar.filter_cookies(URL(SITE+'/api/instances')):
+        jar=session.cookie_jar
+        expected=getattr(jar,'cdt_identity',None)
+        if expected and jar.filter_cookies(URL(SITE+'/api/instances')):
             try:
+                await verify_identity(session,account,expected)
                 return await read_pages(session,reconcile)
             except Expired:
                 session.cookie_jar.clear()
         user=await request(session,'POST','/api/login',json={'username':account,'password':password})
-        if not isinstance(user,dict) or 'user_id' not in user:
-            raise AuthError('无法确认登录成功。')
+        expected=identity(user,'user_id',account)
+        await verify_identity(session,account,expected)
+        jar.cdt_identity=expected
         return await read_pages(session,reconcile)
 
 async def read_pages(session,reconcile=None):
