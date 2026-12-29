@@ -341,7 +341,6 @@ def reconcile_changes(db,rows,now):
                        (now,event['ref']))
 
 def change_candidates(db,rows,now,manual=False):
-    day=int(dt.datetime.fromtimestamp(now,d.TZ).replace(hour=0,minute=0,second=0,microsecond=0).timestamp())
     targets={}
     for row,state,probe,label,expiry,_ in instance_overview(db,rows,now)[0]:
         if state!='running' or probe!='online' or expiry not in ('soon','later'):continue
@@ -356,10 +355,8 @@ def change_candidates(db,rows,now,manual=False):
             AND phase='waiting' AND rid IS NULL AND alias_id IS NULL AND old_ip IS NULL AND NOT failures
             AND ny IN ('ready','absent') AND reached_at IS NULL AND cycle=?
             AND used<exit_gb*1000000000 AND used<195000000000""",(node,old,d.month(now))).fetchone():continue
-        history=db.execute("""SELECT stamp,old,new,verified FROM ip_changes WHERE instance=? OR node=?""",(key,node)).fetchall()
-        if any(now-r['stamp']<1800 or (r['old']==old and
-               (not manual or r['new'] or r['verified']<2)) for r in history):continue
-        if sum(r['stamp']>=day for r in history)>=2:continue
+        if db.execute('''SELECT 1 FROM ip_changes WHERE (instance=? OR node=?) AND old=?
+            AND (?=0 OR new!='' OR verified<2) LIMIT 1''',(key,node,old,int(manual))).fetchone():continue
         targets[key]=(node,old)
     return targets
 

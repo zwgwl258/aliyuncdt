@@ -547,7 +547,10 @@ async def change_test():
         db.execute("UPDATE nodes SET seen=?",(stamp,))
         hub.reconcile_changes(db,rows,stamp)
         assert not hub.change_candidates(db,rows,stamp)
-        assert bool(hub.change_candidates(db,rows,stamp,manual=True))==(offset>=1800)
+        assert bool(hub.change_candidates(db,rows,stamp,manual=True))==(offset>=360)
+    db.execute("INSERT INTO ip_changes(stamp,node,instance,old,new,mode,verified) VALUES(?,168,'i-demo',?,'','手动',2)",(stamp-1,old))
+    assert hub.change_candidates(db,rows,stamp,manual=True)
+    assert not hub.change_candidates(db,rows,stamp)
     db.close()
     print('PASS: simulated #168, unique match, stale, wrong target, replay and usage')
 
