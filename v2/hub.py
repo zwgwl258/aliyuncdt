@@ -582,7 +582,24 @@ async def recover_month(db,session,rows,regions,meters,now,deadline):
         db.execute("UPDATE month_starts SET status=? WHERE node=? AND cycle=? AND status='待核实'",
                    (status,node,prev))
 
-async def aliyun_inventory(ak,secret):
+def cloud_plan(form):
+    if form.get('action')=='image':
+        bucket=form.get('bucket','').strip()
+        obj=form.get('object','').strip()
+        if not re.fullmatch('[a-z0-9][a-z0-9-]{1,61}[a-z0-9]',bucket) or not 1<=len(obj.encode())<=1023 or obj.startswith('/') or not obj.isprintable() or '?' in obj or '://' in obj:
+            raise web.HTTPBadRequest(text='请填写香港 Bucket 和对象路径，不能填 URL')
+        return 'ImportImage',{'ImageName':'cdt-debian-'+secrets.token_hex(6),'Architecture':'x86_64',
+            'Platform':'Debian','OSType':'linux','DiskDeviceMapping.1.OSSBucket':bucket,
+            'DiskDeviceMapping.1.OSSObject':obj,'DiskDeviceMapping.1.DiskImageSize':2}
+    image,vsw,sg=[form.get(k,'').strip() for k in ('image','vsw','sg')]
+    if not all(re.fullmatch(prefix+'-[A-Za-z0-9]{1,80}',v) for prefix,v in [('m',image),('vsw',vsw),('sg',sg)]):
+        raise web.HTTPBadRequest(text='请检查镜像、交换机和安全组 ID')
+    return 'RunInstances',dict(ImageId=image,VSwitchId=vsw,SecurityGroupId=sg,InstanceType='ecs.e-c4m1.large',
+        InstanceChargeType='PostPaid',SpotStrategy='SpotAsPriceGo',SpotDuration=0,SpotInterruptionBehavior='Stop',
+        PasswordInherit='true',Amount=1,InternetMaxBandwidthOut=0,
+        **{'SystemDisk.Category':'cloud_essd','SystemDisk.PerformanceLevel':'PL0','SystemDisk.Size':2})
+
+async def aliyun_inventory(ak,secret,operation=None):
     import httpx
     from urllib.parse import urlencode,quote
     region='cn-hongkong'
@@ -596,15 +613,29 @@ async def aliyun_inventory(ak,secret):
                 'x-acs-date':dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
             names=';'.join(sorted(headers))
             fields=''.join(f'{k}:{headers[k]}\n' for k in sorted(headers))
-            canonical='\n'.join(['GET','/',query,fields,names,sha('')])
+            method='POST' if action in ('RunInstances','ImportImage') else 'GET'
+            canonical='\n'.join([method,'/',query,fields,names,sha('')])
             msg='ACS3-HMAC-SHA256\n'+sha(canonical)
             sig=hmac.new(secret.encode(),msg.encode(),hashlib.sha256).hexdigest()
             headers['Authorization']=f'ACS3-HMAC-SHA256 Credential={ak},SignedHeaders={names},Signature={sig}'
-            resp=await client.get('https://'+host+'/'+('?' + query if query else ''),headers=headers)
-            if resp.status_code!=200:raise web.HTTPBadGateway(text=f'{action} 返回 HTTP {resp.status_code}，请检查权限和账号状态')
+            resp=await client.request(method,'https://'+host+'/'+('?' + query if query else ''),headers=headers)
+            if resp.status_code!=200:
+                code=str(resp.json().get('Code',''))
+                if params.get('DryRun')=='true' and code=='DryRunOperation' and resp.status_code==400:return {}
+                if not re.fullmatch('[A-Za-z0-9_.-]{1,100}',code):code='Unknown'
+                raise web.HTTPBadGateway(text=f'{action} · HTTP {resp.status_code} · {code}')
             return resp.json()
         who=await rpc('sts','2015-04-01','GetCallerIdentity')
         if who.get('IdentityType')!='RAMUser':raise web.HTTPBadRequest(text='请使用专用 RAM 用户，不接受主账号密钥')
+        if operation:
+            uid,action,params=operation
+            if str(who['AccountId'])!=uid:raise web.HTTPForbidden()
+            if action=='RunInstances':
+                data=await rpc('ecs','2014-05-26','DescribeImages',RegionId=region,ImageId=params['ImageId'])
+                images=data['Images']['Image']
+                if len(images)!=1 or images[0]['Status']!='Available' or not 0<int(images[0]['Size'])<=2:
+                    raise web.HTTPConflict(text='镜像未就绪或超过 2 GiB，不会自动扩容')
+            return await rpc('ecs','2014-05-26',action,RegionId=region,**params)
         rows=[]
         page=1
         while True:
@@ -787,6 +818,8 @@ def make_app(root,auth,pin):
     session_jar=None
     db.execute("CREATE TABLE IF NOT EXISTS aliyun_accounts(uid TEXT PRIMARY KEY,label TEXT,encrypted TEXT,inventory TEXT,stamp TEXT)")
     cloud_key=root/'aliyun.key'
+    db.execute("CREATE TABLE IF NOT EXISTS cloud_jobs(ticket TEXT PRIMARY KEY,uid TEXT,action TEXT,created INTEGER,result TEXT)")
+    plans={}
     keyfile=root/'reseller.key'
     async def sync_reseller(account=None,pw=None,save=False,target=None,scheduled=False,power=None):
         nonlocal sync_error,session_jar,dates
@@ -874,7 +907,8 @@ def make_app(root,auth,pin):
         if view=='aliyun':
             accounts=[dict(uid=u,label=l,rows=json.loads(i),stamp=t) for u,l,i,t in
                 db.execute("SELECT uid,label,inventory,stamp FROM aliyun_accounts ORDER BY label,uid")]
-            return html(view=view,csrf=sess[1],accounts=accounts)
+            return html(view=view,csrf=sess[1],accounts=accounts,jobs=db.execute(
+                "SELECT uid,action,datetime(created,'unixepoch','+8 hours'),result FROM cloud_jobs ORDER BY rowid DESC LIMIT 20").fetchall())
         if view=='reseller':
             saved=get(10,None)
             last_sync=get(9,{})
@@ -944,10 +978,41 @@ def make_app(root,auth,pin):
                 if form.get('confirm')!='yes':raise web.HTTPBadRequest()
                 db.execute('DELETE FROM aliyun_accounts WHERE uid=?',(uid,))
                 raise web.HTTPSeeOther('/?view=aliyun')
-            if action=='sync':
+            if action in ('sync','image','launch','execute'):
                 row=db.execute('SELECT encrypted FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone()
                 if not row:raise web.HTTPNotFound()
                 ak,secret=reseller.credentials(cloud_key,token=row[0])
+                if action!='sync':
+                    now=int(time.time())
+                    for k in list(plans):
+                        if plans[k][0]<=now:plans.pop(k)
+                    if action=='execute':
+                        ticket=form.get('ticket','')
+                        plan=plans.get(ticket)
+                        if not plan or plan[1:4]!=(uid,sess[1],row[0]) or form.get('confirm')!='yes':
+                            raise web.HTTPConflict(text='确认无效或已过期，请重新预检')
+                        op,params=plans.pop(ticket)[4:]
+                        db.execute('INSERT INTO cloud_jobs VALUES(?,?,?,?,?)',(ticket,uid,op,now,'待核对 · 请勿重复提交'))
+                    else:
+                        op,params=cloud_plan(form)
+                        ticket=secrets.token_hex(16)
+                    check=action!='execute'
+                    payload=dict(params,DryRun='true' if check else 'false',ClientToken=secrets.token_hex(16) if check else ticket)
+                    try:
+                        data=await asyncio.wait_for(aliyun_inventory(ak,secret,(uid,op,payload)),45)
+                        if check:
+                            plans[ticket]=(now+300,uid,sess[1],row[0],op,params)
+                            return html(view='cloudConfirm',csrf=sess[1],uid=uid,op=op,params=params,ticket=ticket)
+                        result=data['ImageId'] if op=='ImportImage' else data['InstanceIdSets']['InstanceIdSet'][0]
+                        result='已提交 · '+result
+                    except web.HTTPException as exc:
+                        if check:raise
+                        result='请核对 · '+exc.text
+                    except Exception:
+                        if check:raise web.HTTPBadGateway(text='预检未完成，请检查网络及授权') from None
+                        result='结果未知，请在云控制台核对，勿重复提交'
+                    db.execute('UPDATE cloud_jobs SET result=? WHERE ticket=?',(result,ticket))
+                    raise web.HTTPSeeOther('/?view=aliyun')
             elif action=='add':
                 label=form.get('label','').strip()
                 ak=form.get('ak','').strip()

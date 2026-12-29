@@ -843,6 +843,23 @@ async def relink_test(root):
                 assert (await cloud(action='sync',uid='123')).status==303
                 page=await (await client.get('/?view=aliyun',headers=login)).text()
                 assert 'i-demo' in page and 'demoSecret' not in page
+                with patch.object(hub,'aliyun_inventory',return_value={}) as api:
+                    for opts,answer in [(dict(action='image',bucket='test-oss',object='debian.qcow2'),{'ImageId':'m-test'}),
+                            (dict(action='launch',image='m-test',vsw='vsw-test',sg='sg-test'),{'InstanceIdSets':{'InstanceIdSet':['i-test']}})]:
+                        api.return_value={}
+                        preview=await (await cloud(uid='123',**opts)).text()
+                        ticket=re.search('name="ticket" value="([a-f0-9]+)"',preview)[1]
+                        params=api.call_args.args[2][2]
+                        assert params['DryRun']=='true'
+                        if opts['action']=='launch':
+                            assert params['SystemDisk.Size']==2 and params['PasswordInherit']=='true'
+                        submit=dict(action='execute',uid='123',ticket=ticket)
+                        assert (await cloud(**submit)).status==409
+                        api.return_value=answer
+                        assert (await cloud(**submit,confirm='yes')).status==303
+                        assert api.call_args.args[2][2]['DryRun']=='false'
+                        assert (await cloud(**submit,confirm='yes')).status==409
+                assert 'm-test' in await (await client.get('/?view=aliyun',headers=login)).text()
                 assert (await cloud(action='remove',uid='123',confirm='yes')).status==303
             form=dict(csrf=csrf,action='link-node',original='47|8.8.8.8',target='i-test|'+ip,confirm='yes')
             page=await (await client.post('/reseller',headers=login,data=form)).text()
