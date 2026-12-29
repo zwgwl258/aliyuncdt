@@ -129,7 +129,7 @@
 {% elif view=='reseller' %}
 <div class="agentTop"><h1>代理商 · 实例管理</h1>
 <button id="accountOpen" type="button" aria-haspopup="dialog" {% if busy %}disabled{% endif %}>账号设置</button>
-{% if saved %}<button id="ipOpen" type="button" aria-haspopup="dialog" aria-controls="ipBox"{% if busy %} disabled{% endif %}>公网 IP 管理 · {{choices|length}} 台</button>
+{% if saved %}<button id="ipOpen" type="button" aria-haspopup="dialog" aria-controls="ipBox"{% if busy %} disabled{% endif %}>公网 IP 管理 · {{ "403 已暂停" if ip_denied else (choices|length|string) ~ " 台" }}</button>
 <button type="button" id="monthOpen" aria-haspopup="dialog" aria-controls="monthBox"{% if busy %} disabled{% endif %}>跨月自动开机 · {{'开' if month_auto else '关'}}</button>
 <small id="autoSync" class="{{'orange' if paused else 'green'}}">{{'自动同步已暂停' if paused else '每 5 分钟自动同步'}}</small>{% endif %}
 {% if busy %}<b id="syncBusy" class="green">同步中…</b>{% elif saved %}
@@ -166,6 +166,7 @@
 </dialog>
 <dialog id="ipBox" aria-labelledby="ipTitle">
 <div class="line"><h2 id="ipTitle">公网 IP 管理</h2><button type="button" class="alt" id="ipClose">关闭</button></div>
+{% if ip_denied %}<p class="red" role="alert">代理商返回 403，已暂停自动换 IP。请查看最近换址记录并核实权限，确认问题解决后再手动开启。实例同步不受此开关影响。</p>{% endif %}
 <p><b>自动换 IP {{'已开启' if automatic else '已关闭'}} · 可操作 {{choices|length}} 台</b></p>
 <p>仅处理在线、IP 异常、已退解析且 NY 已停止的唯一匹配实例。旧 IP 将被释放。每轮最多 1 台，每台每天最多 2 次，间隔 30 分钟。到期不足或等于 24 小时跳过。结果不明时，平台与探针两次核对旧 IP 未变、间隔满 30 分钟后，可在上方名单手动重试。请先确认平台没有进行中的任务。</p>
 {% if not busy %}<form method="post" action="/reseller">

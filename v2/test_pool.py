@@ -479,7 +479,11 @@ async def change_test():
     assert not hub.change_candidates(db,rows,now+180)
     calls=[]
     checks=[]
+    denial=0
     async def change(req):
+        if denial==1:return web.Response(status=403,text='<html>SECRET</html>',content_type='text/html')
+        if denial==2:return web.json_response(dict(code='403',message='没有操作权限 token=SECRET'),headers={'X-Request-ID':'abc-1234'})
+        if denial==3:return web.json_response(dict(code=403,msg='来源验证失败 cookie=SECRET'),status=403)
         assert req.headers['Origin']==hub.reseller.SITE
         assert req.headers['Referer']==hub.reseller.SITE+'/instances'
         assert req.headers['Sec-Fetch-Site']=='same-origin'
@@ -507,7 +511,7 @@ async def change_test():
             note=db.execute('SELECT reason FROM ip_changes').fetchone()[0]
             assert '秒' in note and '平台列表已核实' in note
             error=hub.reseller.change_error(dict(code=403,msg='权限不足 token=SECRET'))
-            assert error=='平台错误码 403 · 权限受限'
+            assert '权限不足' in error and 'SECRET' not in error
             with patch.object(hub.reseller,'read_pages',side_effect=asyncio.TimeoutError):
                 assert not (await hub.reseller.verify_change(session,'i-demo',old,''))[0]
             with patch.object(hub.reseller,'read_pages',return_value=rows):
@@ -519,6 +523,16 @@ async def change_test():
                 assert post.call_count==1 and post.call_args.kwargs['timeout'].total==120
                 assert checks==['GET','GET'] and rows[0][1]=='8.8.8.8'
                 rows[0][1]=old
+            for denial in (1,2,3):
+                db.execute('DELETE FROM ip_changes')
+                db.execute("INSERT OR REPLACE INTO settings VALUES(11,'true'),(12,'true')")
+                rows[0][1]=old
+                with patch.object(hub.reseller,'verify_change',return_value=('','列表仍为旧 IP')):
+                    result=await hub.replace_ip(*args,None,now)
+                flags=dict(db.execute('SELECT id,data FROM settings'))
+                assert flags[11]=='false' and flags[12]==flags[13]=='true'
+                assert '403' in result and 'SECRET' not in result
+                if denial==2:assert 'abc-1234' in result and '没有操作权限' in result
     db.execute('DROP TABLE ip_changes')
     db.execute('CREATE TABLE ip_changes(stamp INTEGER,node INTEGER,instance TEXT,old TEXT,new TEXT,mode TEXT,PRIMARY KEY(instance,old))')
     db.execute("INSERT INTO ip_changes VALUES(?,168,'i-demo',?,'','自动')",(now,old))

@@ -373,12 +373,20 @@ async def replace_ip(db,session,rows,regions,target,now):
             db.execute('INSERT INTO ip_changes(stamp,node,instance,old,new,mode) VALUES(?,?,?,?,?,?)',
                        (now,node,key,old,'','手动' if target else '自动'))
         started=time.monotonic()
-        expected,reason=await reseller.change_ip(session,key,region,old)
+        denied=False
+        def pause():
+            nonlocal denied
+            denied=True
+            db.execute("INSERT OR REPLACE INTO settings(id,data) VALUES(11,'false'),(13,'true')")
+        expected,reason=await reseller.change_ip(session,key,region,old,pause)
         elapsed=time.monotonic()-started
         note=f'{elapsed:.3f} 秒 · '+(reason or '平台返回成功')
+        if denied:note+=' · 自动换 IP 已暂停'
         event=(key,old,now)
         db.execute('UPDATE ip_changes SET reason=? WHERE instance=? AND old=? AND stamp=?',(note+' · 核对中',*event))
         new,check=await reseller.verify_change(session,key,old,expected)
+        if denied:
+            check+=' · '+('列表会话失效' if 'Expired' in check else '列表读取未确认' if '核对失败' in check else '列表读取正常')
         note+=' · '+check
         db.execute('UPDATE ip_changes SET new=?,reason=? WHERE instance=? AND old=? AND stamp=?',(new,note,*event))
         print(f'换址核对 #{node} · {note}',flush=True)
@@ -668,6 +676,7 @@ def make_app(root,auth,pin):
             with db:
                 if save:
                     put(11,False)
+                    put(13,False)
                     put(12,False)
                     db.execute("UPDATE month_starts SET status='账号已变更' WHERE status IN ('确认中','等待重置','拒绝','疑似')")
                 if save or reuse:
@@ -715,7 +724,7 @@ def make_app(root,auth,pin):
                 start_counts=db.execute("SELECT status,count(*) AS n FROM month_starts WHERE cycle IN (?,?) GROUP BY status",
                     (d.month(time.time()),(dt.datetime.now(d.TZ).replace(day=1)-dt.timedelta(days=1)).strftime('%Y-%m'))).fetchall(),
                 starts=db.execute("SELECT *,datetime(stopped,'unixepoch','+8 hours') AS stop_cn FROM month_starts ORDER BY stopped DESC LIMIT 30").fetchall(),
-                choices=change_candidates(db,rows,int(time.time()),manual=True),automatic=get(11,False),
+                choices=change_candidates(db,rows,int(time.time()),manual=True),automatic=get(11,False),ip_denied=get(13,False),
                 changes=db.execute("SELECT *,datetime(stamp,'unixepoch','+8 hours') AS stamp_cn FROM ip_changes ORDER BY stamp DESC LIMIT 20").fetchall(),stamp=last_sync.get('stamp'),
                 saved=bool(saved),paused=bool(saved and saved["paused"]),busy=bool(sync_task and not sync_task.done()),error=sync_error)
         if view=='ny':
@@ -762,10 +771,13 @@ def make_app(root,auth,pin):
                     if not choice or str(choice[0])!=form.get('node') or choice[1]!=form.get('old'):
                         raise web.HTTPConflict(text='匹配已变化，请重新同步')
                     sync_task=asyncio.create_task(sync_reseller(target=(key,*choice)))
-                else:put(11,action=='enable-ip')
+                else:
+                    put(11,action=='enable-ip')
+                    if action=='enable-ip':put(13,False)
                 return web.HTTPSeeOther('/?view=reseller')
             if action=='clear':
                 put(12,False)
+                put(13,False)
                 put(11,False)
                 session_jar=None
                 db.execute('DELETE FROM settings WHERE id=10')

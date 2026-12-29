@@ -117,13 +117,35 @@ def change_error(result):
     # Only fixed labels and numeric codes leave this function, never raw provider text.
     code=str(result.get('code',''))
     label='平台错误码 '+code if re.fullmatch('[0-9]{1,6}',code) else '平台未确认成功'
-    message=str(result.get('msg',''))[:2048].lower()
-    for hint,pattern in [('登录失效','登录|session expired'),('权限受限','权限|forbidden|denied'),
-                         ('频率受限','频繁|限流|too many'),('额度限制','额度|次数|quota'),
-                         ('流量限制','流量|traffic'),('即将到期','到期|expire'),
-                         ('任务进行中','进行中|处理中|in progress'),('超时','超时|timeout')]:
-        if re.search(pattern,message):return label+' · '+hint
-    return label
+    raw=next((result.get(k) for k in ('msg','message','detail','error')
+              if isinstance(result.get(k),str) and result[k].strip()),'')
+    message=raw[:1024].lower()
+    for hint,pattern in [('来源校验失败','csrf|origin|referer|来源|跨站'),
+                         ('登录状态异常','登录|会话|session|unauthenticated'),
+                         ('参数异常','参数|parameter|invalid argument'),
+                         ('频率受限','频繁|限流|too many|rate limit'),('额度限制','额度|次数|quota'),
+                         ('流量限制','流量|traffic'),('到期限制','到期|expire'),
+                         ('任务进行中','进行中|处理中|in progress'),('超时','超时|timeout'),
+                         ('权限受限','权限|无权|禁止|forbidden|denied')]:
+        if re.search(pattern,message):
+            label+=' · '+hint
+            break
+    # Keep only the diagnostic clause, never identifiers, credentials or echoed payloads.
+    clause=re.split(r'密码|密钥|令牌|账号|邮箱|手机|用户名|token|cookie|password|authorization|secret|bearer|https?://|[<>{}\r\n]',message,1)[0]
+    parts=re.findall(r'[\u4e00-\u9fff]{2,}',clause)
+    text='…'.join(x for x in parts if re.search('失败|异常|拒绝|不允许|错误|权限|禁止|限制|验证|无权|频繁|登录|不足|过期|无法|次数|不支持|未开启|不合法|无效|不匹配|操作|认证|到期|安全|绑定|需要',x))[:90]
+    return label+(' · '+text if text else '')
+
+def response_info(response):
+    kind=response.content_type
+    if kind not in ('text/html','text/plain','application/json','application/problem+json'):kind='其他'
+    info=f'HTTP {response.status} · {kind}'
+    for name in ('X-Request-ID','X-Trace-ID','CF-Ray'):
+        value=response.headers.get(name,'')
+        if re.fullmatch('[a-zA-Z0-9_-]{6,80}',value):
+            info+=f' · {name}={value}'
+            break
+    return info
 
 async def verify_change(session,key,old,expected):
     try:
@@ -140,7 +162,7 @@ async def verify_change(session,key,old,expected):
         return '','核对失败 · '+type(exc).__name__
 
 
-async def change_ip(session,key,region,old):
+async def change_ip(session,key,region,old,pause):
     # Never replay an ambiguous write, including on session expiry.
     try:
         headers={'Origin':SITE,'Referer':SITE+'/instances','Accept':'*/*','Content-Type':'application/json',
@@ -148,14 +170,15 @@ async def change_ip(session,key,region,old):
         async with session.post(SITE+'/api/ecs/change_ip',allow_redirects=False,timeout=aiohttp.ClientTimeout(total=120),
                                 headers=headers,
                                 json=dict(instance_id=key,region=region,eip=old)) as response:
-            if response.status!=200:
-                label=f'HTTP {response.status}'
-                if response.content_type=='application/json':
-                    result=await response.json()
-                    if isinstance(result,dict):label+=' · '+change_error(result)
-                return '',label
-            result=await response.json()
-            if result.get('code')!=200:return '',change_error(result)
+            info=response_info(response)
+            if response.status==403:pause()
+            try:
+                result=await response.json(content_type=None)
+            except (ValueError,aiohttp.ClientError,asyncio.TimeoutError) as exc:
+                return '',info+' · '+type(exc).__name__
+            if not isinstance(result,dict):return '',info+' · 响应格式异常'
+            if response.status!=403 and str(result.get('code')).strip()=='403':pause()
+            if response.status!=200 or result.get('code')!=200:return '',info+' · '+change_error(result)
             if not result.get('ip_address'):return '','平台未返回新 IP'
             new=ipaddress.IPv4Address(result.get('ip_address',''))
             if new.is_global and str(new)!=old:return str(new),''
