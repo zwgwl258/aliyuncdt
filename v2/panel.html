@@ -60,9 +60,29 @@
 #ipBox p{line-height:1.7;overflow-wrap:anywhere}
 #monthBox{width:min(850px,95vw)}
 #monthBox input[type=checkbox]{width:16px;height:16px;margin:0;accent-color:#087864}
-#monthBox .reviewRow{display:flex;gap:10px;align-items:center;padding:10px 4px;border-bottom:1px solid #e1e9ef;flex-wrap:wrap}
-#monthBox .reviewRow small{margin-left:auto}
-#monthBox .reviewList{max-height:35vh;overflow:auto}
+#monthBox{width:min(1080px,96vw);max-height:92vh;background:#f3f6f8;padding:20px}
+#monthBox h2{margin:0}
+#monthBox [hidden]{display:none}
+.monthMetrics{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin:14px 0}
+#monthBox button{padding:7px 12px;font-size:13px}
+#monthBox .monthMetrics button{background:white;color:#50687b;border:1px solid #d7e3ec;border-radius:12px;padding:10px 14px;text-align:left;font-weight:500}
+#monthBox .monthMetrics button[aria-pressed=true]{background:#e6f8f3;border-color:#008574;color:#006a57}
+.monthMetrics strong{display:block;font-size:23px;color:#17354e}.monthMetrics small{font-size:12px;font-weight:400}
+.monthMetrics [data-month-tab="等待重置"] strong{color:#007761}.monthMetrics [data-month-tab="疑似"] strong{color:#a75500}
+.monthBar{display:flex;align-items:center;flex-wrap:wrap;gap:9px;color:#50687b;font-size:13px}
+.monthBar form,#monthCount,.monthActions button[value="approve-stops"]{margin-left:auto}
+.monthHelp{margin:8px 0 12px;font-size:13px;color:#51697e}.monthHelp summary{cursor:pointer;color:#006d5b}
+.monthPanel{background:white;border:1px solid #dbe6ee;border-radius:12px;overflow:hidden}
+.monthPanel .monthBar{padding:12px 14px}
+#monthQuery,#monthStatus{width:auto;max-width:100%;font-size:13px;padding:7px 10px}
+#monthQuery{width:245px}
+.monthPanel .scroll{max-height:40vh;overflow:auto}
+#monthBox table{width:100%;min-width:800px;table-layout:auto}
+#monthBox td,#monthBox th{width:auto;padding:10px 13px;white-space:nowrap;font-size:13px}
+#monthBox th{position:sticky;top:0;background:#f1f6f9;z-index:1}
+#monthBox tr:has(input:checked){background:#eaf9f5}
+#monthEmpty{text-align:center;padding:16px;color:#52697c}
+@media(max-width:690px){ .monthMetrics{grid-template-columns:repeat(2,1fr)} #monthBox{padding:12px}.monthBar form,.monthActions button[value="approve-stops"]{margin-left:0}}
 #monthBox::backdrop,#ipBox::backdrop,#accountBox::backdrop{background:#102b3e66}
 #accountBox h2,.agentTop h1{margin:0}
 .agentTop{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:18px 0 12px}
@@ -176,7 +196,7 @@
 #ipReview::backdrop{background:#102b3e66}#ipReview h2{margin-top:0}
 #ipReview input[type=checkbox]{width:16px;vertical-align:middle}
 @media(max-width:650px){ #ipBox .ipMetrics{grid-template-columns:1fr 1fr}#ipBox{padding:12px}}
-</style><script src="/panel-script?v=22" defer></script></head><body>
+</style><script src="/panel-script?v=23" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -230,29 +250,38 @@
 {% if saved %}
 <dialog id="monthBox" aria-labelledby="monthTitle">
 <div class="line"><h2 id="monthTitle">跨月自动开机</h2><button type="button" id="monthClose" class="alt">关闭</button></div>
-<p>关机上报或本月已关机且本地达标的实例自动加入名单。疑似记录请核对后确认，人工关机请排除。新月连续两次定时同步确认归零，每轮最多启动 10 台。实际开机可能产生费用。</p>
+{% macro monthBadge(state) %}<span class="pill {{'red' if state in ('拒绝','失败','待核实') else 'orange' if state in ('疑似','确认中','开机中') else 'muted' if state in ('已排除','已到期') else 'green'}}">{{state}}</span>{% endmacro %}
+<div class="monthMetrics">
+{% for key,title,count in [('all','恢复名单',review|length),('等待重置','等待重置',review|selectattr('status','equalto','等待重置')|list|length),('疑似','疑似关机',review|selectattr('status','equalto','疑似')|list|length),('已排除','已排除',review|selectattr('status','equalto','已排除')|list|length),('log','最近记录',starts|length)] %}
+<button type="button" data-month-tab="{{key}}">{{title}}<strong>{{count}} <small>{{'条' if key=='log' else '台'}}</small></strong></button>
+{% endfor %}</div>
+<div class="monthBar"><span class="pill {{'green' if month_auto else 'muted'}}">自动开机 · {{'已启用' if month_auto else '已停用'}}</span>
+<span>连续 2 次确认归零 · 每轮最多 10 台 · 开机可能产生费用</span>
 <form action="/reseller" method="post"><input type="hidden" name="csrf" value="{{csrf}}">
-<button name="action" value="{{'disable-month' if month_auto else 'enable-month'}}">{{'停用' if month_auto else '启用'}}跨月自动开机</button></form>
-<p>{% for stat in start_counts %}{{stat.status}} {{stat.n}} 台　{% endfor %}</p>
+<button name="action" value="{{'disable-month' if month_auto else 'enable-month'}}">{{'停用' if month_auto else '启用'}}跨月自动开机</button></form></div>
+<details class="monthHelp"><summary>恢复规则与状态统计</summary>
+<p>关机上报或本月已关机且本地达标的实例自动加入名单。月份指流量使用月。跨月后缺少上月平台用量时，请核实本地达标记录。疑似记录核实后再确认；人工关机请排除，排除后该月不再自动加入。</p>
+{% for stat in start_counts %}{{stat.status}} {{stat.n}} 台　{% endfor %}</details>
 {% if reviewed %}<p class="green" id="reviewed">名单已更新，未直接开机。</p>{% endif %}
-<h3>跨月恢复名单 · {{review|length}} 台</h3>
-<p>月份为流量使用月。跨月后缺少上月平台用量时，请核实本地达标记录。排除后该月不再自动加入。</p>
-{% if review %}<form action="/reseller" method="post" id="reviewForm">
+<div class="monthPanel">
+<div class="monthBar"><input type="search" id="monthQuery" placeholder="搜索节点、IP、月份或来源" aria-label="搜索恢复记录">
+<select id="monthStatus" aria-label="恢复状态"><option value="all">全部状态</option>{% for st in ['疑似','等待重置','确认中','拒绝','已排除'] %}<option>{{st}}</option>{% endfor %}</select>
+<span id="monthCount" role="status"></span></div>
+<form action="/reseller" method="post" id="reviewForm">
 <input type="hidden" name="csrf" value="{{csrf}}">
-<div class="line"><button class="alt" type="button" id="pickSuspects">选中前 100 台疑似</button>
-<button class="alt" type="reset">清空选择</button><small id="picked" role="status">已选 0 台</small></div>
-<div class="reviewList">
-{% for e in review %}<label class="reviewRow">
-<input type="checkbox" name="pick" value="{{e.choice}}" data-status="{{e.status}}" {% if e.status=='已排除' %}disabled{% endif %}>
-<span>{{e.cycle}} · #{{e.node}} · {{e.ip}}</span>
-<b class="{{'orange' if e.status=='疑似' else 'red' if e.status=='已排除' else 'green'}}">{{e.status}}</b>
-<span>{{e.source}}</span><small>{{e.evidence}}</small></label>{% endfor %}
-</div>
-<p><button name="action" value="approve-stops" disabled>确认加入恢复名单</button>
-<button class="alt" name="action" value="exclude-stops" disabled>排除所选</button></p>
-</form>{% else %}<small>暂无匹配记录。请检查代理商同步结果。</small>{% endif %}
-<h3>最近 30 条记录 · 北京时间</h3>
-{% for e in starts %}<p>#{{e.node}} · {{e.ip}} · {{e.stop_cn}} · {{e.status}} · 尝试 {{e.attempts}} 次</p>{% else %}<p>暂无流量保护关机记录</p>{% endfor %}
+<div class="scroll" id="monthQueue"><table><thead><tr><th>选择</th><th>节点</th><th>公网 IPv4</th><th>流量月份</th><th>恢复状态</th><th>来源</th><th>流量核对</th></tr></thead><tbody>
+{% for e in review %}<tr data-state="{{e.status}}"><td><input type="checkbox" aria-label="选择节点 {{e.node}} {{e.cycle}}" name="pick" value="{{e.choice}}" data-status="{{e.status}}" {% if e.status=='已排除' %}disabled{% endif %}></td>
+<td><b>#{{e.node}}</b></td><td>{{e.ip}}</td><td>{{e.cycle}}</td><td>{{monthBadge(e.status)}}</td><td>{{e.source}}</td><td>{{e.evidence or '—'}}</td></tr>{% endfor %}
+</tbody></table></div>
+<div class="monthBar monthActions"><button class="alt" type="button" id="pickSuspects">选中前 100 台疑似</button>
+<button class="alt" type="reset">清空选择</button><span id="picked" role="status"></span>
+<button name="action" value="approve-stops" disabled>确认加入恢复名单</button>
+<button class="alt" name="action" value="exclude-stops" disabled>排除所选</button></div>
+</form>
+<div class="scroll" id="monthHistory" hidden><table><thead><tr><th>关机记录时间（北京）</th><th>节点</th><th>公网 IPv4</th><th>流量月份</th><th>当前状态</th><th>尝试次数</th><th>来源</th></tr></thead><tbody>
+{% for e in starts %}<tr><td>{{e.stop_cn}}</td><td><b>#{{e.node}}</b></td><td>{{e.ip}}</td><td>{{e.cycle}}</td><td>{{monthBadge(e.status)}}</td><td>{{e.attempts}} 次</td><td>{{e.source}}</td></tr>{% endfor %}
+</tbody></table></div>
+<p id="monthEmpty" hidden>暂无匹配记录</p></div>
 </dialog>
 {% if unlocked %}<p class="green">已解除该节点的历史锁定。{{'下一轮自动同步时重新检查资格。' if automatic and not ip_denied else '自动换 IP 仍暂停，确认权限正常后请手动开启。'}}</p>{% endif %}
 <dialog id="ipBox" aria-labelledby="ipTitle">

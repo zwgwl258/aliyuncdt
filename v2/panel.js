@@ -302,28 +302,53 @@ if(el('monthOpen')){
   el('monthOpen').onclick=()=>box.showModal();
   if(el('reviewed'))box.showModal();
   const form=el('reviewForm');
-  if(form){
-    const picks=[...form.querySelectorAll('input[name=pick]:enabled')];
-    const suspect=x=>x.dataset.status==='疑似';
-    function update(){
-      const list=picks.filter(x=>x.checked);
-      const invalid=!list.length||list.length>100;
-      el('picked').textContent='已选 '+list.length+' 台 / 每批最多 100 台';
-      form.querySelector('[value=approve-stops]').disabled=invalid||!list.every(suspect);
-      form.querySelector('[value=exclude-stops]').disabled=invalid;
-    }
-    el('pickSuspects').onclick=()=>{
-      let count=0;
-      picks.forEach(x=>x.checked=suspect(x)&&count++<100);
-      update();
-    };
-    form.onchange=update;
-    form.onreset=()=>setTimeout(update,0);
-    form.onsubmit=e=>{
-      if(!confirm('确认'+e.submitter.textContent+'？本次不会立即开机。'))e.preventDefault();
-    };
-    box.onclose=()=>form.reset();
+  const tabs=box.querySelectorAll('[data-month-tab]'),query=el('monthQuery'),status=el('monthStatus');
+  const picks=[...form.querySelectorAll('input[name=pick]:enabled')];
+  const suspect=x=>x.dataset.status==='疑似';
+  const lists=[el('monthQueue'),el('monthHistory')];
+  let log=false;
+  function update(){
+    const list=picks.filter(x=>x.checked),invalid=!list.length||list.length>100;
+    el('picked').textContent='已选 '+list.length+' / 100 台';
+    form.querySelector('[value=approve-stops]').disabled=invalid||!list.every(suspect);
+    form.querySelector('[value=exclude-stops]').disabled=invalid;
   }
+  function filter(){
+    const q=query.value.trim().toLowerCase(),mode=log?'log':status.value;
+    for(const tab of tabs)tab.setAttribute('aria-pressed',String(tab.dataset.monthTab===mode));
+    status.hidden=log;form.hidden=log;lists[1].hidden=!log;
+    const table=lists[Number(log)];
+    let count=0;
+    for(const row of table.querySelectorAll('tbody tr')){
+      row.hidden=(!log && mode!=='all' && row.dataset.state!==mode)||!row.textContent.toLowerCase().includes(q);
+      if(!row.hidden)count++;
+    }
+    table.scrollTop=0;
+    for(const x of picks)x.checked=false;
+    el('monthCount').textContent=(log?'最近 30 条 · 北京时间':'恢复名单')+' · 匹配 '+count+' 条';
+    el('monthEmpty').hidden=count>0;
+    el('pickSuspects').disabled=!picks.some(x=>suspect(x)&&!x.closest('tr').hidden);
+    update();
+  }
+  for(const tab of tabs)tab.onclick=()=>{
+    log=tab.dataset.monthTab==='log';
+    status.value=log?'all':tab.dataset.monthTab;
+    query.value='';filter();
+  };
+  query.oninput=status.onchange=filter;
+  el('pickSuspects').onclick=()=>{
+    let count=0;
+    for(const x of picks)x.checked=!x.closest('tr').hidden&&suspect(x)&&count++<100;
+    update();
+  };
+  form.onchange=update;
+  form.onreset=()=>setTimeout(update,0);
+  form.onsubmit=e=>{
+    const count=picks.filter(x=>x.checked).length;
+    if(!e.submitter||!count||count>100||!confirm('确认'+e.submitter.textContent+'（'+count+' 台）？本次不会立即开机。'))e.preventDefault();
+  };
+  box.onclose=()=>{log=false;query.value='';status.value='all';filter()};
+  filter();
   el('monthClose').onclick=()=>box.close();
 }
 if(el('ipOpen')){
