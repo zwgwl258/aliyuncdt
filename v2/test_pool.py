@@ -892,29 +892,18 @@ async def relink_test(root):
                 import httpx
                 with patch.object(hub,'aliyun_inventory',new=real_inventory), patch.object(httpx.AsyncClient,'request',side_effect=[
                         httpx.Response(200,json=dict(IdentityType='RAMUser',AccountId='123')),
-                        httpx.Response(403,json=dict(Code='InvalidOSS.NotAuthorized',RequestId='test-123',Message='private-value'))]):
-                    failure=await cloud(action='image',uid='123',bucket='test-oss',object='debian.qcow2')
+                        httpx.Response(403,json=dict(Code='Forbidden.Image',RequestId='test-123',Message='private-value'))]):
+                    assert (await cloud(action='save_image',image='m-test')).status==303
+                    failure=await cloud(action='launch',uid='123')
                     detail=await failure.text()
-                    assert failure.status==422 and 'InvalidOSS.NotAuthorized' in detail and 'test-123' in detail and 'private-value' not in detail
+                    assert failure.status==422 and 'Forbidden.Image' in detail and 'test-123' in detail and 'private-value' not in detail
                 with patch.object(hub,'aliyun_inventory',return_value={}) as api:
-                    assert 'OSS 试导入' in page and '全局镜像设置' in page
+                    assert 'OSS 试导入' not in page and '全局镜像设置' in page
                     assert (await cloud(action='image',uid='123')).status==400
                     assert (await cloud(action='save_image',image='invalid')).status==400
                     opts=dict(action='launch',uid='123',image='m-ignore',vsw='vsw-test',sg='sg-test')
-                    assert (await cloud(**opts)).status==400
+                    assert '请先设置全局共享镜像' in page
                     api.assert_not_called()
-                    preview=await (await cloud(action='image',uid='123',bucket='test-oss',object='debian.qcow2')).text()
-                    ticket=re.search('name="ticket" value="([a-f0-9]+)"',preview)[1]
-                    uid,op,payload=api.call_args.args[2]
-                    assert uid=='123' and op=='ImportImage' and payload['DryRun']=='true'
-                    assert 'test-oss' in preview and 'debian.qcow2' in preview
-                    api.return_value=dict(ImageId='m-import',TaskId='t-job')
-                    submit=dict(action='execute',uid='123',ticket=ticket,confirm='yes')
-                    assert (await cloud(**submit)).status==303
-                    assert api.call_args.args[2][2]['DryRun']=='false'
-                    assert (await cloud(**submit)).status==409
-                    assert 't-job' in await (await client.get('/?view=aliyun',headers=login)).text()
-                    api.return_value={}
                     for image in ['m-other','m-test']:
                         assert (await cloud(action='save_image',image=image)).status==303
                         preview=await (await cloud(**opts)).text()
