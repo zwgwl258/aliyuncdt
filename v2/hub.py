@@ -599,6 +599,43 @@ def cloud_plan(form):
         PasswordInherit='true',Amount=1,InternetMaxBandwidthOut=0,
         **{'SystemDisk.Category':'cloud_essd','SystemDisk.PerformanceLevel':'PL0','SystemDisk.Size':2})
 
+async def attach_public_ip(rpc,instance,ticket,progress):
+    async def vpc(action,**kwargs):
+        return await rpc('vpc','2016-04-28',action,RegionId='cn-hongkong',**kwargs)
+    progress('等待 ECS 运行')
+    for _ in range(45):
+        data=await rpc('ecs','2014-05-26','DescribeInstances',RegionId='cn-hongkong',InstanceIds=json.dumps([instance]))
+        rows=data['Instances']['Instance']
+        if len(rows)==1 and rows[0]['InstanceId']==instance and rows[0]['Status']=='Running':
+            if rows[0].get('EipAddress',{}).get('IpAddress') or rows[0].get('PublicIpAddress',{}).get('IpAddress'):
+                raise web.HTTPConflict(text='已有公网地址，未申请新地址')
+            break
+        await asyncio.sleep(4)
+    else:raise web.HTTPConflict(text='ECS 未就绪，未申请 EIP')
+    progress('申请 EIP')
+    data=await vpc('AllocateEipAddress',InstanceChargeType='PostPaid',InternetChargeType='PayByTraffic',
+                   ISP='BGP',Bandwidth='200',ClientToken=ticket+'-alloc')
+    allocation=data['AllocationId']
+    progress('等待 EIP 可用',allocation)
+    async def wait_for_state(state):
+        for _ in range(30):
+            data=await vpc('DescribeEipAddresses',AllocationId=allocation)
+            items=data['EipAddresses']['EipAddress']
+            if len(items)==1 and items[0]['AllocationId']==allocation:
+                item=items[0]
+                if item.get('InstanceId') not in (None,'',instance):
+                    raise web.HTTPConflict(text='EIP 归属不符')
+                if item['Status']==state and (state=='Available' or item.get('InstanceId')==instance):
+                    return item
+            await asyncio.sleep(3)
+        raise web.HTTPConflict(text='EIP 状态未确认')
+    await wait_for_state('Available')
+    progress('绑定并核对 EIP')
+    await vpc('AssociateEipAddress',InstanceId=instance,InstanceType='EcsInstance',
+              AllocationId=allocation,ClientToken=ticket+'-bind')
+    bound=await wait_for_state('InUse')
+    return str(ipaddress.IPv4Address(bound['IpAddress']))
+
 async def aliyun_inventory(ak,secret,operation=None):
     import httpx
     from urllib.parse import urlencode,quote
@@ -613,7 +650,7 @@ async def aliyun_inventory(ak,secret,operation=None):
                 'x-acs-date':dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
             names=';'.join(sorted(headers))
             fields=''.join(f'{k}:{headers[k]}\n' for k in sorted(headers))
-            method='POST' if action in ('RunInstances','ImportImage') else 'GET'
+            method='POST' if action in ('RunInstances','ImportImage','AllocateEipAddress','AssociateEipAddress') else 'GET'
             canonical='\n'.join([method,'/',query,fields,names,sha('')])
             msg='ACS3-HMAC-SHA256\n'+sha(canonical)
             sig=hmac.new(secret.encode(),msg.encode(),hashlib.sha256).hexdigest()
@@ -630,6 +667,8 @@ async def aliyun_inventory(ak,secret,operation=None):
         if operation:
             uid,action,params=operation
             if str(who['AccountId'])!=uid:raise web.HTTPForbidden()
+            if action=='attach':
+                return await attach_public_ip(rpc,*params)
             if action=='RunInstances':
                 data=await rpc('ecs','2014-05-26','DescribeImages',RegionId=region,ImageId=params['ImageId'])
                 images=data['Images']['Image']
@@ -820,6 +859,31 @@ def make_app(root,auth,pin):
     cloud_key=root/'aliyun.key'
     db.execute("CREATE TABLE IF NOT EXISTS cloud_jobs(ticket TEXT PRIMARY KEY,uid TEXT,action TEXT,created INTEGER,result TEXT)")
     plans={}
+    bindings={}
+    submitting=set()
+    async def bind_job(uid,encrypted,instance,ticket):
+        ref=instance
+        stage='核实账号'
+        def progress(status,allocation=None):
+            nonlocal ref,stage
+            if allocation:ref+=' · '+allocation
+            stage=status
+            db.execute('UPDATE cloud_jobs SET result=? WHERE ticket=?',(ref+' · '+status,ticket))
+        try:
+            progress(stage)
+            ak,secret=reseller.credentials(cloud_key,token=encrypted)
+            op=(uid,'attach',(instance,ticket,progress))
+            ip=await asyncio.wait_for(aliyun_inventory(ak,secret,op),480)
+            progress('绑定已核实 · '+ip)
+        except asyncio.CancelledError:
+            progress(stage+'中断，请到控制台核对')
+            raise
+        except web.HTTPException as exc:
+            progress(stage+' · '+exc.text+' · 请核对资源')
+        except Exception:
+            progress(stage+'结果未知，请核对资源，勿重复创建')
+        finally:
+            bindings.pop(uid,None)
     keyfile=root/'reseller.key'
     async def sync_reseller(account=None,pw=None,save=False,target=None,scheduled=False,power=None):
         nonlocal sync_error,session_jar,dates
@@ -974,6 +1038,8 @@ def make_app(root,auth,pin):
         if req.path=='/aliyun':
             uid=form.get('uid','')
             action=form.get('action')
+            if (uid in bindings or uid in submitting) and action in ('remove','execute'):
+                raise web.HTTPConflict(text='此账号正在绑定公网 IP，请等待核对完成')
             if action=='remove':
                 if form.get('confirm')!='yes':raise web.HTTPBadRequest()
                 db.execute('DELETE FROM aliyun_accounts WHERE uid=?',(uid,))
@@ -991,19 +1057,27 @@ def make_app(root,auth,pin):
                         plan=plans.get(ticket)
                         if not plan or plan[1:4]!=(uid,sess[1],row[0]) or form.get('confirm')!='yes':
                             raise web.HTTPConflict(text='确认无效或已过期，请重新预检')
-                        op,params=plans.pop(ticket)[4:]
+                        op,params,public=plans.pop(ticket)[4:]
+                        if public and form.get('network')!='yes':
+                            raise web.HTTPBadRequest(text='请重新预检并确认公网资源费用')
                         db.execute('INSERT INTO cloud_jobs VALUES(?,?,?,?,?)',(ticket,uid,op,now,'待核对 · 请勿重复提交'))
                     else:
                         op,params=cloud_plan(form)
+                        public=op=='RunInstances' and form.get('public')=='yes'
                         ticket=secrets.token_hex(16)
                     check=action!='execute'
                     payload=dict(params,DryRun='true' if check else 'false',ClientToken=secrets.token_hex(16) if check else ticket)
                     try:
-                        data=await asyncio.wait_for(aliyun_inventory(ak,secret,(uid,op,payload)),45)
+                        if not check and public:submitting.add(uid)
+                        try:data=await asyncio.wait_for(aliyun_inventory(ak,secret,(uid,op,payload)),45)
+                        finally:
+                            if not check and public:submitting.discard(uid)
                         if check:
-                            plans[ticket]=(now+300,uid,sess[1],row[0],op,params)
-                            return html(view='cloudConfirm',csrf=sess[1],uid=uid,op=op,params=params,ticket=ticket)
+                            plans[ticket]=(now+300,uid,sess[1],row[0],op,params,public)
+                            return html(view='cloudConfirm',csrf=sess[1],uid=uid,op=op,params=params,ticket=ticket,public=public)
                         result=data['ImageId'] if op=='ImportImage' else data['InstanceIdSets']['InstanceIdSet'][0]
+                        if public:
+                            bindings[uid]=asyncio.create_task(bind_job(uid,row[0],result,ticket))
                         result='已提交 · '+result
                     except web.HTTPException as exc:
                         if check:raise
@@ -1446,6 +1520,8 @@ def make_app(root,auth,pin):
         clock=asyncio.create_task(sync_clock())
         task=asyncio.create_task(worker())
         yield
+        for job in bindings.values():job.cancel()
+        await asyncio.gather(*bindings.values(),return_exceptions=True)
         clock.cancel()
         task.cancel()
         if sync_task and not sync_task.done():

@@ -813,7 +813,30 @@ async def autosync(root):
     db.close()
     print('PASS: encrypted credentials, 300s scheduling, restart, auth pause, clear')
 
+async def eip_test():
+    calls=[]
+    async def rpc(service,version,action,**params):
+        calls.append(action)
+        if action=='DescribeInstances':
+            return {'Instances':{'Instance':[dict(InstanceId='i-test',Status='Running')]}}
+        assert service=='vpc' and params['RegionId']=='cn-hongkong'
+        if action=='AllocateEipAddress':
+            assert params['Bandwidth']=='200' and params['InternetChargeType']=='PayByTraffic'
+            return {'AllocationId':'eip-test'}
+        assert params['AllocationId']=='eip-test'
+        if action=='AssociateEipAddress':
+            assert params['InstanceId']=='i-test'
+            return {}
+        bound='AssociateEipAddress' in calls
+        item=dict(AllocationId='eip-test',IpAddress='1.0.0.1',Status='InUse' if bound else 'Available',
+                  InstanceId='i-test' if bound else '')
+        return {'EipAddresses':{'EipAddress':[item]}}
+    assert await hub.attach_public_ip(rpc,'i-test','ticket',lambda *args:None)=='1.0.0.1'
+    assert calls.count('AllocateEipAddress')==calls.count('AssociateEipAddress')==1
+    assert calls.count('DescribeEipAddresses')==2
+
 async def relink_test(root):
+    await eip_test()
     import json
     root.mkdir()
     auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
@@ -859,6 +882,13 @@ async def relink_test(root):
                         assert (await cloud(**submit,confirm='yes')).status==303
                         assert api.call_args.args[2][2]['DryRun']=='false'
                         assert (await cloud(**submit,confirm='yes')).status==409
+                with patch.object(hub,'aliyun_inventory',side_effect=[{},dict(InstanceIdSets=dict(InstanceIdSet=['i-test'])),'1.0.0.1']):
+                    page=await (await cloud(action='launch',uid='123',image='m-test',vsw='vsw-test',sg='sg-test',public='yes')).text()
+                    assert 'name="network"' in page
+                    ticket=re.search('name="ticket" value="([a-f0-9]+)"',page)[1]
+                    assert (await cloud(action='execute',uid='123',ticket=ticket,confirm='yes',network='yes')).status==303
+                    for _ in range(10):await asyncio.sleep(0)
+                    assert '绑定已核实' in db.execute('SELECT result FROM cloud_jobs WHERE ticket=?',(ticket,)).fetchone()[0]
                 assert 'm-test' in await (await client.get('/?view=aliyun',headers=login)).text()
                 assert (await cloud(action='remove',uid='123',confirm='yes')).status==303
             form=dict(csrf=csrf,action='link-node',original='47|8.8.8.8',target='i-test|'+ip,confirm='yes')

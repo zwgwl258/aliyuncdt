@@ -280,8 +280,10 @@
 <p>Debian x86_64 · 云端识别格式 · 镜像名称 {{params.ImageName}}。可能产生快照及存储费用。</p>
 {% else %}<p>{{params.InstanceType}} · 自动出价 · 无保护期 · 中断节省停机 · ESSD PL0 · 继承镜像密码</p>
 <p>{{params.ImageId}} · {{params.VSwitchId}} · {{params.SecurityGroupId}}</p>
-<p>仅创建内网实例，不分配公网 IP。实例、云盘可能持续计费；停止不等于释放。</p>{% endif %}
+<p>{{'自动申请并绑定 1 个香港 BGP 多线 EIP，按流量计费，峰值 200 Mbps。' if public else '仅创建内网实例，不分配公网 IP。'}}实例、云盘可能持续计费；停止不等于释放。</p>{% endif %}
 <form action="/aliyun" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{uid}}"><input type="hidden" name="ticket" value="{{ticket}}">
+{% if public %}<p>请确认已开通 CDT，安全组只开放必要端口。EIP 可能独立计费，失败不会自动释放资源。ECS 预检不包含 EIP 配额和权限。</p>
+<label><input type="checkbox" name="network" value="yes" required> 同意申请 1 个收费 EIP 并开放公网访问</label><br>{% endif %}
 <label><input type="checkbox" name="confirm" value="yes" required> 已核对云控制台价格和配置，接受实际费用</label>
 <button name="action" value="execute">确认提交一次</button>　<a href="/?view=aliyun">取消</a></form></section></div>
 {% elif view=='aliyun' %}
@@ -295,7 +297,7 @@
 <label>AccessKey ID<input name="ak" required></label>
 <label>AccessKey Secret<input type="password" name="secret" autocomplete="new-password" required></label>
 <button name="action" value="add">验证并同步实例</button></form></details>
-{% if jobs %}<details class="box" open><summary>最近提交 · 北京时间</summary>
+{% if jobs %}<details class="box" open><summary>最近提交 · 北京时间</summary><p>绑定任务在后台执行。<a href="/?view=aliyun">刷新进度</a> · 核实成功后点击账号的「立即同步」更新列表。结果未知时请先核对 ECS 与 EIP，闲置资源可能收费。</p>
 <table><thead><tr><th>时间</th><th>账号 UID</th><th>操作</th><th>提交结果</th></tr></thead><tbody>
 {% for uid,op,stamp,result in jobs %}<tr><td>{{stamp}}</td><td>{{uid}}</td><td>{{op}}</td><td>{{result}}</td></tr>{% endfor %}
 </tbody></table></details>{% endif %}
@@ -307,9 +309,9 @@
 <form method="post" action="/aliyun" class="fields"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}">
 <label>Bucket 名称<input name="bucket" required placeholder="my-bucket"></label><label>对象路径<input name="object" required placeholder="images/debian.qcow2"></label><button name="action" value="image">预检导入</button></form></details>
 <details class="box"><summary>创建实例 · 香港抢占式</summary>
-<p class="note">ecs.e-c4m1.large · ESSD PL0 2 GiB · 继承镜像密码 · 仅内网。请使用同一 VPC 的交换机和安全组。只读授权不能创建资源。</p>
+<p class="note">ecs.e-c4m1.large · ESSD PL0 2 GiB · 继承镜像密码 · 可选自动绑定 EIP。请使用同一 VPC 的交换机和安全组。只读授权不能创建资源。</p>
 <form method="post" action="/aliyun" class="fields"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}">
-<label>已就绪镜像 ID<input name="image" required placeholder="m-…"></label><label>交换机 ID<input name="vsw" required placeholder="vsw-…"></label><label>安全组 ID<input name="sg" required placeholder="sg-…"></label><button name="action" value="launch">预检创建</button></form></details>
+<label>已就绪镜像 ID<input name="image" required placeholder="m-…"></label><label>交换机 ID<input name="vsw" required placeholder="vsw-…"></label><label>安全组 ID<input name="sg" required placeholder="sg-…"></label><label><input type="checkbox" checked name="public" value="yes"> 自动绑定 EIP · BGP 200 Mbps</label><button name="action" value="launch">预检创建</button></form></details>
 <table><thead><tr><th>实例 ID</th><th>公网 IPv4</th><th>规格</th><th>运行状态</th></tr></thead><tbody>
 {% for id,ip,state,kind in a.rows %}<tr><td>{{id}}</td><td>{{ip}}</td><td>{{kind}}</td><td><span class="pill {{'green' if state=='Running' else 'muted' if state=='Stopped' else 'orange'}}">{{{'Running':'运行中','Stopped':'已停止','Starting':'启动中','Stopping':'停止中'}.get(state,state)}}</span></td></tr>
 {% else %}<tr><td colspan="4">香港地域暂无 ECS 实例</td></tr>{% endfor %}</tbody></table>
