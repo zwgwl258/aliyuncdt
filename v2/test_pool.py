@@ -587,6 +587,17 @@ async def change_test():
             assert calls==[dict(instance_id='i-demo',region='cn-test',eip=old)]
             assert db.execute('SELECT used FROM nodes').fetchone()[0]==123
             assert checks==['GET','GET']
+            db.execute("INSERT INTO ip_changes(stamp,node,instance,old,new,mode) VALUES(?,168,'i-demo','8.8.8.8',?,'自动')",(now+300,old))
+            db.execute("UPDATE nodes SET seen=?",(now+300,))
+            assert not hub.change_candidates(db,rows,now+300)
+            db.execute("UPDATE nodes SET seen=?,net='unknown'",(now+600,))
+            assert not hub.change_candidates(db,rows,now+600)
+            db.execute("UPDATE nodes SET net='bad'")
+            for manual in (True,False):
+                choices=hub.change_candidates(db,rows,now+600,manual)
+                assert choices=={'i-demo':(168,old)} and not hub.change_locks(db,choices)
+            db.execute("DELETE FROM ip_changes WHERE stamp=?",(now+300,))
+            db.execute("UPDATE nodes SET seen=?",(now,))
             note=db.execute('SELECT reason FROM ip_changes').fetchone()[0]
             assert '秒' in note and '平台列表已核实' in note
             assert 'region=cn-test' in note and 'eip=47.*.*.201' in note and old not in note

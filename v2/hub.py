@@ -353,12 +353,17 @@ def change_candidates(db,rows,now,manual=False):
         end=dt.datetime.strptime(row[4],'%Y-%m-%d %H:%M:%S').replace(tzinfo=d.TZ)
         if end.timestamp()-now<=86400:continue
         node=int(label[1:])
-        if not db.execute("""SELECT 1 FROM nodes WHERE id=? AND ip=? AND net='bad'
+        heartbeat=db.execute("""SELECT seen FROM nodes WHERE id=? AND ip=? AND net='bad'
             AND phase='waiting' AND rid IS NULL AND alias_id IS NULL AND old_ip IS NULL AND NOT failures
             AND ny IN ('ready','absent') AND reached_at IS NULL AND cycle=?
-            AND used<exit_gb*1000000000 AND used<195000000000""",(node,old,d.month(now))).fetchone():continue
+            AND used<exit_gb*1000000000 AND used<195000000000""",(node,old,d.month(now))).fetchone()
+        if not heartbeat:continue
         if db.execute('''SELECT 1 FROM ip_changes WHERE (instance=? OR node=?) AND old=?
-            AND (new!='' OR verified<2 OR (?=0 AND unlocked_at=0)) LIMIT 1''',(key,node,old,int(manual))).fetchone():continue
+            AND new='' AND ?=0 AND unlocked_at=0 LIMIT 1''',(key,node,old,int(manual))).fetchone():continue
+        # A recycled IP is eligible only after a heartbeat newer than the last change.
+        if db.execute("""SELECT 1 FROM ip_changes WHERE (instance=? OR node=?)
+            AND ((new='' AND verified<2) OR (new!='' AND stamp>=?)) LIMIT 1""",
+            (key,node,heartbeat[0])).fetchone():continue
         targets[key]=(node,old)
     return targets
 
@@ -366,7 +371,7 @@ def change_locks(db,choices):
     locks={}
     for key,(node,ip) in choices.items():
         row=db.execute("""SELECT stamp,node,instance,reason FROM ip_changes
-            WHERE (instance=? OR node=?) AND old=? AND unlocked_at=0
+            WHERE (instance=? OR node=?) AND old=? AND new='' AND unlocked_at=0
             ORDER BY stamp DESC LIMIT 1""",(key,node,ip)).fetchone()
         if row:
             locks[key]=dict(stamp=row['stamp'],same=row['instance']==key and row['node']==node,
@@ -381,7 +386,7 @@ def unlock_change(db,rows,now,key,node,ip,stamp):
         lock=change_locks(db,{key:(node,ip)}).get(key)
         if not lock or not lock['same'] or lock['stamp']!=stamp:return False
         if db.execute("""SELECT 1 FROM ip_changes WHERE old=? AND (instance=? OR node=?)
-            AND (instance!=? OR node!=?) AND unlocked_at=0""",(ip,key,node,key,node)).fetchone():return False
+            AND (instance!=? OR node!=?) AND new='' AND unlocked_at=0""",(ip,key,node,key,node)).fetchone():return False
         return bool(db.execute("""UPDATE ip_changes SET unlocked_at=? WHERE instance=? AND node=?
             AND old=? AND new='' AND verified>=2 AND unlocked_at=0 AND stamp<=?""",
             (now,key,node,ip,stamp)).rowcount)
