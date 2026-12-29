@@ -25,7 +25,7 @@ install_deps() (
     if [[ $pm == apt-get ]]; then
         export DEBIAN_FRONTEND=noninteractive
         apt-get update
-        apt-get install -y python3 python3-aiohttp python3-jinja2 python3-cryptography ca-certificates openssl wget util-linux passwd
+        apt-get install -y python3 python3-aiohttp python3-httpx python3-h2 python3-jinja2 python3-cryptography ca-certificates openssl wget util-linux passwd
     else
         "$pm" install -y python3 ca-certificates openssl wget util-linux shadow-utils
     fi
@@ -70,7 +70,7 @@ print(ip)
 CHECK
 )
 echo "管理端公网 IPv4：$public_ip"
-src=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/8476ee204396414d5d67f6944c6b818e992d76f0/v2
+src=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/a4bc49acc9f5916da3c8a8f064dc349a31167373/v2
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 (
@@ -80,8 +80,8 @@ trap 'rm -rf -- "$tmp"' EXIT
     done
     sha256sum -c - <<'HASHES'
 ccd3629d6dcb93c58859ad131b4b10f6b64d9680887b1f4e137f81f079f058cd  change_ip_cli.py
-04ba82079bbce59a6d41fe9f86ac285fcd9fab61b6b71d75a76792bcccd49241  reseller.py
-09cbfae1200850a4ed0ac7f266868f5ae1c2725efd57253d661934ec12b5f14f  hub.py
+2428cb6544ba37ed0e40fd9d4e8bbf3f9575620cfba1114b5977b3c3c9434894  reseller.py
+16ecab0f892e6f14762f96b664159567e2a89a8f3a3bb20a153207e065cc69aa  hub.py
 13b094f58ffcebe6fb9df4eee515a755c87528d15cf256b9db96faf20492a547  dispatch.py
 6b1a569599c7765dfe7ad1946b7b29754f443e32626e54a30ca25deb265bb4ec  dnspod.py
 1f7ecb9eb7db43fffcb4d24f3e1713edd87b3e6ddc47b8fb5a94a18699b030a7  panel.js
@@ -93,7 +93,7 @@ if [[ $pm != apt-get ]]; then
     (
         umask 022
         "$py" -m venv /opt/cdt-hub/venv
-        /opt/cdt-hub/venv/bin/python -m pip install --disable-pip-version-check 'aiohttp>=3.8,<4' 'Jinja2>=3.1,<4' cryptography
+        /opt/cdt-hub/venv/bin/python -m pip install --disable-pip-version-check 'aiohttp>=3.8,<4' 'Jinja2>=3.1,<4' cryptography 'httpx[http2]>=0.23,<1'
     )
     py=/opt/cdt-hub/venv/bin/python
 fi
