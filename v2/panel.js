@@ -64,7 +64,53 @@ if(el('compare')){
   button.disabled=el('clearBatch').disabled=false;
 }
 if(el('rows')){
-  let page=1,seq=0;
+  let page=1,seq=0,selected='',domains=[],logSeq=0,cursor=0;
+  const folded=new Set();
+  function renderTabs(data){
+    domains=data.domains;
+    const tabs=el('dnsTabs'),offset=tabs.scrollLeft;
+    tabs.replaceChildren();
+    for(const g of [{sub:'',live:data.live,target:data.limit},...domains]){
+      const btn=document.createElement('button'),detail=document.createElement('small');
+      btn.type='button';btn.textContent=g.sub||'全部域名';btn.title=g.host||'查看全部节点';
+      btn.setAttribute('aria-pressed',String(g.sub===selected));
+      detail.textContent=(g.paused?'已暂停':'已解析 '+g.live+' / '+g.target)+(g.sub?' · NY 运行 '+g.running:'')+
+        (g.adding?' · 加入中 '+g.adding:'')+(g.removing?' · 退出中 '+g.removing:'')+(g.errors?' · 异常 '+g.errors:'');
+      btn.append(detail);tabs.append(btn);
+      btn.onclick=()=>{selected=g.sub;page=1;el('tab').value='';el('q').value='';folded.clear();refresh()};
+    }
+    tabs.scrollLeft=offset;
+  }
+  async function historyPage(before=0){
+    const id=++logSeq;
+    el('logMore').disabled=true;
+    el('logHint').textContent='正在读取…';
+    try{
+      const res=await fetch('/dns-log?'+new URLSearchParams({before,group:el('logGroup').value,action:el('logAction').value,q:el('logQ').value}));
+      if(!res.ok)throw Error();
+      const data=await res.json();
+      if(id!==logSeq)return;
+      const body=el('dnsEntries');body.replaceChildren();
+      for(const r of data.rows){
+        const tr=body.insertRow();
+        for(const v of [r.time,r.host,'#'+r.node,r.ip,r.line])cell(tr,v);
+        cell(tr,r.event,r.event==='加入解析'?'green':r.event==='更新解析'?'muted':'orange');cell(tr,r.reason);
+        cursor=r.seq;
+      }
+      body.parentElement.parentElement.scrollTop=0;
+      el('logHint').textContent=data.rows.length?'本页 '+data.rows.length+' 条 · 按确认时间倒序':'暂无匹配记录，日志从升级后开始。';
+      el('logMore').disabled=!data.more;
+    }catch{if(id===logSeq)el('logHint').textContent='日志读取失败，请刷新重试。'}
+  }
+  el('dnsLogOpen').onclick=()=>{
+    el('logGroup').replaceChildren(new Option('全部域名',''),...domains.map(g=>new Option(g.sub,g.sub)));
+    el('logGroup').value=selected;el('logQ').value=el('q').value;el('logAction').value='';
+    el('dnsHistory').showModal();historyPage();
+  };
+  el('dnsClose').onclick=()=>el('dnsHistory').close();
+  el('dnsQuery').onsubmit=e=>{e.preventDefault();historyPage()};
+  el('logGroup').onchange=el('logAction').onchange=el('logNew').onclick=()=>historyPage();
+  el('logMore').onclick=()=>historyPage(cursor);
   const gb=v=>v==null?'—':v.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})+' GB';
   const capacity=v=>v>=1000?(v/1000).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})+' TB':gb(v);
   const ago=t=>t<60?t+' 秒前':t<3600?Math.floor(t/60)+' 分钟前':t<86400?Math.floor(t/3600)+' 小时前':Math.floor(t/86400)+' 天前';
@@ -89,7 +135,7 @@ if(el('rows')){
   async function refresh(){
     const id=++seq;
     try{
-      const res=await fetch('/data?'+new URLSearchParams({page,q:el('q').value,tab:el('tab').value,group:el('dnsFilter')?.value||''}));
+      const res=await fetch('/data?'+new URLSearchParams({page,q:el('q').value,tab:el('tab').value,group:selected}));
       if(res.status===401){location.reload();return}
       if(!res.ok)throw Error();
       const data=await res.json();
@@ -168,8 +214,31 @@ if(el('rows')){
       el('health').className=data.message==='巡检运行中'&&data.now-data.checked<150?'green':'orange';
       const rows=el('rows');rows.replaceChildren();
       if(!data.rows.length)cell(rows.insertRow(),'没有匹配的节点，请检查筛选或前往「接入节点」。').colSpan=12;
+      renderTabs(data);
+      const sections=new Map();
       for(const r of data.rows){
-        const tr=rows.insertRow();
+        const key=!r.online?'offline':r.state==='removing'||r.exited||r.ny_until>0?'exit':
+          r.state==='waiting'?'pool':'domain:'+r.group;
+        if(!sections.has(key))sections.set(key,[]);
+        sections.get(key).push(r);
+      }
+      const rank=k=>k==='exit'?0:k==='pool'?2:k==='offline'?3:1;
+      for(const [key,list] of [...sections].sort((a,b)=>rank(a[0])-rank(b[0]))){
+        const head=rows.insertRow(),td=head.insertCell(),btn=document.createElement('button');
+        const group=domains.find(g=>'domain:'+g.sub===key);
+        const title=group?.host||({exit:'退出与倒计时',pool:'候补与待处理',offline:'失联节点'})[key]||list[0].group;
+        head.className='dnsBand '+(key==='exit'?'exit':group?'':'other');td.colSpan=12;
+        btn.type='button';td.append(btn);
+        const children=[];
+        function toggle(){
+          const closed=folded.has(key);
+          btn.setAttribute('aria-expanded',String(!closed));
+          btn.textContent=(closed?'▸  ':'▾  ')+title+'   ·   本页 '+list.length+' 台';
+          for(const tr of children)tr.hidden=closed;
+        }
+        btn.onclick=()=>{if(folded.has(key))folded.delete(key);else folded.add(key);toggle()};
+        for(const r of list){
+        const tr=rows.insertRow();children.push(tr);
         cell(tr,'#'+r.id);cell(tr,r.ip);
         const net=r.net==='bad'?'bad':r.online?r.net:'unknown';
         cell(tr,net==='bad'?'异常':net==='ok'?'正常':'未知',net==='bad'?'red':net==='ok'?'green':'orange');
@@ -184,7 +253,7 @@ if(el('rows')){
         cell(tr,gb(r.left));
         cell(tr,r.phase,r.phase==='已解析'?'green':r.phase.includes('异常')?'red':['候补','未解析'].includes(r.phase)?'muted':'orange').title=r.note;
         const line=cell(tr,r.carrier);
-        if(el('dnsFilter') && r.group){
+        if(!group && r.group){
           const label=document.createElement('small');
           label.className='dnsLabel';label.textContent=label.title=r.group;line.append(label)
         }
@@ -199,6 +268,8 @@ if(el('rows')){
         cell(tr,r.expires);
         cell(tr,r.age>=data.now?'从未上报':ago(r.age));
       }
+        toggle();
+      }
       tick();
       el('count').textContent='共 '+data.count+' 台 · 第 '+page+' / '+data.pages+' 页';
       el('prev').disabled=page<=1;el('next').disabled=page>=data.pages;
@@ -208,7 +279,7 @@ if(el('rows')){
   el('next').onclick=()=>{page++;refresh()};
   el('search').onsubmit=e=>{e.preventDefault();page=1;refresh()};
   el('tab').onchange=()=>{page=1;refresh()};
-  if(el('dnsFilter'))el('dnsFilter').onchange=el('tab').onchange;
+
   el('refresh').onclick=refresh;
   refresh();setInterval(refresh,15000);
 }

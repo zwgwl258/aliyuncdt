@@ -234,6 +234,9 @@ def multi_dns(root):
         cfg['limit']=4
         sync();sync()
         assert records['a']==orig and not records['b']
+        events=db.execute("SELECT event,reason FROM dns_events WHERE sub='b' ORDER BY seq").fetchall()
+        assert [r[0] for r in events]==['加入解析']*2+['退出解析']*2
+        assert events[-1][1]=='暂停解析组'
         db.execute('UPDATE nodes SET ny_until=0')
         sync();sync()
         assert len(records['a'])==4 and not records['b']
@@ -826,6 +829,8 @@ async def panel(root):
             async def group_post(**values):
                 return await client.post('/settings',headers=login,data=dict(csrf=csrf,**values),allow_redirects=False)
             assert (await group_post(target='',sub='hk2',limit=1,ttl=60)).status==303
+            assert (await client.get('/dns-log',headers=login)).status==200
+            assert (await client.get('/dns-log',headers=headers)).status==401
             assert 'hk2.example.com' in await (await client.get('/?view=setup',headers=login)).text()
             assert '记录重复' in await (await group_post(target='',sub='HK2',limit=1,ttl=60)).text()
             for action in ('pause','resume','pause','delete'):

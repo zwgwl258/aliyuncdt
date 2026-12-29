@@ -624,8 +624,8 @@ def make_app(root,auth,pin):
             cond+=ready
             args.extend([cutoff,cycle])
         if req.query.get('group'):
-            cond+=" AND dns_group=? AND (phase IN ('adding','live','removing') OR ny_until>?)"
-            args.extend([req.query['group'],now])
+            cond+=" AND dns_group=? AND (phase IN ('adding','live','removing') OR ny_until>? OR (cycle=? AND (reached_at IS NOT NULL OR used>=exit_gb*1000000000)))"
+            args.extend([req.query['group'],now,cycle])
         count=db.execute('SELECT count(*) FROM nodes'+cond,args).fetchone()[0]
         pages=max(1,(count+49)//50)
         try:page=max(1,min(pages,int(req.query.get('page',1))))
@@ -656,11 +656,20 @@ def make_app(root,auth,pin):
             if r['failures']:phase='同步异常'
             elif r['phase']=='live' and now-r['checked']>150:phase='巡检过期'
             if r['net']=='bad' and r['phase']=='waiting':phase='等待换 IP'
-            rows.append(dict(hard=hard,exit_gb=r['exit_gb'],exited=exited,shutdown_at=r['reached_at']+duration if r['reached_at'] and exited else None,
+            rows.append(dict(state=r['phase'],hard=hard,exit_gb=r['exit_gb'],exited=exited,shutdown_at=r['reached_at']+duration if r['reached_at'] and exited else None,
                         ny_until=r['ny_until'] if r['ny']=='running' and r['net']!='bad' and used is not None and not exited else 0,net=r['net'],id=r['id'],ip=r['ip'],expires=expires,online=age<180,age=age,used=used,
-                        left=None if used is None else max(0,hard-used),phase=phase,group=r['dns_group'] if r['phase']!='waiting' or r['ny_until']>now else '',carrier=('—' if r['phase']=='waiting' else r['carrier']+(' + 默认' if r['alias_id'] else '')),note=r['note'],ny=NY_LABEL.get(r['ny'],'未知'),bbr=r['bbr']))
+                        left=None if used is None else max(0,hard-used),phase=phase,group=r['dns_group'] if r['phase']!='waiting' or r['ny_until']>now or exited else '',carrier=('—' if r['phase']=='waiting' else r['carrier']+(' + 默认' if r['alias_id'] else '')),note=r['note'],ny=NY_LABEL.get(r['ny'],'未知'),bbr=r['bbr']))
         cfg=get(2,{})
-        return dict(carrier_gb=carrier_usage(db,now) if any(g.get('lines') and g['limit'] and not g.get('paused') for g in d.groups(cfg)) else None,traffic=forecast,usable=forecast["usable"],remaining=forecast["remaining"],rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,
+        stats={r[0]:r[1:] for r in db.execute("""SELECT dns_group,sum(phase='live'),
+            sum(phase='live' AND seen>? AND ny='running'),sum(phase='adding'),sum(phase='removing'),
+            sum(failures>0 OR seen<=?) FROM nodes WHERE phase IN ('live','adding','removing') GROUP BY dns_group""",(cutoff,cutoff))}
+        domains=[]
+        for g in d.groups(cfg):
+            live,running,adding,removing,errors=stats.get(g['sub'],(0,)*5)
+            domains.append(dict(sub=g['sub'],host=(g['sub']+'.' if g['sub']!='@' else '')+cfg['zone'],
+                target=0 if g.get('paused') else g['limit'],paused=g.get('paused',False),
+                live=live,running=running,adding=adding,removing=removing,errors=errors))
+        return dict(domains=domains,carrier_gb=carrier_usage(db,now) if any(g.get('lines') and g['limit'] and not g.get('paused') for g in d.groups(cfg)) else None,traffic=forecast,usable=forecast["usable"],remaining=forecast["remaining"],rows=rows,total=totals[0],online=totals[1],live=totals[2],waiting=totals[3],used=totals[4]/d.GB,
                     count=count,pages=pages,page=page,limit=sum(g['limit'] for g in d.groups(cfg) if not g.get('paused')) if cfg else 10,message=last['msg'],
                     checked=last['at'],now=now,cycle=cycle)
     sync_task=None
@@ -776,6 +785,28 @@ def make_app(root,auth,pin):
         cutoff=int(time.time())-180
         return web.json_response({r['ip']:r['seen']>cutoff for r in
             db.execute("SELECT ip,seen FROM nodes WHERE phase!='retired'")})
+    async def dns_log(req):
+        if not session(req):raise web.HTTPUnauthorized()
+        q=req.query.get('q','').strip().lstrip('#')[:253]
+        group=req.query.get('group','')
+        action=req.query.get('action','')
+        try:before=int(req.query.get('before','0'))
+        except ValueError:raise web.HTTPBadRequest()
+        if not 0<=before<2**63:raise web.HTTPBadRequest()
+        sql="SELECT * FROM dns_events WHERE seq<?"
+        args=[before or 2**63-1]
+        if group:
+            sql+=' AND sub=?'
+            args.append(group)
+        if action:
+            sql+=' AND event=?'
+            args.append(action)
+        if q:
+            sql+=' AND (instr(host,?) OR instr(ip,?) OR cast(node AS TEXT)=?)'
+            args.extend([q.lower(),q,q])
+        rows=[dict(r) for r in db.execute(sql+' ORDER BY seq DESC LIMIT 51',args)]
+        for r in rows:r['time']=dt.datetime.fromtimestamp(r['stamp'],d.TZ).strftime('%Y-%m-%d %H:%M:%S')
+        return web.json_response(dict(rows=rows[:50],more=len(rows)>50))
     async def data(req):
         if not session(req):raise web.HTTPUnauthorized()
         return web.json_response(snapshot(req))
@@ -1168,7 +1199,7 @@ def make_app(root,auth,pin):
         return web.Response(body=(HERE/'panel.js').read_bytes(),content_type='application/javascript',charset='utf-8')
     app=web.Application(middlewares=[secure],client_max_size=8192)
     app.cleanup_ctx.append(lifecycle)
-    app.add_routes([web.get('/',home),web.get('/panel.js',script),web.get('/panel-script',script),web.get('/data',data),web.get('/inventory',inventory),web.post('/login',login),
+    app.add_routes([web.get('/',home),web.get('/panel.js',script),web.get('/panel-script',script),web.get('/data',data),web.get('/dns-log',dns_log),web.get('/inventory',inventory),web.post('/login',login),
         web.post('/reseller',setting),web.post('/shutdown-time',setting),web.post('/access',setting),web.post('/ny',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
         web.post('/api/join',node),web.post('/api/beat',node),web.post('/api/update',node)])
     return app

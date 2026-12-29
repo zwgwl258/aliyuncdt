@@ -115,6 +115,29 @@ def init(db):
         ON CONFLICT(sub,minute) DO UPDATE SET amount=amount+excluded.amount;
     END;
     """)
+    if 'dns_reason' not in columns:
+        db.execute("ALTER TABLE nodes ADD COLUMN dns_reason TEXT NOT NULL DEFAULT ''")
+    db.executescript("""
+    CREATE TABLE IF NOT EXISTS dns_events(
+        seq INTEGER PRIMARY KEY,stamp INTEGER,host TEXT,sub TEXT,node INTEGER,ip TEXT,line TEXT,event TEXT,reason TEXT);
+    CREATE INDEX IF NOT EXISTS dns_events_sub ON dns_events(sub,seq);
+    CREATE TRIGGER IF NOT EXISTS dns_transition AFTER UPDATE OF phase ON nodes
+    WHEN (NEW.phase='live' AND (OLD.phase='adding' OR (OLD.old_ip IS NOT NULL AND NEW.old_ip IS NULL)))
+      OR (OLD.phase='removing' AND NEW.phase='waiting')
+    BEGIN
+        INSERT INTO dns_events(stamp,host,sub,node,ip,line,event,reason)
+        VALUES(cast(strftime('%s','now') AS INTEGER),
+            CASE WHEN NEW.dns_group='@' THEN '' ELSE NEW.dns_group||'.' END ||
+            coalesce((SELECT json_extract(data,'$.zone') FROM settings WHERE id=2),''),
+            NEW.dns_group,NEW.id,CASE WHEN NEW.phase='waiting' THEN coalesce(OLD.old_ip,OLD.ip) ELSE NEW.ip END,
+            NEW.carrier,
+            CASE WHEN NEW.phase='waiting' THEN CASE WHEN OLD.rid IS NULL THEN '取消加入' ELSE '退出解析' END
+                 WHEN OLD.old_ip IS NOT NULL THEN '更新解析' ELSE '加入解析' END,
+            CASE WHEN NEW.phase='waiting' THEN coalesce(nullif(OLD.dns_reason,''),'清退完成')
+                 WHEN OLD.old_ip IS NOT NULL THEN '公网 IP 变更：'||OLD.old_ip
+                 ELSE coalesce(nullif(OLD.dns_reason,''),'候补补位') END);
+    END;
+    """)
     # Migrate outstanding legacy 15-minute deadlines once, preserving their start.
     db.execute('BEGIN IMMEDIATE')
     with db:
@@ -128,6 +151,7 @@ def move(db,row,ip):
     if row['old_ip'] and ip!=row['old_ip']:return False
     old=None if row['phase']=='waiting' else row['ip']
     db.execute("""UPDATE nodes SET ip=?,old_ip=?,synced_until=NULL,net='unknown',
+                dns_reason=CASE WHEN net='bad' AND phase!='waiting' THEN 'IP 异常后换址' ELSE dns_reason END,
                 phase=CASE WHEN net='bad' AND phase!='waiting' THEN 'removing' ELSE phase END
                 WHERE id=?""",(ip,old,row['id']))
     return True
@@ -254,6 +278,7 @@ def refresh_group(db,c,now):
     remaining=targets.copy()
     keep=set()
     shrink=set()
+    rotation=None
     for r in eligible:
         line=r['carrier']
         if remaining.get(line,0):
@@ -272,7 +297,8 @@ def refresh_group(db,c,now):
         if (first and first['joined'] and last['joined'] and last['net']=='ok'
                 and (deadline(first)+28800)//86400<(deadline(last)+28800)//86400):
             keep.remove(last['id'])
-            shrink.add(last['id'])
+            rotation=last['id']
+            shrink.add(rotation)
     for row in active:
         i=row['id']
         line=row['carrier']
@@ -283,7 +309,18 @@ def refresh_group(db,c,now):
         if leave:
             scheduled=i in shrink or (row['phase']=='live' and deadline(row)<=now)
             pending=-1 if scheduled and not row['ny_until'] else row['ny_until']
-            db.execute("UPDATE nodes SET phase='removing',ny_until=? WHERE id=?",(pending,i))
+            if row['phase']=='removing' and row['dns_reason']:reason=row['dns_reason']
+            elif row['reached_at'] is not None or row['used']>=row['exit_gb']*GB:reason=f"流量达标 · {row['used']/GB:.2f} GB"
+            elif row['net']=='bad':reason='IP 异常'
+            elif deadline(row)<=now:reason='实例到期'
+            elif c.get('paused'):reason='暂停解析组'
+            elif i==rotation:reason='优先使用临期节点'
+            elif i in shrink:reason='缩减解析名额'
+            elif now-row['seen']>=180:reason='节点失联'
+            elif row['cycle']!=cycle:reason='跨月未同步'
+            elif row['old_ip'] and row['failures']>=3:reason='换址同步失败'
+            else:reason='NY 后端未就绪'
+            db.execute("UPDATE nodes SET phase='removing',ny_until=?,dns_reason=? WHERE id=?",(pending,reason,i))
         try:
             if rid in records and records[rid].get('Line','默认')!=line:
                 raise RuntimeError('线路归属变化，请人工核对')
@@ -352,7 +389,7 @@ def refresh_group(db,c,now):
         if row['ip'] in ips:continue
         ips.add(row['ip'])
         line=vacancies.pop(0)
-        db.execute("UPDATE nodes SET phase='adding',carrier=?,dns_group=? WHERE id=? AND phase='waiting'",(line,c.get('sub',''),row['id']))
+        db.execute("UPDATE nodes SET phase='adding',dns_reason='候补补位 · 线路有空位',carrier=?,dns_group=? WHERE id=? AND phase='waiting'",(line,c.get('sub',''),row['id']))
         try:
             create(db,c,row,now)
         except Exception as exc:
@@ -367,7 +404,7 @@ def create(db,c,row,now):
             (c.get('ny_enabled') and fresh['ny'] not in ('ready','running'))):
         db.execute("UPDATE nodes SET phase='waiting' WHERE id=?",(i,))
         return
-    db.execute("UPDATE nodes SET phase='adding',attempted=?,rid=NULL,checked=? WHERE id=?",(now,now,i))
+    db.execute("UPDATE nodes SET phase='adding',dns_reason=CASE WHEN phase='live' THEN '解析缺失重建' ELSE dns_reason END,attempted=?,rid=NULL,checked=? WHERE id=?",(now,now,i))
     result=dnspod.api(c,'CreateRecord',SubDomain=c['sub'],RecordType='A',
                       RecordLine=fresh['carrier'],RecordLineId=LINE_IDS[fresh['carrier']],Value=row['ip'],TTL=c['ttl'])
     db.execute('UPDATE nodes SET rid=? WHERE id=?',(int(result['RecordId']),i))
