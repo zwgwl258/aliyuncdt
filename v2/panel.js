@@ -140,6 +140,13 @@ if(el('rows')){
       if(!res.ok)throw Error();
       const data=await res.json();
       if(id!==seq)return;
+      const previous=el('rows'),scrollBox=previous.closest('.scroll');
+      const top=window.scrollY,left=scrollBox.scrollLeft;
+      const anchor=top>0 && [...previous.querySelectorAll('tr[data-node]:not([hidden])')].find(row=>{
+        const rect=row.getBoundingClientRect();
+        return rect.top>=0 && rect.top<window.innerHeight;
+      });
+      const anchorTop=anchor && anchor.getBoundingClientRect().top;
       page=data.page;
       const usage=el('carrierUsage'),groups=Object.entries(data.carrier_gb||{});
       usage.hidden=!groups.length;
@@ -212,7 +219,7 @@ if(el('rows')){
       el('summary').textContent=data.cycle+' · 北京时间 · 每 15 秒刷新';
       el('health').textContent=data.message+(data.checked?' · '+ago(data.now-data.checked):'');
       el('health').className=data.message==='巡检运行中'&&data.now-data.checked<150?'green':'orange';
-      const rows=el('rows');rows.replaceChildren();
+      const rows=previous.cloneNode(false);
       if(!data.rows.length)cell(rows.insertRow(),'没有匹配的节点，请检查筛选或前往「接入节点」。').colSpan=12;
       renderTabs(data);
       const sections=new Map();
@@ -238,7 +245,7 @@ if(el('rows')){
         }
         btn.onclick=()=>{if(folded.has(key))folded.delete(key);else folded.add(key);toggle()};
         for(const r of list){
-        const tr=rows.insertRow();children.push(tr);
+        const tr=rows.insertRow();tr.dataset.node=r.id;children.push(tr);
         cell(tr,'#'+r.id);cell(tr,r.ip);
         const net=r.net==='bad'?'bad':r.online?r.net:'unknown';
         cell(tr,net==='bad'?'异常':net==='ok'?'正常':'未知',net==='bad'?'red':net==='ok'?'green':'orange');
@@ -270,9 +277,15 @@ if(el('rows')){
       }
         toggle();
       }
+      previous.replaceWith(rows);
       tick();
       el('count').textContent='共 '+data.count+' 台 · 第 '+page+' / '+data.pages+' 页';
       el('prev').disabled=page<=1;el('next').disabled=page>=data.pages;
+      scrollBox.scrollLeft=left;
+      const same=anchor && rows.querySelector('tr[data-node="'+anchor.dataset.node+'"]:not([hidden])');
+      const shift=same?same.getBoundingClientRect().top-anchorTop:0;
+      const target=top+(Math.abs(shift)<=150?shift:0);
+      if(Math.abs(window.scrollY-target)>0.5)window.scrollTo({top:target,behavior:'instant'});
     }catch{el('health').textContent='刷新失败 · 当前数据可能过期';el('health').className='red'}
   }
   el('prev').onclick=()=>{page--;refresh()};

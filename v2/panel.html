@@ -149,7 +149,7 @@
 #dnsHistory th{position:sticky;top:0;background:#eff5f8}
 #dnsHistory td,#dnsHistory th{white-space:nowrap;padding:10px}
 #dnsHistory td:last-child{white-space:normal;min-width:180px}
-</style><script src="/panel-script?v=20" defer></script></head><body>
+</style><script src="/panel-script?v=21" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
