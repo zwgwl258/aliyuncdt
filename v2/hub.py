@@ -701,6 +701,23 @@ async def attach_public_ip(rpc,instance,ticket,progress):
     bound=await wait_for_state('InUse')
     return str(ipaddress.IPv4Address(bound['IpAddress']))
 
+async def cdt_instances(rpc):
+    states=set()
+    for page in range(1,11):
+        result=await rpc('business','2017-12-14','QueryAvailableInstances',
+                         ProductCode='cdt',PageNum=page,PageSize=300)
+        if str(result.get('Success')).lower()!='true':
+            code=str(result.get('Code',''))
+            raise web.HTTPUnprocessableEntity(text=code if re.fullmatch('[a-zA-Z0-9_.-]{1,80}',code) else '查询失败')
+        data=result['Data']
+        items=data.get('InstanceList') or []
+        for row in items:
+            if row.get('ProductCode')=='cdt':
+                states.add((row.get('ProductType') or 'cdt',row.get('Status') or '未知',row.get('SubStatus') or '—'))
+        if page*300>=int(data.get('TotalCount',len(items))):return sorted(states)
+    raise web.HTTPUnprocessableEntity(text='结果过多，未完成查询')
+
+
 async def cdt_bill(rpc,uid,cycle):
     from decimal import Decimal
     params=dict(BillingCycle=cycle,ProductCode='cdt',BillOwnerId=uid,IsBillingItem='true',
@@ -708,14 +725,17 @@ async def cdt_bill(rpc,uid,cycle):
     internet={'internet_traffic','ecs_out_bytes','eip_out_bytes','clb_out_bytes','cbwp_out_bytes','ipv6_out_bytes'}
     groups={}
     seen=set()
+    received=matched=0
     while True:
         reply=await rpc('business','2017-12-14','DescribeInstanceBill',**params)
         if str(reply.get('Success')).lower()!='true':
             code=str(reply.get('Code',''))
             raise web.HTTPUnprocessableEntity(text='账单查询失败：'+(code if re.fullmatch('[a-zA-Z0-9_.-]{1,80}',code) else '未知错误'))
         data=reply['Data']
+        received+=len(data['Items'])
         for r in data['Items']:
             if str(r.get('OwnerID') or uid)!=uid or r.get('ProductCode')!='cdt':continue
+            matched+=1
             key=(r.get('BillingItemCode') or '未知',r.get('Region') or '未区分',r.get('UsageUnit') or '—')
             raw=str(r.get('Usage',''))
             prev=groups.get(key,Decimal(0))
@@ -727,7 +747,7 @@ async def cdt_bill(rpc,uid,cycle):
         params['NextToken']=token
     rows=[(code,region,unit,qty) for (code,region,unit),qty in sorted(groups.items())]
     public=[qty for code,_,unit,qty in rows if code.lower() in internet and unit.upper()=='GB']
-    return dict(rows=rows,public=any(k[0].lower() in internet for k in groups),
+    return dict(received=received,matched=matched,rows=rows,public=any(k[0].lower() in internet for k in groups),
                 eip=any(k[0].lower()=='eip_out_bytes' for k in groups),
                 total=sum(public) if public and None not in public else None)
 
@@ -768,7 +788,18 @@ async def aliyun_inventory(ak,secret,operation=None):
         if operation:
             uid,action,params=operation
             if str(who['AccountId'])!=uid:raise web.HTTPForbidden()
-            if action=='bill':return await cdt_bill(rpc,uid,params)
+            if action=='bill':
+                report=dict(states=[],rows=[],public=False,eip=False,total=None,received=0,matched=0,
+                            instance_error='',bill_error='')
+                for name,timeout in [('instance',15),('bill',25)]:
+                    query=cdt_instances(rpc) if name=='instance' else cdt_bill(rpc,uid,params)
+                    try:
+                        value=await asyncio.wait_for(query,timeout)
+                        if name=='instance':report['states']=value
+                        else:report.update(value)
+                    except web.HTTPException as exc:report[name+'_error']=exc.text
+                    except Exception as exc:report[name+'_error']=type(exc).__name__
+                return report
             if action=='attach':
                 return await attach_public_ip(rpc,*params)
             if action=='deploy':
@@ -1209,13 +1240,14 @@ def make_app(root,auth,pin):
                     now=dt.datetime.now(d.TZ)
                     cycle=now.strftime('%Y-%m')
                     try:
-                        bill=await asyncio.wait_for(aliyun_inventory(ak,secret,(uid,'bill',cycle)),45)
+                        bill=await asyncio.wait_for(aliyun_inventory(ak,secret,(uid,'bill',cycle)),55)
                     except web.HTTPBadGateway as exc:
-                        raise web.HTTPUnprocessableEntity(text=exc.text+' · 请检查 bssapi:DescribeInstanceBill 权限') from None
+                        raise web.HTTPUnprocessableEntity(text=exc.text) from None
                     except web.HTTPException:raise
                     except Exception as exc:
                         raise web.HTTPUnprocessableEntity(text='账单查询未完成 · '+type(exc).__name__) from None
-                    return html(view='cloudBill',csrf=sess[1],uid=uid,cycle=cycle,stamp=now.strftime('%m-%d %H:%M'),**bill)
+                    manual=db.execute('SELECT status,checked FROM aliyun_cdt WHERE uid=?',(uid,)).fetchone()
+                    return html(view='cloudBill',manual=manual,csrf=sess[1],uid=uid,cycle=cycle,stamp=now.strftime('%m-%d %H:%M'),**bill)
                 if action!='sync':
                     now=int(time.time())
                     for k in list(plans):

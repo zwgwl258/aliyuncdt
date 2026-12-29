@@ -895,10 +895,18 @@ async def relink_test(root):
                 import httpx
                 with patch.object(hub,'aliyun_inventory',new=real_inventory), patch.object(httpx.AsyncClient,'request',side_effect=[
                         httpx.Response(200,json=dict(IdentityType='RAMUser',AccountId='123')),
+                        httpx.Response(200,json=dict(Success=True,Data=dict(InstanceList=[dict(ProductCode='cdt',Status='Normal')]))),
                         httpx.Response(200,json=dict(Success=True,Data=dict(Items=[item('Eip_Out_Bytes','2.1')],NextToken='more'))),
                         httpx.Response(200,json=dict(Success=True,Data=dict(Items=[item('internet_traffic','3'),item('inter_region_traffic','8')])))] ) as calls:
                     result=await (await cloud(action='bill',uid='123')).text()
+                    assert 'QueryAvailableInstances' in result and '>正常</span>' in result and '匹配 3 条' in result
                     assert '5.100 GB' in result and '有出网记录' in result and 'NextToken=more' in calls.call_args.args[1]
+                with patch.object(hub,'aliyun_inventory',new=real_inventory), patch.object(httpx.AsyncClient,'request',side_effect=[
+                        httpx.Response(200,json=dict(IdentityType='RAMUser',AccountId='123')),
+                        httpx.Response(403,json=dict(Code='Forbidden')),
+                        httpx.Response(200,json=dict(Success=True,Data=dict(Items=[])))]):
+                    result=await (await cloud(action='bill',uid='123')).text()
+                    assert '实例查询失败' in result and '匹配 0 条' in result
                 assert '确认 CDT' in page and '待确认' in page
                 assert (await cloud(action='confirm_cdt',uid='999',status='yes')).status==404
                 assert (await cloud(action='confirm_cdt',uid='123',status='bad')).status==400

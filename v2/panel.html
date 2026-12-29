@@ -303,14 +303,21 @@
 <p class="note">命令含一次性口令，请勿分享。接入成功后原凭据失效；本月已退出的节点仍受流量保护。</p>
 <button id="copy">复制恢复命令</button>　<a href="/?view=reseller">返回代理商</a></section>
 {% elif view=='cloudBill' %}
-<div id="cloud"><section class="box"><div class="line"><h1>CDT · 当月账单核验</h1><a href="/?view=aliyun">返回账号</a></div>
+<div id="cloud"><section class="box"><div class="line"><h1>CDT · 服务与用量核验</h1><a href="/?view=aliyun">返回账号</a></div>
 <p>UID {{uid}} · {{cycle}} · 查询时间 {{stamp}}（北京）</p>
-<p>CDT：{{'本月有账单' if rows else '未查到账单'}}　公网：{{'有计费记录' if public else '未知'}}　普通 EIP：{{'有出网记录' if eip else '未知'}}</p>
+<h2>CDT 产品实例 · 实时查询</h2>
+{% if instance_error %}<p>实例查询失败：{{instance_error}} · 核对 bss:DescribeInstances 权限</p>
+{% elif states %}{% for kind,status,sub in states %}<p>{{kind}} · <span class="pill {{'green' if status=='Normal' and sub in ('Normal','—') else 'gray'}}">{{{'Normal':'正常','Creating':'创建中','WaitForExpire':'即将停服','Expired':'已停服'}.get(status,status)}}</span>　子状态：{{sub}}</p>{% endfor %}
+{% else %}<p>未返回 CDT 实例，不能据此判断未开通。</p>{% endif %}
+<p>普通 EIP · 人工确认：{% if manual %}{{'已接入' if manual[0]=='yes' else '未接入'}} · {{manual[1]}}{% else %}待确认{% endif %}</p>
+<p class="note">来源：QueryAvailableInstances。产品实例正常不代表 EIP 已升级，公网服务开关和产品升级清单请以 CDT 控制台为准。</p>
+{% if bill_error %}<p>账单查询失败：{{bill_error}} · 核对 bssapi:DescribeInstanceBill 权限</p>
+{% else %}<p>当月账单：返回 {{received}} 条 · 匹配 {{matched}} 条　公网：{{'有计费记录' if public else '无明确记录'}}　普通 EIP：{{'有出网记录' if eip else '无单独记录'}}</p>
 <h2>已识别公网用量：{{'%.3f GB'|format(total) if total is not none else '未知'}}</h2>
 <p class="note">仅汇总可识别的 GB 公网账单项，可能包含不同地域和线路，不代表香港免费额度消耗。账单有延迟，不能确认实时开通状态或剩余额度。CDT 2.0 的 internet_traffic 可能合并多个产品。</p>
 <div class="scroll"><table><thead><tr><th>计费项代码</th><th>地域</th><th>账单用量</th></tr></thead><tbody>
 {% for code,region,unit,qty in rows %}<tr><td>{{code}}</td><td>{{region}}</td><td>{{qty if qty is not none else '—'}} {{unit}}</td></tr>{% else %}<tr><td colspan="3">本月暂无 CDT 明细，不能据此判定未开通。</td></tr>{% endfor %}
-</tbody></table></div></section></div>
+</tbody></table></div>{% endif %}</section></div>
 {% elif view=='cloudConfirm' %}
 <div id="cloud"><section class="box"><h1>确认创建 1 台抢占式 ECS</h1>
 <p>账号 {{uid}} · 中国香港 · 2 GiB · {{ "网络待创建，ECS 预检将在网络就绪后执行" if deferred else "预检通过" }}，5 分钟内有效。预检不保证实际库存或创建成功。</p>
