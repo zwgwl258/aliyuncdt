@@ -547,7 +547,7 @@ if(el('cloudTabs')){
     }
     const total=Math.max(1,Math.ceil(count/20));
     el('cloudEmpty').hidden=!!count;
-    el('cloudEmpty').textContent=words?'没有匹配的记录':({accounts:'还没有账号，点击右上角添加账号。',instances:'香港地域暂无 ECS 实例',jobs:'暂无部署记录'})[active];
+    el('cloudEmpty').textContent=words?'没有匹配的记录':({accounts:'还没有账号，点击右上角添加账号。',jobs:'暂无部署记录'})[active];
     el('cloudCount').textContent='共 '+count+' 条 · 第 '+page+' / '+total+' 页';
     el('cloudPrev').disabled=page===1;
     el('cloudNext').disabled=page>=total;
@@ -556,20 +556,19 @@ if(el('cloudTabs')){
     active=name;page=1;search.value=value;
     el('cloudRefresh').href='/?view=aliyun#'+name;
     root.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tab===name)));
-    search.placeholder={accounts:'搜索账号或 UID',instances:'搜索账号、实例 ID 或 IP',jobs:'搜索 UID、操作或结果'}[name];
+    search.placeholder={accounts:'搜索账号、UID、实例 ID 或 IP',jobs:'搜索 UID、操作或结果'}[name];
     render();
   };
   root.addEventListener('click',e=>{
     const b=e.target.closest('button');
     if(!b)return;
     if(b.dataset.tab)select(b.dataset.tab);
-    if(b.dataset.instances)select('instances',b.dataset.instances);
     if(b.dataset.open){
       const box=el(b.dataset.open),row=b.closest('tr');
       box.querySelector('form').reset();
       if(row){
         box.querySelector('[name=uid]').value=row.dataset.uid;
-        box.querySelector('small').textContent=row.cells[0].textContent+' · UID '+row.dataset.uid;
+        box.querySelector('small').textContent=row.cells[0].querySelector('b').textContent+' · UID '+row.dataset.uid;
       }
       box.showModal();
     }
@@ -579,5 +578,15 @@ if(el('cloudTabs')){
   search.oninput=()=>{page=1;render();};
   el('cloudPrev').onclick=()=>{page--;render();};
   el('cloudNext').onclick=()=>{page++;render();};
-  select(['#jobs','#instances'].includes(location.hash)?location.hash.slice(1):'accounts');
+  const releases=root.querySelectorAll('[data-release]');
+  const updateRelease=()=>releases.forEach(t=>{
+    const end=Date.parse(t.dataset.release);
+    if(!Number.isFinite(end))return;
+    const m=Math.ceil((end-Date.now())/60000);
+    t.title=t.dataset.release;
+    t.textContent=m<=0?'到时待同步':(m>=1440?Math.floor(m/1440)+'天 ':'')+Math.floor(m/60)%24+'时 '+m%60+'分';
+  });
+  updateRelease();
+  if(releases.length)setInterval(updateRelease,60000);
+  select(location.hash==='#jobs'?'jobs':'accounts');
 }

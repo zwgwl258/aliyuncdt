@@ -889,6 +889,7 @@ async def relink_test(root):
                 assert (await cloud(action='sync',uid='123')).status==303
                 page=await (await client.get('/?view=aliyun',headers=login)).text()
                 assert 'i-demo' in page and 'demoSecret' not in page
+                assert '账号与实例' in page and '待同步' in page and 'data-list="instances"' not in page
                 assert '查询 CDT' in page
                 def item(code,qty):
                     return dict(ProductCode='cdt',BillingItemCode=code,Usage=qty,UsageUnit='GB')
@@ -928,7 +929,7 @@ async def relink_test(root):
                     assert (await cloud(action='image',uid='123')).status==400
                     assert (await cloud(action='save_image',image='invalid')).status==400
                     opts=dict(action='launch',uid='123',image='m-ignore',vsw='vsw-test',sg='sg-test')
-                    assert '请先设置全局共享镜像' in page
+                    assert '未设置' in page
                     api.assert_not_called()
                     for image in ['m-other','m-test']:
                         assert (await cloud(action='save_image',image=image)).status==303

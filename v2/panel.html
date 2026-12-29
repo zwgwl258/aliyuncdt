@@ -239,7 +239,11 @@
 #cloud .toolbar{padding:12px 16px}
 #cloud .scroll{overflow-x:auto}
 #cloud.fleet button{font-size:13px;padding:7px 12px}
-#cloud.fleet td{padding:10px 14px}
+#cloud.fleet td,#cloud.fleet th{padding:9px 10px}
+#cloud.fleet td button{padding:6px 8px}
+#cloud .slot{display:flex;flex-direction:column;justify-content:center;min-height:46px;align-items:flex-start;font-variant-numeric:tabular-nums}
+#cloud .slot+.slot{border-top:1px solid #e7eef3}
+#cloud .slot small{color:#587186;font-size:12px}
 #cloud.fleet td .tools{flex-wrap:nowrap}
 #cloud.fleet td small{display:block}
 #cloud.fleet .result{white-space:normal;overflow-wrap:anywhere;min-width:245px}
@@ -256,7 +260,7 @@
 #cloud dialog .danger{display:block;margin-top:16px}
 #cloud dialog small{display:block;margin:6px 0 12px}
 @media(max-width:680px){ #cloud .metrics{grid-template-columns:repeat(2,1fr);gap:8px} #cloud .toolbar{padding:10px} #cloud.fleet .tools{gap:5px} #cloud.fleet button{padding:7px 8px}}
-</style><script src="/panel-script?v=31" defer></script></head><body>
+</style><script src="/panel-script?v=39" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -332,31 +336,35 @@
 <button name="action" value="execute">确认提交一次</button>　<a href="/?view=aliyun">取消</a></form></section></div>
 {% elif view=='aliyun' %}
 <div id="cloud" class="fleet">
-{% set allrows=accounts|map(attribute='rows')|sum(start=[]) %}
+
 <div class="line"><div class="tools"><h1>阿里云 · 国际站</h1><span class="pill green">中国香港</span></div><div class="tools"><button class="alt" data-open="cloudImage">全局镜像设置 · {{shared_image or '未设置'}}</button><button data-open="cloudAdd">＋ 添加账号</button></div></div>
 <div class="metrics">
 {% for title,num in [('接入账号',accounts|length),('ECS 实例',allrows|length),('运行中',allrows|selectattr('2','equalto','Running')|list|length),('已停止',allrows|selectattr('2','equalto','Stopped')|list|length)] %}
 <div><small>{{title}}</small><strong>{{num}}</strong></div>{% endfor %}
 </div>
 <div class="box">
-<div class="line toolbar"><div id="cloudTabs" class="tools"><button data-tab="accounts">账号管理</button><button data-tab="instances">实例列表</button><button data-tab="jobs">部署记录 · {{jobs|length}}</button></div>
+<div class="line toolbar"><div id="cloudTabs" class="tools"><button data-tab="accounts">账号与实例</button><button data-tab="jobs">部署记录 · {{jobs|length}}</button></div>
 <div class="tools"><input id="cloudSearch" type="search" aria-label="搜索当前列表"><a href="/?view=aliyun" id="cloudRefresh">刷新</a></div></div>
 <div class="scroll">
-<table data-list="accounts"><thead><tr><th>账号备注</th><th>账号 UID</th><th>实例数</th><th>EIP · CDT（人工确认）</th><th>上次同步（北京时间）</th><th>操作</th></tr></thead><tbody>
-{% for a in accounts %}<tr data-uid="{{a.uid}}"><td><b>{{a.label}}</b></td><td>{{a.uid}}</td><td><button class="link" data-instances="{{a.uid}}">{{a.rows|length}} 台</button></td><td><span class="pill {{'green' if a.cdt=='yes' else 'red' if a.cdt=='no' else 'gray'}}">{{'已接入' if a.cdt=='yes' else '未接入' if a.cdt=='no' else '待确认'}}</span> <button class="link" data-open="cloudCdt">确认 CDT</button>{% if a.checked %}<br><small>{{a.checked}} 北京时间</small>{% endif %}</td><td>{{a.stamp}}</td>
-<td><div class="tools"><button data-open="cloudLaunch" {% if not shared_image %}disabled title="请先设置全局共享镜像"{% endif %}>创建实例</button>
+<table data-list="accounts"><thead><tr><th>账号 / UID</th><th>实例 / 状态</th><th>公网 IPv4</th><th>计划释放</th><th>本月节点用量</th><th>估算剩余</th><th>EIP · 人工</th><th>同步 / 北京时间</th><th>操作</th></tr></thead><tbody>
+{% for a in accounts %}<tr data-uid="{{a.uid}}"><td><b>{{a.label}}</b><small>{{a.uid}}</small></td>
+<td>{% for r in a.rows %}<div class="slot" title="{{r[3]}}"><span class="pill {{'green' if r[2]=='Running' else 'muted' if r[2]=='Stopped' else 'orange'}}">{{{'Running':'运行中','Stopped':'已停止','Starting':'启动中','Stopping':'停止中'}.get(r[2],r[2])}}</span><small>{{r[0]}}</small></div>{% else %}<span class="pill muted">未创建</span>{% endfor %}</td>
+<td>{% for r in a.rows %}<div class="slot">{{r[1]}}{% if r[1] in meters %}<small>节点 #{{meters[r[1]][0]}}</small>{% endif %}</div>{% else %}—{% endfor %}</td>
+<td>{% for r in a.rows %}<div class="slot">{% if r|length<5 %}待同步{% elif r[4] %}<time data-release="{{r[4]}}">{{r[4]}}</time>{% else %}未设置{% endif %}</div>{% else %}—{% endfor %}</td>
+<td>{% for r in a.rows %}<div class="slot">{{'%.2f GB'|format(meters[r[1]][1]/1e9) if r[1] in meters else '—'}}</div>{% else %}—{% endfor %}</td>
+<td>{% if a.rows|length==1 and a.rows[0][1] in meters %}{% set left=[0,200-meters[a.rows[0][1]][1]/1e9]|max %}<b class="pill {{'orange' if left<10 else 'green'}}">{{'%.2f GB'|format(left)}}</b>{% else %}—{% endif %}</td>
+<td><span class="pill {{'green' if a.cdt=='yes' else 'red' if a.cdt=='no' else 'gray'}}" title="{{a.checked or ''}}">{{'已接入' if a.cdt=='yes' else '未接入' if a.cdt=='no' else '待确认'}}</span><br><button class="link" data-open="cloudCdt">确认 CDT</button></td>
+<td>{{a.stamp[:10]}}<small>{{a.stamp[11:]}}</small></td>
+<td><div class="tools">{% if not a.rows %}<button data-open="cloudLaunch" {% if not shared_image %}disabled title="请先设置全局共享镜像"{% endif %}>创建实例</button>{% endif %}
 <form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><button class="alt" name="action" value="sync">立即同步</button> <button name="action" value="bill">查询 CDT</button></form>
-<button class="link unlink" data-open="cloudRemove">移除</button></div></td></tr>{% endfor %}
-</tbody></table>
-<table hidden data-list="instances"><thead><tr><th>所属账号</th><th>实例 ID</th><th>公网 IPv4</th><th>规格</th><th>运行状态</th></tr></thead><tbody>
-{% for a in accounts %}{% for id,ip,state,kind in a.rows %}<tr><td>{{a.label}}<small>{{a.uid}}</small></td><td>{{id}}</td><td>{{ip}}</td><td>{{kind}}</td><td><span class="pill {{'green' if state=='Running' else 'muted' if state=='Stopped' else 'orange'}}">{{{'Running':'运行中','Stopped':'已停止','Starting':'启动中','Stopping':'停止中'}.get(state,state)}}</span></td></tr>{% endfor %}{% endfor %}</tbody></table>
+<button class="link unlink" data-open="cloudRemove">移除</button></div></td></tr>{% endfor %}</tbody></table>
 <table hidden data-list="jobs"><thead><tr><th>北京时间</th><th>账号 UID</th><th>操作</th><th>提交结果</th></tr></thead><tbody>
 {% for uid,op,stamp,result in jobs %}<tr><td>{{stamp}}</td><td>{{uid}}</td><td>{{'导入镜像' if op=='ImportImage' else '创建实例'}}</td><td class="result">{{result}}</td></tr>{% endfor %}
 </tbody></table></div>
 <div id="cloudEmpty" hidden></div>
 <div class="line toolbar"><small id="cloudCount"></small><div class="tools"><button class="alt" id="cloudPrev">上一页</button><button class="alt" id="cloudNext">下一页</button></div></div>
 </div>
-<p class="note">刷新仅更新面板记录。「立即同步」从阿里云获取实例。提交结果不明时，请先核对 ECS 和 EIP，避免重复计费。</p>
+<p class="note">估算剩余按 200 GB 减单台探针本月用量，未计其他产品或历史实例，不代表云端余额。仅按唯一 IP 匹配，多实例不估算。计划释放不含抢占回收。刷新仅更新面板记录。「立即同步」从阿里云获取实例。提交结果不明时，请先核对 ECS 和 EIP，避免重复计费。</p>
 <dialog id="cloudAdd" aria-label="添加阿里云账号"><div class="line"><h2>添加阿里云账号</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small><p class="note">请使用具有 ecs:DescribeInstances 权限的专用 RAM 用户。验证通过后加密保存在管理端，不使用主账号密钥。</p>
 <form class="fields" method="post" action="/aliyun" autocomplete="off">
 <input type="hidden" name="csrf" value="{{csrf}}">

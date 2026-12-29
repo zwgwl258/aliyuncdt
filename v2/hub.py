@@ -829,7 +829,7 @@ async def aliyun_inventory(ak,secret,operation=None):
             batch=result['Instances']['Instance']
             for r in batch:
                 ips=r.get('PublicIpAddress',{}).get('IpAddress',[])
-                rows.append([r['InstanceId'],r.get('EipAddress',{}).get('IpAddress') or (ips[0] if ips else '—'),r['Status'],r.get('InstanceType','—')])
+                rows.append([r['InstanceId'],r.get('EipAddress',{}).get('IpAddress') or (ips[0] if ips else '—'),r['Status'],r.get('InstanceType','—'),r.get('AutoReleaseTime') or ''])
             if len(rows)>=result['TotalCount']:break
             if not batch:raise ValueError()
             page+=1
@@ -1141,7 +1141,16 @@ def make_app(root,auth,pin):
         if view=='aliyun':
             accounts=[dict(uid=u,label=l,rows=json.loads(i),stamp=t,cdt=c,checked=k) for u,l,i,t,c,k in
                 db.execute("SELECT uid,label,inventory,stamp,status,checked FROM aliyun_accounts LEFT JOIN aliyun_cdt USING(uid) ORDER BY label,uid")]
-            return html(view=view,csrf=sess[1],accounts=accounts,shared_image=get(31,''),jobs=db.execute(
+            meters={ip:(node,used) for ip,node,used in db.execute(
+                'SELECT ip,min(id),max(used) FROM nodes WHERE archived_at IS NULL GROUP BY ip HAVING count(*)=1 AND max(cycle)=?',
+                (d.month(time.time()),))}
+            allrows=[row for account in accounts for row in account['rows']]
+            seen=set()
+            for item in allrows:
+                ip=item[1]
+                if ip in seen:meters.pop(ip,None)
+                seen.add(ip)
+            return html(view=view,csrf=sess[1],meters=meters,allrows=allrows,accounts=accounts,shared_image=get(31,''),jobs=db.execute(
                 "SELECT uid,action,datetime(created,'unixepoch','+8 hours'),result FROM cloud_jobs ORDER BY rowid DESC LIMIT 20").fetchall())
         if view=='reseller':
             saved=get(10,None)
