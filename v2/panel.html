@@ -152,7 +152,31 @@
 #dnsHistory th{position:sticky;top:0;background:#eff5f8}
 #dnsHistory td,#dnsHistory th{white-space:nowrap;padding:10px}
 #dnsHistory td:last-child{white-space:normal;min-width:180px}
-</style><script src="/panel-script?v=21" defer></script></head><body>
+#ipBox{width:min(1080px,96vw);background:#f3f6f8;padding:20px;max-height:90vh}
+#ipBox .ipMetrics{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:16px 0 12px}
+#ipBox .ipMetrics button{border:1px solid #d7e3ec;background:white;border-radius:12px;color:#516b80;padding:10px 14px;text-align:left;font-size:13px;font-weight:500}
+#ipBox .ipMetrics button[aria-pressed=true]{border-color:#008574;background:#e5f7f2;color:#046457}
+.ipMetrics b{display:block;font-size:23px;color:#153248}.ipMetrics small{font-size:12px;font-weight:400}
+.ipMetrics [data-ip-tab=auto] b{color:#007866}.ipMetrics [data-ip-tab=locked] b{color:#ab5700}
+#ipBox .ipBar{display:flex;align-items:center;flex-wrap:wrap;gap:12px;font-size:13px}
+#ipBox .ipBar form{margin-left:auto;padding:0;border:0}
+#ipBox summary{cursor:pointer;color:#006c60;font-weight:600}
+#ipBox .ipList{background:white;border:1px solid #dbe6ee;border-radius:12px;overflow:hidden;margin-top:12px}
+#ipBox .ipList .ipBar{padding:12px 14px;justify-content:space-between}
+#ipLookup{width:min(290px,100%);padding:7px 10px;font-size:13px}
+#ipBox .scroll{overflow:auto;max-height:44vh}
+#ipBox [hidden]{display:none}
+#ipBox table{width:100%;min-width:850px;font-size:13px;table-layout:auto}
+#ipBox th,#ipBox td{padding:9px 12px;white-space:nowrap;width:auto}
+#ipBox th{position:sticky;top:0;background:#f3f7fa;z-index:1}
+#ipBox td details div{white-space:normal;overflow-wrap:anywhere;max-width:225px;min-width:175px;color:#496375;margin-top:8px;line-height:1.7}
+#ipBox button:not([data-ip-tab]){padding:7px 11px;font-size:13px}
+#ipEmpty{text-align:center;padding:18px}
+#ipReview{border:0;border-radius:14px;width:min(490px,94vw);color:#19364b;padding:22px;overflow-wrap:anywhere}
+#ipReview::backdrop{background:#102b3e66}#ipReview h2{margin-top:0}
+#ipReview input[type=checkbox]{width:16px;vertical-align:middle}
+@media(max-width:650px){ #ipBox .ipMetrics{grid-template-columns:1fr 1fr}#ipBox{padding:12px}}
+</style><script src="/panel-script?v=22" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -234,29 +258,39 @@
 <dialog id="ipBox" aria-labelledby="ipTitle">
 <div class="line"><h2 id="ipTitle">公网 IP 管理</h2><button type="button" class="alt" id="ipClose">关闭</button></div>
 {% if ip_denied %}<p class="red" role="alert">代理商返回 403，已暂停自动换 IP。请查看最近换址记录并核实权限，确认问题解决后再手动开启。实例同步不受此开关影响。</p>{% endif %}
-<p><b>自动换 IP {{'已开启' if automatic else '已关闭'}} · 自动候选 {{choices|length - locks|length}} 台 · 手动可操作 {{choices|length}} 台 · 已锁定 {{locks|length}} 台</b></p>
-<p>仅处理在线、IP 异常、已退解析且 NY 已停止的唯一匹配实例。旧 IP 将被释放。每轮最多 1 台，不设每日次数或固定冷却时间。到期不足或等于 24 小时跳过。两次核对旧 IP 未变不代表任务一定失败。请在平台核实失败后再解锁。解锁不立即换址，也不会解除 403 全局暂停。</p>
+<div class="ipMetrics">
+{% for key,title,value in [('all','手动可操作',choices|length),('auto','自动候选',choices|length-locks|length),('locked','已锁定',locks|length),('log','换址日志',changes|length)] %}
+<button type="button" data-ip-tab="{{key}}">{{title}}<b>{{value}} <small>{{'条' if key=='log' else '台'}}</small></b></button>
+{% endfor %}</div>
+<div class="ipBar"><span class="pill {{'green' if automatic else 'muted'}}">自动换 IP · {{'已开启' if automatic else '已关闭'}}</span>
+<details><summary>调度规则</summary><p>仅处理在线、IP 异常、已退解析、NY 已停止且唯一匹配的实例。剩余不超过 24 小时跳过。每轮最多 1 台，无每日次数或固定冷却。开启后会释放旧 IP，403 会暂停自动换址。</p></details>
 {% if not busy %}<form method="post" action="/reseller">
 <input type="hidden" name="csrf" value="{{csrf}}">
 {% if not automatic %}<label><input type="checkbox" required> 允许自动释放符合条件的旧 IP</label>{% endif %}
 <button name="action" value="{{'disable-ip' if automatic else 'enable-ip'}}">{{'关闭' if automatic else '开启'}}自动换 IP</button></form>
-{% if not paused %}{% for key,(node,old) in choices.items() %}
-{% if key in locks %}{% set lock=locks[key] %}
-<form method="post" action="/reseller">
-<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="instance" value="{{key}}">
-<input type="hidden" name="node" value="{{node}}"><input type="hidden" name="old" value="{{old}}"><input type="hidden" name="stamp" value="{{lock.stamp}}">
-<b class="orange">#{{node}} · {{old}} · 自动跳过：{{lock.reason}}</b>
-{% if lock.same %}<label><input type="checkbox" name="confirmed" value="yes" required>已核实上次换址失败，平台无进行中任务</label>
-<button name="action" value="unlock-ip">解除锁定</button>{% else %}历史实例匹配不一致，请核对。{% endif %}
-</form>{% endif %}
-<form method="post" action="/reseller" class="line">
-<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="instance" value="{{key}}">
-<input type="hidden" name="node" value="{{node}}"><input type="hidden" name="old" value="{{old}}">
-<label><input type="checkbox" required> 确认释放 #{{node}} · {{old}} · {{key}}</label>
-<button name="action" value="change-ip">更换公网 IP</button></form>
-{% endfor %}{% endif %}{% endif %}
-{% if changes %}<details><summary>最近换址记录 · {{'成功' if changes[0].new else '已解锁' if changes[0].unlocked_at else '旧 IP 未变' if changes[0].verified>=2 else '待核实'}}</summary>
-{% for c in changes %}<p>{{c.stamp_cn}} · {{c.mode}} · #{{c.node}} · {{c.instance}} · {{c.old}} → {% if c.new %}成功 · {{c.new}}{% elif c.unlocked_at %}人工确认失败 · {{c.unlock_cn}} 已解锁{% elif c.verified>=2 %}旧 IP 未变 · 自动锁定{% else %}待核实 · {{c.verified}}/2{% endif %}{% if c.reason %} · {{c.reason}}{% endif %}</p>{% endfor %}</details>{% endif %}
+{% endif %}</div>
+<div class="ipList"><div class="ipBar"><input id="ipLookup" type="search" placeholder="搜索节点、IP、实例 ID 或原因" aria-label="筛选公网 IP"><span id="ipCaption" class="note"></span></div>
+<div class="scroll" id="ipQueue"><table><thead><tr><th>节点</th><th>公网 IPv4</th><th>实例 ID</th><th>自动状态</th><th>原因</th><th>操作</th></tr></thead><tbody>
+{% for key,(node,old) in choices.items() %}{% set lock=locks.get(key) %}
+<tr data-status="{{'locked' if lock else 'auto'}}" data-node="{{node}}" data-old="{{old}}" data-instance="{{key}}" data-stamp="{{lock.stamp if lock else ''}}">
+<td><b>#{{node}}</b></td><td>{{old}}</td><td>{{key}}</td>
+<td><span class="pill {{'orange' if lock else 'green'}}">{{'已锁定' if lock else '候选'}}</span></td>
+<td>{{'实例匹配不一致' if lock and not lock.same else lock.reason if lock else '—'}}</td>
+<td>{% if busy or paused %}{{'同步中' if busy else '同步暂停'}}{% else %}
+{% if lock and lock.same %}<button type="button" class="alt" data-ip-action="unlock-ip">解除锁定</button>{% endif %}
+<button type="button" data-ip-action="change-ip">更换公网 IP</button>{% endif %}</td></tr>
+{% endfor %}</tbody></table></div>
+<div class="scroll" id="ipRecords" hidden><table><thead><tr><th>时间（北京）</th><th>节点</th><th>方式</th><th>原公网 IP</th><th>新公网 IP</th><th>结果</th><th>诊断</th></tr></thead><tbody>
+{% for c in changes %}<tr><td>{{c.stamp_cn}}</td><td><b>#{{c.node}}</b></td><td>{{c.mode}}</td><td>{{c.old}}</td><td>{{c.new or '—'}}</td>
+<td><span class="pill {{'green' if c.new else 'muted' if c.unlocked_at else 'red' if 'HTTP 403' in (c.reason or '') else 'orange'}}">{{'成功' if c.new else '失败 · 已解锁' if c.unlocked_at else 'HTTP 403' if 'HTTP 403' in (c.reason or '') else '旧 IP 未变' if c.verified>=2 else '待核实'}}</span></td>
+<td><details><summary>详情</summary><div>实例：{{c.instance}}<br>核实次数：{{c.verified}}{% if c.unlocked_at %}<br>解锁：{{c.unlock_cn}}{% endif %}<br>{{c.reason or '等待平台核对'}}</div></details></td></tr>{% endfor %}
+</tbody></table></div><p id="ipEmpty" hidden>没有匹配的记录</p></div>
+</dialog>
+<dialog id="ipReview" aria-labelledby="ipReviewTitle"><h2 id="ipReviewTitle"></h2><b id="ipReviewTarget"></b><p id="ipReviewWarning"></p>
+<form method="post" action="/reseller"><input type="hidden" name="csrf" value="{{csrf}}">
+{% for k in ['node','old','instance','stamp'] %}<input type="hidden" name="{{k}}">{% endfor %}
+<label><input type="checkbox" name="confirmed" value="yes" required> <span id="ipReviewCheck"></span></label>
+<div class="batch-actions"><button type="button" id="ipReviewCancel" class="alt">取消</button><button name="action" id="ipReviewSubmit"></button></div></form>
 </dialog>
 {% endif %}
 <dialog id="accountBox" aria-labelledby="accountTitle">

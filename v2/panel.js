@@ -330,7 +330,42 @@ if(el('ipOpen')){
   const box=el('ipBox');
   el('ipOpen').onclick=()=>box.showModal();
   el('ipClose').onclick=()=>box.close();
-  box.onclose=()=>box.querySelectorAll('form').forEach(form=>form.reset());
+  const confirmBox=el('ipReview'),form=confirmBox.querySelector('form');
+  const tabs=box.querySelectorAll('[data-ip-tab]');
+  let mode='all';
+  function filter(){
+    const log=mode==='log',q=el('ipLookup').value.trim().toLowerCase();
+    el('ipQueue').hidden=log;el('ipRecords').hidden=!log;
+    for(const tab of tabs)tab.setAttribute('aria-pressed',String(tab.dataset.ipTab===mode));
+    let count=0;
+    for(const row of el(log?'ipRecords':'ipQueue').querySelectorAll('tbody tr')){
+      row.hidden=(!log && mode!=='all' && row.dataset.status!==mode) || !row.textContent.toLowerCase().includes(q);
+      if(!row.hidden)count++;
+    }
+    el('ipEmpty').hidden=count>0;
+    el('ipCaption').textContent=(log?'最近 20 条 · 北京时间':'节点名单')+' · 匹配 '+count+' 条';
+  }
+  for(const tab of tabs)tab.onclick=()=>{mode=tab.dataset.ipTab;filter()};
+  el('ipLookup').oninput=filter;
+  for(const btn of box.querySelectorAll('[data-ip-action]'))btn.onclick=()=>{
+    const row=btn.closest('tr').dataset,unlock=btn.dataset.ipAction==='unlock-ip';
+    form.reset();
+    for(const name of ['instance','node','old','stamp'])form.elements.namedItem(name).value=row[name]||'';
+    el('ipReviewTitle').textContent=btn.textContent+' · #'+row.node;
+    el('ipReviewTarget').textContent=row.old+' · '+row.instance;
+    el('ipReviewWarning').textContent=unlock?'两次核对旧 IP 未变不能证明任务失败。解锁后可再次自动换址，不会立即提交或解除 403 暂停。':'旧 IP 将被释放，现有连接可能中断。此操作仅提交一次。';
+    el('ipReviewCheck').textContent=unlock?'已核实上次换址失败，平台无进行中任务':'确认释放当前公网 IP，且平台无进行中任务';
+    el('ipReviewSubmit').value=btn.dataset.ipAction;
+    el('ipReviewSubmit').textContent=unlock?'确认解锁':'确认更换';
+    confirmBox.showModal();
+  };
+  el('ipReviewCancel').onclick=()=>confirmBox.close();
+  box.onclose=()=>{
+    box.querySelectorAll('form').forEach(f=>f.reset());
+    box.querySelectorAll('details').forEach(d=>d.open=false);
+    el('ipLookup').value='';mode='all';filter();
+  };
+  filter();
 }
 if(el('accountOpen')){
   const box=el('accountBox');
