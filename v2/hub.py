@@ -654,6 +654,14 @@ async def cloud_network(rpc,kind,ticket,create,progress):
     return dict(VSwitchId=sid,SecurityGroupId=sg['SecurityGroupId'])
 
 def cloud_plan(form,image):
+    if form.get('action')=='image':
+        bucket=form.get('bucket','').strip()
+        obj=form.get('object','').strip()
+        if not re.fullmatch('[a-z0-9][a-z0-9-]{1,61}[a-z0-9]',bucket) or not 1<=len(obj.encode())<=1023 or obj.startswith('/') or not obj.isprintable() or '?' in obj or '://' in obj:
+            raise web.HTTPBadRequest(text='请填写香港 Bucket 和对象路径，不能填 URL')
+        return 'ImportImage',{'ImageName':'cdt-debian-'+secrets.token_hex(6),'Architecture':'x86_64',
+            'Platform':'Debian','OSType':'linux','DiskDeviceMapping.1.OSSBucket':bucket,
+            'DiskDeviceMapping.1.OSSObject':obj,'DiskDeviceMapping.1.DiskImageSize':2}
     if not image:raise web.HTTPBadRequest(text='请先设置全局共享镜像 ID')
     vsw,sg=[form.get(k,'').strip() for k in ('vsw','sg')]
     if (not re.fullmatch('m-[A-Za-z0-9]{1,80}',image) or ((vsw or sg) and
@@ -715,7 +723,7 @@ async def aliyun_inventory(ak,secret,operation=None):
                 'x-acs-date':dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
             names=';'.join(sorted(headers))
             fields=''.join(f'{k}:{headers[k]}\n' for k in sorted(headers))
-            method='POST' if action in ('RunInstances','AllocateEipAddress','AssociateEipAddress','CreateVpc','CreateVSwitch','CreateSecurityGroup') else 'GET'
+            method='POST' if action in ('RunInstances','ImportImage','AllocateEipAddress','AssociateEipAddress','CreateVpc','CreateVSwitch','CreateSecurityGroup') else 'GET'
             canonical='\n'.join([method,'/',query,fields,names,sha('')])
             msg='ACS3-HMAC-SHA256\n'+sha(canonical)
             sig=hmac.new(secret.encode(),msg.encode(),hashlib.sha256).hexdigest()
@@ -723,7 +731,7 @@ async def aliyun_inventory(ak,secret,operation=None):
             resp=await client.request(method,'https://'+host+'/'+('?' + query if query else ''),headers=headers)
             if resp.status_code!=200:
                 code=str(resp.json().get('Code',''))
-                if params.get('DryRun')=='true' and code=='DryRunOperation' and resp.status_code==400:return {}
+                if params.get('DryRun')=='true' and (code=='DryRunOperation' or (action=='ImportImage' and code=='DRYRUN.SUCCESS')) and resp.status_code==400:return {}
                 if not re.fullmatch('[A-Za-z0-9_.-]{1,100}',code):code='Unknown'
                 raise web.HTTPBadGateway(text=f'{action} · HTTP {resp.status_code} · {code}')
             return resp.json()
@@ -1151,8 +1159,7 @@ def make_app(root,auth,pin):
                     raise web.HTTPBadRequest(text='请填写有效的香港共享镜像 ID（m- 开头）')
                 put(31,image)
                 raise web.HTTPSeeOther('/?view=aliyun')
-            if action=='image':raise web.HTTPBadRequest(text='请刷新页面并使用全局共享镜像')
-            if action in ('sync','launch','execute'):
+            if action in ('sync','image','launch','execute'):
                 row=db.execute('SELECT encrypted FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone()
                 if not row:raise web.HTTPNotFound()
                 ak,secret=reseller.credentials(cloud_key,token=row[0])
@@ -1166,7 +1173,7 @@ def make_app(root,auth,pin):
                         if not plan or plan[1:4]!=(uid,sess[1],row[0]) or form.get('confirm')!='yes':
                             raise web.HTTPConflict(text='确认无效或已过期，请重新预检')
                         op,params,public,probe=plans.pop(ticket)[4:]
-                        if params['ImageId']!=get(31,''):
+                        if op=='RunInstances' and params['ImageId']!=get(31,''):
                             raise web.HTTPConflict(text='全局镜像已更新，请重新预检')
                         if public and form.get('network')!='yes':
                             raise web.HTTPBadRequest(text='请重新预检并确认公网资源费用')
@@ -1191,7 +1198,9 @@ def make_app(root,auth,pin):
                         if check:
                             plans[ticket]=(now+300,uid,sess[1],row[0],op,params,public,probe)
                             return html(view='cloudConfirm',probe=probe,deferred=data.get('deferred'),csrf=sess[1],uid=uid,op=op,params=params,ticket=ticket,public=public)
-                        result=data['InstanceIdSets']['InstanceIdSet'][0]
+                        if op=='ImportImage':
+                            result=data['ImageId']+' · 任务 '+data.get('TaskId','—')+' · 请在 ECS 控制台确认导入结果'
+                        else:result=data['InstanceIdSets']['InstanceIdSet'][0]
                         if public:
                             bindings[uid]=asyncio.create_task(bind_job(uid,row[0],result,ticket))
                         result='已提交 · '+result
