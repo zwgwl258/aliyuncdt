@@ -302,6 +302,15 @@
 <textarea id="cmd" readonly>{{cmd}}</textarea>
 <p class="note">命令含一次性口令，请勿分享。接入成功后原凭据失效；本月已退出的节点仍受流量保护。</p>
 <button id="copy">复制恢复命令</button>　<a href="/?view=reseller">返回代理商</a></section>
+{% elif view=='cloudBill' %}
+<div id="cloud"><section class="box"><div class="line"><h1>CDT · 当月账单核验</h1><a href="/?view=aliyun">返回账号</a></div>
+<p>UID {{uid}} · {{cycle}} · 查询时间 {{stamp}}（北京）</p>
+<p>CDT：{{'本月有账单' if rows else '未查到账单'}}　公网：{{'有计费记录' if public else '未知'}}　普通 EIP：{{'有出网记录' if eip else '未知'}}</p>
+<h2>已识别公网用量：{{'%.3f GB'|format(total) if total is not none else '未知'}}</h2>
+<p class="note">仅汇总可识别的 GB 公网账单项，可能包含不同地域和线路，不代表香港免费额度消耗。账单有延迟，不能确认实时开通状态或剩余额度。CDT 2.0 的 internet_traffic 可能合并多个产品。</p>
+<div class="scroll"><table><thead><tr><th>计费项代码</th><th>地域</th><th>账单用量</th></tr></thead><tbody>
+{% for code,region,unit,qty in rows %}<tr><td>{{code}}</td><td>{{region}}</td><td>{{qty if qty is not none else '—'}} {{unit}}</td></tr>{% else %}<tr><td colspan="3">本月暂无 CDT 明细，不能据此判定未开通。</td></tr>{% endfor %}
+</tbody></table></div></section></div>
 {% elif view=='cloudConfirm' %}
 <div id="cloud"><section class="box"><h1>确认创建 1 台抢占式 ECS</h1>
 <p>账号 {{uid}} · 中国香港 · 2 GiB · {{ "网络待创建，ECS 预检将在网络就绪后执行" if deferred else "预检通过" }}，5 分钟内有效。预检不保证实际库存或创建成功。</p>
@@ -329,7 +338,7 @@
 <table data-list="accounts"><thead><tr><th>账号备注</th><th>账号 UID</th><th>实例数</th><th>EIP · CDT（人工确认）</th><th>上次同步（北京时间）</th><th>操作</th></tr></thead><tbody>
 {% for a in accounts %}<tr data-uid="{{a.uid}}"><td><b>{{a.label}}</b></td><td>{{a.uid}}</td><td><button class="link" data-instances="{{a.uid}}">{{a.rows|length}} 台</button></td><td><span class="pill {{'green' if a.cdt=='yes' else 'red' if a.cdt=='no' else 'gray'}}">{{'已接入' if a.cdt=='yes' else '未接入' if a.cdt=='no' else '待确认'}}</span> <button class="link" data-open="cloudCdt">确认 CDT</button>{% if a.checked %}<br><small>{{a.checked}} 北京时间</small>{% endif %}</td><td>{{a.stamp}}</td>
 <td><div class="tools"><button data-open="cloudLaunch" {% if not shared_image %}disabled title="请先设置全局共享镜像"{% endif %}>创建实例</button>
-<form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><button class="alt" name="action" value="sync">立即同步</button></form>
+<form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><button class="alt" name="action" value="sync">立即同步</button> <button name="action" value="bill">查询 CDT</button></form>
 <button class="link unlink" data-open="cloudRemove">移除</button></div></td></tr>{% endfor %}
 </tbody></table>
 <table hidden data-list="instances"><thead><tr><th>所属账号</th><th>实例 ID</th><th>公网 IPv4</th><th>规格</th><th>运行状态</th></tr></thead><tbody>

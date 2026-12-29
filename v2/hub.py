@@ -701,13 +701,44 @@ async def attach_public_ip(rpc,instance,ticket,progress):
     bound=await wait_for_state('InUse')
     return str(ipaddress.IPv4Address(bound['IpAddress']))
 
+async def cdt_bill(rpc,uid,cycle):
+    from decimal import Decimal
+    params=dict(BillingCycle=cycle,ProductCode='cdt',BillOwnerId=uid,IsBillingItem='true',
+                IsHideZeroCharge='false',Granularity='MONTHLY',MaxResults=300)
+    internet={'internet_traffic','ecs_out_bytes','eip_out_bytes','clb_out_bytes','cbwp_out_bytes','ipv6_out_bytes'}
+    groups={}
+    seen=set()
+    while True:
+        reply=await rpc('business','2017-12-14','DescribeInstanceBill',**params)
+        if str(reply.get('Success')).lower()!='true':
+            code=str(reply.get('Code',''))
+            raise web.HTTPUnprocessableEntity(text='账单查询失败：'+(code if re.fullmatch('[a-zA-Z0-9_.-]{1,80}',code) else '未知错误'))
+        data=reply['Data']
+        for r in data['Items']:
+            if str(r.get('OwnerID') or uid)!=uid or r.get('ProductCode')!='cdt':continue
+            key=(r.get('BillingItemCode') or '未知',r.get('Region') or '未区分',r.get('UsageUnit') or '—')
+            raw=str(r.get('Usage',''))
+            prev=groups.get(key,Decimal(0))
+            groups[key]=prev+Decimal(raw) if prev is not None and re.fullmatch(r'[0-9]+(?:[.][0-9]+)?',raw) else None
+        token=data.get('NextToken')
+        if not token:break
+        if token in seen:raise web.HTTPUnprocessableEntity(text='账单分页异常，未展示不完整数据')
+        seen.add(token)
+        params['NextToken']=token
+    rows=[(code,region,unit,qty) for (code,region,unit),qty in sorted(groups.items())]
+    public=[qty for code,_,unit,qty in rows if code.lower() in internet and unit.upper()=='GB']
+    return dict(rows=rows,public=any(k[0].lower() in internet for k in groups),
+                eip=any(k[0].lower()=='eip_out_bytes' for k in groups),
+                total=sum(public) if public and None not in public else None)
+
+
 async def aliyun_inventory(ak,secret,operation=None):
     import httpx
     from urllib.parse import urlencode,quote
     region='cn-hongkong'
     async with httpx.AsyncClient(trust_env=False,timeout=12) as client:
         async def rpc(service,version,action,**params):
-            host=f'{service}.{region}.aliyuncs.com'
+            host='business.ap-southeast-1.aliyuncs.com' if service=='business' else f'{service}.{region}.aliyuncs.com'
             query=urlencode(sorted(params.items()),quote_via=quote)
             sha=lambda v:hashlib.sha256(v.encode()).hexdigest()
             headers={'host':host,'x-acs-action':action,'x-acs-version':version,
@@ -737,6 +768,7 @@ async def aliyun_inventory(ak,secret,operation=None):
         if operation:
             uid,action,params=operation
             if str(who['AccountId'])!=uid:raise web.HTTPForbidden()
+            if action=='bill':return await cdt_bill(rpc,uid,params)
             if action=='attach':
                 return await attach_public_ip(rpc,*params)
             if action=='deploy':
@@ -1169,10 +1201,21 @@ def make_app(root,auth,pin):
                 put(31,image)
                 raise web.HTTPSeeOther('/?view=aliyun')
             if action=='image':raise web.HTTPBadRequest(text='请刷新页面并使用全局共享镜像')
-            if action in ('sync','launch','execute'):
+            if action in ('sync','launch','execute','bill'):
                 row=db.execute('SELECT encrypted FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone()
                 if not row:raise web.HTTPNotFound()
                 ak,secret=reseller.credentials(cloud_key,token=row[0])
+                if action=='bill':
+                    now=dt.datetime.now(d.TZ)
+                    cycle=now.strftime('%Y-%m')
+                    try:
+                        bill=await asyncio.wait_for(aliyun_inventory(ak,secret,(uid,'bill',cycle)),45)
+                    except web.HTTPBadGateway as exc:
+                        raise web.HTTPUnprocessableEntity(text=exc.text+' · 请检查 bssapi:DescribeInstanceBill 权限') from None
+                    except web.HTTPException:raise
+                    except Exception as exc:
+                        raise web.HTTPUnprocessableEntity(text='账单查询未完成 · '+type(exc).__name__) from None
+                    return html(view='cloudBill',csrf=sess[1],uid=uid,cycle=cycle,stamp=now.strftime('%m-%d %H:%M'),**bill)
                 if action!='sync':
                     now=int(time.time())
                     for k in list(plans):

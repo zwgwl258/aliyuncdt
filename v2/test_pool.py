@@ -889,6 +889,16 @@ async def relink_test(root):
                 assert (await cloud(action='sync',uid='123')).status==303
                 page=await (await client.get('/?view=aliyun',headers=login)).text()
                 assert 'i-demo' in page and 'demoSecret' not in page
+                assert '查询 CDT' in page
+                def item(code,qty):
+                    return dict(ProductCode='cdt',BillingItemCode=code,Usage=qty,UsageUnit='GB')
+                import httpx
+                with patch.object(hub,'aliyun_inventory',new=real_inventory), patch.object(httpx.AsyncClient,'request',side_effect=[
+                        httpx.Response(200,json=dict(IdentityType='RAMUser',AccountId='123')),
+                        httpx.Response(200,json=dict(Success=True,Data=dict(Items=[item('Eip_Out_Bytes','2.1')],NextToken='more'))),
+                        httpx.Response(200,json=dict(Success=True,Data=dict(Items=[item('internet_traffic','3'),item('inter_region_traffic','8')])))] ) as calls:
+                    result=await (await cloud(action='bill',uid='123')).text()
+                    assert '5.100 GB' in result and '有出网记录' in result and 'NextToken=more' in calls.call_args.args[1]
                 assert '确认 CDT' in page and '待确认' in page
                 assert (await cloud(action='confirm_cdt',uid='999',status='yes')).status==404
                 assert (await cloud(action='confirm_cdt',uid='123',status='bad')).status==400
