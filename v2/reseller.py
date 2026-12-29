@@ -72,6 +72,10 @@ async def inventory(account,password,jar=None,reconcile=None):
         jar.cdt_identity=expected
         return await read_pages(session,reconcile)
 
+def field(item,*names):
+    return next((item[k] for k in names if item.get(k) not in (None,'','-','—')),None)
+
+
 async def read_pages(session,reconcile=None):
     regions={}
     meters={}
@@ -80,26 +84,37 @@ async def read_pages(session,reconcile=None):
     while True:
         data=await request(session,'GET','/api/instances',params={
             'page':page,'sort_column':'created_at','sort_order':'desc'})
+        if not isinstance(data,dict):raise SyncError('实例列表缺少分页信息。')
+        items=field(data,'items','list','instances')
         if page==1:
-            total,pages=data['total'],data['pages']
+            total,pages=data.get('total'),data.get('pages')
             if not (type(total) is int and type(pages) is int and 0<=total<=10000 and
                     (1<=pages<=total if total else pages in (0,1))):
                 raise SyncError('实例总数或分页信息不符合预期。')
-        if (data['page']!=page or data['total']!=total or data['pages']!=pages or
-                not isinstance(data['items'],list) or (total and not data['items'])):
+        if (data.get('page')!=page or data.get('total')!=total or data.get('pages')!=pages or
+                not isinstance(items,list) or (total and not items)):
             raise SyncError('同步期间分页发生变化，请重新同步。')
-        for item in data['items']:
-            key=item['instance_id']
-            if not re.fullmatch('i-[a-zA-Z0-9]{1,100}',key) or key in rows:
+        for item in items:
+            if not isinstance(item,dict):raise SyncError('实例记录格式异常。')
+            key=field(item,'instance_id','ecs_id')
+            if not key:
+                key=next((v for v in (item.get('id'),item.get('uuid')) if isinstance(v,str) and v.startswith('i-')),None)
+            if not isinstance(key,str) or not re.fullmatch('i-[a-zA-Z0-9]{1,100}',key) or key in rows:
                 raise SyncError('实例 ID 无效或重复，请重新同步。')
-            regions[key]=item.get('region')
+            regions[key]=field(item,'region','region_id','zone_region')
             try:
                 used,quota=float(item['traffic_used']),float(item['traffic_total'])
                 if (0<=used<1e9 and 0<quota<1e9 and type(item['traffic_used']) is not bool
                         and type(item['traffic_total']) is not bool):
                     meters[key]=(used,quota,item.get('traffic_exceeded') is False)
             except (KeyError,ValueError,TypeError,OverflowError):pass
-            ip=item['public_ip']
+            ip=field(item,'public_ip','eip','public_ip_address')
+            if ip is None:
+                fallback=item.get('ip')
+                if isinstance(fallback,str) and fallback not in ('','-','—'):
+                    addr=ipaddress.ip_address(fallback)
+                    if addr.is_global and not addr.is_multicast:ip=fallback
+            if ip and not isinstance(ip,str):raise SyncError('公网 IP 类型无效。')
             ip=str(ipaddress.ip_address(ip)) if ip and ip not in ('-','—') else ''
             state=item['status']
             if not isinstance(state,str) or len(state)>40:raise SyncError('实例状态格式异常。')
@@ -163,17 +178,39 @@ def response_info(response):
             break
     return info
 
+async def confirm_target(session,key,region,old):
+    fresh={}
+    async def capture(_,rows,regions,meters):
+        fresh.update(regions)
+    try:
+        rows=await asyncio.wait_for(read_pages(session,capture),25)
+    except (SyncError,asyncio.TimeoutError,aiohttp.ClientError,ValueError,TypeError,KeyError,AttributeError):
+        return False
+    return (fresh.get(key)==region and sum(row[1]==old for row in rows)==1
+            and any(row[:3]==[key,old,'运行中'] for row in rows))
+
+
 async def verify_change(session,key,old,expected):
     try:
-        rows=await asyncio.wait_for(read_pages(session),25)
-        ip=next((r[1] for r in rows if r[0]==key),'')
-        if not ip:return '','列表未找到公网 IP'
-        if ip==old:return '','列表仍为旧 IP'
+        # Only poll after an acknowledged change. Never resubmit the write.
+        attempts=6 if expected else 1
+        loop=asyncio.get_running_loop()
+        deadline=loop.time()+(60 if expected else 25)
+        for attempt in range(1,attempts+1):
+            if expected:await asyncio.sleep(3)
+            remaining=deadline-loop.time()
+            if remaining<=0:raise asyncio.TimeoutError
+            rows=await asyncio.wait_for(read_pages(session),min(25,remaining))
+            ip=next((r[1] for r in rows if r[0]==key),'')
+            if ip and ip!=old:break
+        else:
+            reason='列表仍为旧 IP' if ip else '列表未找到公网 IP'
+            return '',reason+(f' · 已核对 {attempts} 次' if expected else '')
         if expected and ip!=expected:return '','列表与换址响应不一致'
         addr=ipaddress.IPv4Address(ip)
         if not addr.is_global or addr.is_multicast or sum(r[1]==ip for r in rows)!=1:
             return '','公网 IP 无效或冲突'
-        return ip,'平台列表已核实'
+        return ip,'平台列表已核实'+(f' · 第 {attempt} 次' if expected else '')
     except (SyncError,asyncio.TimeoutError,aiohttp.ClientError,ValueError,TypeError,KeyError,AttributeError) as exc:
         return '','核对失败 · '+type(exc).__name__
 

@@ -372,6 +372,12 @@ async def replace_ip(db,session,rows,regions,target,now):
             print(reason,flush=True)
             if target:return reason
             continue
+        check_started=time.monotonic()
+        if not await reseller.confirm_target(session,key,region,old):
+            return '换址前复核失败：实例、地域、旧 IP 或运行状态未能确认，未提交。'
+        now+=int(time.monotonic()-check_started)
+        if change_candidates(db,rows,now,manual=bool(target)).get(key)!=(node,old):
+            return '节点资格已变化，未提交。'
         with db:
             db.execute('INSERT INTO ip_changes(stamp,node,instance,old,new,mode) VALUES(?,?,?,?,?,?)',
                        (now,node,key,old,'','手动' if target else '自动'))

@@ -1,5 +1,5 @@
 import asyncio, re, time, tempfile
-from unittest.mock import patch
+from unittest.mock import patch,AsyncMock
 from pathlib import Path
 from aiohttp.test_utils import TestServer, TestClient
 import dispatch as d
@@ -491,7 +491,7 @@ async def change_test():
         return web.json_response(dict(code=200,ip_address='8.8.8.8'))
     async def verify(req):
         checks.append(req.method)
-        item=dict(instance_id='i-demo',public_ip='8.8.8.8',status='Running')
+        item=dict(ecs_id='i-demo',region_id='cn-test',eip=old if len(checks)%2 or denial else '8.8.8.8',status='Running')
         return web.json_response(dict(code=200,data=dict(page=1,pages=1,total=1,items=[item])))
     app=web.Application()
     app.router.add_post('/api/ecs/change_ip',change)
@@ -505,6 +505,18 @@ async def change_test():
                 result=await hub.replace_ip(db,session,rows,{'i-demo':bad},('i-demo',168,old),now)
                 assert 'region' in result and '未提交' in result
             assert not calls and not db.execute('SELECT 1 FROM ip_changes').fetchone()
+            for alias in ('list','instances'):
+                data=dict(page=1,pages=1,total=1)
+                data[alias]=[dict(id=25195,uuid='i-demo',zone_region='cn-test',public_ip_address=old,status='Running')]
+                with patch.object(hub.reseller,'request',return_value=data):
+                    assert await hub.reseller.confirm_target(session,'i-demo','cn-test',old)
+                    assert not await hub.reseller.confirm_target(session,'i-demo','other',old)
+                    assert not await hub.reseller.confirm_target(session,'i-demo','cn-test','8.8.4.4')
+                    data[alias][0].pop('uuid')
+                    assert not await hub.reseller.confirm_target(session,'i-demo','cn-test',old)
+            with patch.object(hub.reseller,'confirm_target',return_value=False):
+                assert '未提交' in await hub.replace_ip(*args,('i-demo',168,old),now)
+            assert not calls and not db.execute('SELECT 1 FROM ip_changes').fetchone()
             for key,ip in [('25195',old),('i-demo','127.0.0.1')]:
                 try:hub.reseller.check_change_fields(key,'cn-hongkong',ip)
                 except ValueError:pass
@@ -515,7 +527,7 @@ async def change_test():
             await hub.replace_ip(*args,None,now)
             assert calls==[dict(instance_id='i-demo',region='cn-test',eip=old)]
             assert db.execute('SELECT used FROM nodes').fetchone()[0]==123
-            assert checks==['GET']
+            assert checks==['GET','GET']
             note=db.execute('SELECT reason FROM ip_changes').fetchone()[0]
             assert '秒' in note and '平台列表已核实' in note
             assert 'region=cn-test' in note and 'eip=47.*.*.201' in note and old not in note
@@ -527,14 +539,23 @@ async def change_test():
             assert hub.reseller.change_error({'code':403,'detail':None})=='平台错误码 403'
             with patch.object(hub.reseller,'read_pages',side_effect=asyncio.TimeoutError):
                 assert not (await hub.reseller.verify_change(session,'i-demo',old,''))[0]
-            with patch.object(hub.reseller,'read_pages',return_value=rows):
-                assert not (await hub.reseller.verify_change(session,'i-demo',old,'8.8.8.8'))[0]
+            with patch.object(asyncio,'sleep',new_callable=AsyncMock) as sleep:
+                with patch.object(hub.reseller,'read_pages',return_value=rows) as read:
+                    ip,note=await hub.reseller.verify_change(session,'i-demo',old,'8.8.8.8')
+                    assert not ip and read.await_count==6 and '6 次' in note
+                    assert [c.args for c in sleep.await_args_list]==[(3,)]*6
+                with patch.object(hub.reseller,'read_pages',side_effect=[rows,[['i-demo','']],[['i-demo','8.8.8.8']]]) as read:
+                    ip,note=await hub.reseller.verify_change(session,'i-demo',old,'8.8.8.8')
+                    assert ip=='8.8.8.8' and read.await_count==3 and '第 3 次' in note
+                with patch.object(hub.reseller,'read_pages',return_value=rows) as read:
+                    assert not (await hub.reseller.verify_change(session,'i-demo',old,''))[0]
+                    assert read.await_count==1
             assert len(calls)==1
             with patch.object(session,'post',side_effect=asyncio.TimeoutError) as post:
                 db.execute('DELETE FROM ip_changes')
                 assert not await hub.replace_ip(*args,('i-demo',168,old),now)
                 assert post.call_count==1 and post.call_args.kwargs['timeout'].total==120
-                assert checks==['GET','GET'] and rows[0][1]=='8.8.8.8'
+                assert checks==['GET']*4 and rows[0][1]=='8.8.8.8'
                 rows[0][1]=old
             for denial in (1,2,3):
                 db.execute('DELETE FROM ip_changes')
