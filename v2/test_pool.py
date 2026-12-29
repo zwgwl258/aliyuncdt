@@ -881,6 +881,7 @@ async def relink_test(root):
             async def cloud(**params):
                 return await client.post('/aliyun',headers=login,data=dict(csrf=csrf,**params),allow_redirects=False)
             assert (await client.get('/?view=aliyun',headers=login)).status==200
+            real_inventory=hub.aliyun_inventory
             with patch.object(hub,'aliyun_inventory',return_value=('123',[['i-demo',ip,'Running','small']])):
                 args=dict(action='add',label='test',ak='dummykey',secret='demoSecret')
                 assert (await cloud(**args)).status==303
@@ -888,6 +889,13 @@ async def relink_test(root):
                 assert (await cloud(action='sync',uid='123')).status==303
                 page=await (await client.get('/?view=aliyun',headers=login)).text()
                 assert 'i-demo' in page and 'demoSecret' not in page
+                import httpx
+                with patch.object(hub,'aliyun_inventory',new=real_inventory), patch.object(httpx.AsyncClient,'request',side_effect=[
+                        httpx.Response(200,json=dict(IdentityType='RAMUser',AccountId='123')),
+                        httpx.Response(403,json=dict(Code='InvalidOSS.NotAuthorized',RequestId='test-123',Message='private-value'))]):
+                    failure=await cloud(action='image',uid='123',bucket='test-oss',object='debian.qcow2')
+                    detail=await failure.text()
+                    assert failure.status==422 and 'InvalidOSS.NotAuthorized' in detail and 'test-123' in detail and 'private-value' not in detail
                 with patch.object(hub,'aliyun_inventory',return_value={}) as api:
                     assert 'OSS 试导入' in page and '全局镜像设置' in page
                     assert (await cloud(action='image',uid='123')).status==400

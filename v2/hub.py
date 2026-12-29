@@ -730,10 +730,15 @@ async def aliyun_inventory(ak,secret,operation=None):
             headers['Authorization']=f'ACS3-HMAC-SHA256 Credential={ak},SignedHeaders={names},Signature={sig}'
             resp=await client.request(method,'https://'+host+'/'+('?' + query if query else ''),headers=headers)
             if resp.status_code!=200:
-                code=str(resp.json().get('Code',''))
+                try:error=resp.json()
+                except ValueError:error={}
+                if not isinstance(error,dict):error={}
+                code=str(error.get('Code',''))
+                rid=str(error.get('RequestId') or resp.headers.get('x-acs-request-id',''))
+                if not re.fullmatch('[a-zA-Z0-9-]{1,80}',rid):rid='—'
                 if params.get('DryRun')=='true' and (code=='DryRunOperation' or (action=='ImportImage' and code=='DRYRUN.SUCCESS')) and resp.status_code==400:return {}
                 if not re.fullmatch('[A-Za-z0-9_.-]{1,100}',code):code='Unknown'
-                raise web.HTTPBadGateway(text=f'{action} · HTTP {resp.status_code} · {code}')
+                raise web.HTTPBadGateway(text=f'{action} · HTTP {resp.status_code} · {code} · RequestId {rid}')
             return resp.json()
         who=await rpc('sts','2015-04-01','GetCallerIdentity')
         if who.get('IdentityType')!='RAMUser':raise web.HTTPBadRequest(text='请使用专用 RAM 用户，不接受主账号密钥')
@@ -1205,10 +1210,16 @@ def make_app(root,auth,pin):
                             bindings[uid]=asyncio.create_task(bind_job(uid,row[0],result,ticket))
                         result='已提交 · '+result
                     except web.HTTPException as exc:
+                        if check and isinstance(exc,web.HTTPBadGateway):
+                            print('阿里云预检失败',uid,exc.text,flush=True)
+                            raise web.HTTPUnprocessableEntity(text='预检失败：'+exc.text) from None
                         if check:raise
                         result='请核对 · '+exc.text
-                    except Exception:
-                        if check:raise web.HTTPBadGateway(text='预检未完成，请检查网络及授权') from None
+                    except Exception as exc:
+                        if check:
+                            detail=f'{op} 预检未完成 · {type(exc).__name__}'
+                            print('阿里云预检失败',uid,detail,flush=True)
+                            raise web.HTTPUnprocessableEntity(text=detail) from None
                         result='结果未知，请在云控制台核对，勿重复提交'
                     db.execute('UPDATE cloud_jobs SET result=? WHERE ticket=?',(result,ticket))
                     raise web.HTTPSeeOther('/?view=aliyun')
