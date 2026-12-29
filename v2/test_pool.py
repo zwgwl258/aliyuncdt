@@ -859,6 +859,27 @@ async def eip_test():
 
 async def relink_test(root):
     await eip_test()
+    r=dict(ecs='i-test',alloc='eip-test',ip='192.0.2.1',born=10,stopped=60,report=50,deleting=0)
+    assert not hub.auto_due(r,{})
+    assert hub.auto_due(r,dict(timer=True,hours=1,traffic=True,delay=5))==360
+    calls=[]
+    machines=[dict(InstanceId=r['ecs'],InstanceChargeType='PostPaid',SpotStrategy='SpotAsPriceGo',Status='Stopped')]
+    address=dict(AllocationId=r['alloc'],IpAddress=r['ip'],InstanceId='other',Status='InUse')
+    async def fake_rpc(s,v,a,**kw):
+        if a=='DescribeInstances':return dict(Instances=dict(Instance=machines),TotalCount=len(machines))
+        if a=='DescribeEipAddresses':return dict(EipAddresses=dict(EipAddress=[address]))
+        calls.append(a)
+    await hub.recycle(fake_rpc,r,lambda _:True)
+    assert not calls
+    address['InstanceId']=r['ecs']
+    await hub.recycle(fake_rpc,r,lambda _:False)
+    assert not calls
+    await hub.recycle(fake_rpc,r,lambda _:True)
+    machines.clear()
+    r['deleting']=1
+    address.update(Status='Available',InstanceId='')
+    await hub.recycle(fake_rpc,r,lambda _:True)
+    assert calls==['DeleteInstance','ReleaseEipAddress']
     import json
     root.mkdir()
     auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
@@ -881,6 +902,10 @@ async def relink_test(root):
             async def cloud(**params):
                 return await client.post('/aliyun',headers=login,data=dict(csrf=csrf,**params),allow_redirects=False)
             assert (await client.get('/?view=aliyun',headers=login)).status==200
+            assert (await cloud(action='policy',hours='0',delay='30',daily='5')).status==400
+            assert (await cloud(action='policy',hours='24',delay='30',daily='5')).status==303
+            saved=json.loads(db.execute('SELECT data FROM settings WHERE id=32').fetchone()[0])
+            assert not any(saved[k] for k in ('timer','traffic','create'))
             real_inventory=hub.aliyun_inventory
             with patch.object(hub,'aliyun_inventory',return_value=('123',[['i-demo',ip,'Running','small']])):
                 args=dict(action='add',label='test',ak='dummykey',secret='demoSecret')

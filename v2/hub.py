@@ -752,6 +752,40 @@ async def cdt_bill(rpc,uid,cycle):
                 total=sum(public) if public and None not in public else None)
 
 
+def auto_due(r,c):
+    times=[]
+    if c.get('timer'):times.append(r['born']+3600*c['hours'])
+    if c.get('traffic') and r['stopped']:times.append(r['stopped']+60*c['delay'])
+    return min(times,default=0)
+
+async def recycle(rpc,r,allowed):
+    ecs,alloc=r['ecs'],r['alloc']
+    async def call(action,**kw):
+        svc,ver=('vpc','2016-04-28') if 'Eip' in action else ('ecs','2014-05-26')
+        return await rpc(svc,ver,action,RegionId='cn-hongkong',**kw)
+    data=await call('DescribeInstances',InstanceIds=json.dumps([ecs]))
+    machines=data['Instances']['Instance']
+    if len(machines)!=data['TotalCount'] or len(machines)>1:return '实例查询异常'
+    ips=(await call('DescribeEipAddresses',AllocationId=alloc))['EipAddresses']['EipAddress']
+    if not ips and not machines and r['deleting']:return '已释放'
+    if len(ips)!=1 or ips[0]['AllocationId']!=alloc or ips[0]['IpAddress']!=r['ip']:return '请核实 EIP'
+    ip=ips[0]
+    if machines:
+        m=machines[0]
+        if (m['InstanceId']!=ecs or m.get('InstanceChargeType')!='PostPaid' or m.get('SpotStrategy')!='SpotAsPriceGo'
+                or ip.get('InstanceId')!=ecs or ip['Status']!='InUse'):return '资源绑定不符'
+        if m['Status']=='Running':
+            if r['stopped']:return '运行中，核对关机'
+            if allowed('stop'):await call('StopInstance',InstanceId=ecs,ForceStop='false')
+            return '等待停机'
+        if m['Status']!='Stopped':return '等待状态稳定'
+        if allowed('delete'):await call('DeleteInstance',InstanceId=ecs,Force='false')
+        return '已停止'
+    if not r['deleting']:return '实例缺失，请核实'
+    if ip.get('InstanceId') or ip['Status']!='Available':return '等待 EIP 解绑'
+    if allowed('release'):await call('ReleaseEipAddress',AllocationId=alloc)
+    return '核实 EIP 释放'
+
 async def aliyun_inventory(ak,secret,operation=None):
     import httpx
     from urllib.parse import urlencode,quote
@@ -766,7 +800,7 @@ async def aliyun_inventory(ak,secret,operation=None):
                 'x-acs-date':dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
             names=';'.join(sorted(headers))
             fields=''.join(f'{k}:{headers[k]}\n' for k in sorted(headers))
-            method='POST' if action in ('RunInstances','AllocateEipAddress','AssociateEipAddress','CreateVpc','CreateVSwitch','CreateSecurityGroup') else 'GET'
+            method='POST' if action in ('StopInstance','DeleteInstance','ReleaseEipAddress','RunInstances','AllocateEipAddress','AssociateEipAddress','CreateVpc','CreateVSwitch','CreateSecurityGroup') else 'GET'
             canonical='\n'.join([method,'/',query,fields,names,sha('')])
             msg='ACS3-HMAC-SHA256\n'+sha(canonical)
             sig=hmac.new(secret.encode(),msg.encode(),hashlib.sha256).hexdigest()
@@ -800,6 +834,7 @@ async def aliyun_inventory(ak,secret,operation=None):
                     except web.HTTPException as exc:report[name+'_error']=exc.text
                     except Exception as exc:report[name+'_error']=type(exc).__name__
                 return report
+            if action=='cleanup':return await recycle(rpc,*params)
             if action=='attach':
                 return await attach_public_ip(rpc,*params)
             if action=='deploy':
@@ -1010,6 +1045,92 @@ def make_app(root,auth,pin):
     bindings={}
     submitting=set()
     enrollments={}
+    db.execute("""CREATE TABLE IF NOT EXISTS cloud_auto(uid TEXT PRIMARY KEY,enabled INTEGER DEFAULT 0,
+        ticket TEXT DEFAULT '',ecs TEXT,alloc TEXT,ip TEXT,node INTEGER,born INTEGER,report INTEGER DEFAULT 0,
+        stopped INTEGER DEFAULT 0,deleting INTEGER DEFAULT 0,note TEXT DEFAULT '')""")
+    defaults=dict(create=False,timer=False,traffic=False,hours=24,delay=30,daily=5)
+    def managed(uid):
+        return db.execute('SELECT * FROM cloud_auto WHERE uid=?',(uid,)).fetchone()
+    def shortage(now):
+        cfg=get(2,{})
+        if time.monotonic()<recovery_until or last['msg']!='巡检运行中' or now-last['at']>45 or bindings or submitting:return False
+        if db.execute("SELECT 1 FROM nodes WHERE phase IN ('adding','removing') OR (phase='live' AND failures>0)").fetchone():return False
+        return any(not g.get('paused') and len(d.pool(db,g['sub']))<g['limit'] and
+            not d.candidates(db,now,d.month(now),bool(get(3,{}).get('enabled')),1,g['sub']) for g in d.groups(cfg))
+    async def inspect_auto(r,c,ak,secret):
+        uid=r['uid']
+        now=int(time.time())
+        due=auto_due(r,c)
+        drain=bool(due and now>=due-900)
+        db.execute('UPDATE nodes SET cloud_drain=? WHERE id=? AND ip=?',(int(drain),r['node'],r['ip']))
+        if not drain and not (r['report'] and c['traffic'] and not r['stopped']):return
+        def ready():
+            return db.execute("""SELECT 1 FROM nodes WHERE id=? AND ip=? AND phase='waiting' AND cloud_drain=1
+                AND NOT failures AND rid IS NULL AND alias_id IS NULL AND old_ip IS NULL AND ny_until<=?""",
+                (r['node'],r['ip'],now)).fetchone()
+        async with gate:
+            clear=False
+            cfg=get(2,{})
+            if drain and now>=due and ready() and cfg:
+                clear=True
+                for g in d.groups(cfg):
+                    records=await asyncio.to_thread(d.snapshot,g)
+                    if any(x['Value']==r['ip'] for x in records.values()):clear=False
+            def allowed(step):
+                if not clear or not ready() or get(32,defaults)!=c or get(2,{})!=cfg:return False
+                if step=='stop' and not c['timer']:return False
+                if step=='delete':db.execute('UPDATE cloud_auto SET deleting=1 WHERE uid=?',(uid,))
+                return True
+            msg=await asyncio.wait_for(aliyun_inventory(ak,secret,(uid,'cleanup',(r,allowed))),35)
+        if msg=='已停止' and r['report'] and not r['stopped']:
+            db.execute('UPDATE cloud_auto SET stopped=? WHERE uid=?',(int(time.time()),uid))
+        if msg=='已释放':
+            db.execute("UPDATE cloud_auto SET ticket='',enabled=0 WHERE uid=?",(uid,))
+            db.execute("UPDATE nodes SET phase='retired' WHERE id=? AND ip=? AND phase='waiting'",(r['node'],r['ip']))
+            db.execute("INSERT INTO cloud_jobs VALUES(?,?,?,?,?)",(secrets.token_hex(16),uid,'AutoRelease',now,r['ecs']+' / '+r['alloc']+' 已释放'))
+        db.execute('UPDATE cloud_auto SET note=? WHERE uid=?',('等待退解析' if drain and not clear and now>=due else msg,uid))
+    async def auto_loop():
+        since=0
+        while True:
+            await asyncio.sleep(60)
+            try:
+                c=get(32,defaults)
+                for r in db.execute("SELECT * FROM cloud_auto JOIN aliyun_accounts USING(uid) WHERE ticket!='' AND node IS NOT NULL").fetchall():
+                    if r['uid'] in bindings or not (c['timer'] or c['traffic'] or db.execute('SELECT 1 FROM nodes WHERE id=? AND cloud_drain=1',(r['node'],)).fetchone()):continue
+                    try:await inspect_auto(r,c,*reseller.credentials(cloud_key,token=r['encrypted']))
+                    except Exception as exc:db.execute('UPDATE cloud_auto SET note=? WHERE uid=?',('请核对资源 · '+type(exc).__name__,r['uid']))
+                now=int(time.time())
+                if get(32,defaults)!=c or not c['create'] or not shortage(now):
+                    since=0
+                    continue
+                since=since or now
+                if now-since<120:continue
+                start=(now+28800)//86400*86400-28800
+                count,recent=db.execute("SELECT count(*),max(created) FROM cloud_jobs WHERE action='AutoCreate' AND created>=?",(start,)).fetchone()
+                if count>=c['daily'] or now-(recent or 0)<600:continue
+                image=get(31,'')
+                _,params=cloud_plan({},image)
+                for r in db.execute("SELECT * FROM cloud_auto JOIN aliyun_accounts USING(uid) JOIN aliyun_cdt USING(uid) WHERE enabled=1 AND ticket='' AND status='yes' ORDER BY uid").fetchall():
+                    uid=r['uid']
+                    try:
+                        account,rows=await asyncio.wait_for(aliyun_inventory(*reseller.credentials(cloud_key,token=r['encrypted'])),45)
+                    except Exception:
+                        db.execute("UPDATE cloud_auto SET note='库存查询失败' WHERE uid=?",(uid,))
+                        continue
+                    if account!=uid or rows:continue
+                    if db.execute('SELECT 1 FROM cloud_jobs WHERE uid=? AND created>=?',(uid,now)).fetchone():continue
+                    if not shortage(time.time()) or get(32,defaults)!=c or get(31,'')!=image:break
+                    ticket=secrets.token_hex(16)
+                    now=int(time.time())
+                    if not db.execute("""UPDATE cloud_auto SET ticket=?,born=?,note='正在部署',enabled=0 WHERE uid=? AND enabled=1 AND ticket=''
+                        AND EXISTS(SELECT 1 FROM aliyun_accounts JOIN aliyun_cdt USING(uid) WHERE uid=? AND encrypted=? AND status='yes')""",
+                        (ticket,now,uid,uid,r['encrypted'])).rowcount:continue
+                    db.execute("INSERT INTO cloud_jobs VALUES(?,?,?,?,?)",(ticket,uid,'AutoCreate',now,'待核对'))
+                    bindings[uid]=asyncio.create_task(bind_job(uid,r['encrypted'],'香港',ticket,dict(params,DryRun='false',ClientToken=ticket),True,True))
+                    since=0
+                    break
+            except Exception as exc:print('自动调度暂停本轮',type(exc).__name__,flush=True)
+
     async def bind_job(uid,encrypted,instance,ticket,deploy=None,probe=False,public=True):
         ref=instance
         stage='核实账号'
@@ -1017,6 +1138,9 @@ def make_app(root,auth,pin):
             nonlocal ref,stage
             if allocation:ref+=' · '+allocation
             stage=status
+            field={'实例已提交':'ecs','等待 EIP 可用':'alloc','绑定已核实':'ip'}.get(status)
+            if field:db.execute(f'UPDATE cloud_auto SET {field}=? WHERE ticket=?',(allocation,ticket))
+            db.execute('UPDATE cloud_auto SET note=? WHERE ticket=?',(status,ticket))
             db.execute('UPDATE cloud_jobs SET result=? WHERE ticket=?',(ref+' · '+status,ticket))
         try:
             progress(stage)
@@ -1040,6 +1164,7 @@ def make_app(root,auth,pin):
                     progress('等待探针注册及心跳')
                     for _ in range(180):
                         if grant['node'] and db.execute("SELECT 1 FROM nodes WHERE id=? AND ip=? AND seen>0 AND phase!='retired'",(grant['node'],ip)).fetchone():
+                            db.execute('UPDATE cloud_auto SET node=? WHERE ticket=?',(grant['node'],ticket))
                             progress('探针已上线 #'+str(grant['node']))
                             return
                         await asyncio.sleep(5)
@@ -1150,7 +1275,12 @@ def make_app(root,auth,pin):
                 ip=item[1]
                 if ip in seen:meters.pop(ip,None)
                 seen.add(ip)
-            return html(view=view,csrf=sess[1],meters=meters,allrows=allrows,accounts=accounts,shared_image=get(31,''),jobs=db.execute(
+            policy=get(32,defaults)
+            autos={}
+            for item in db.execute('SELECT * FROM cloud_auto'):
+                due=auto_due(item,policy) if item['ticket'] else 0
+                autos[item['uid']]=dict(item,due=dt.datetime.fromtimestamp(due,d.TZ).isoformat() if due else '')
+            return html(view=view,csrf=sess[1],apolicy=policy,autos=autos,meters=meters,allrows=allrows,accounts=accounts,shared_image=get(31,''),jobs=db.execute(
                 "SELECT uid,action,datetime(created,'unixepoch','+8 hours'),result FROM cloud_jobs ORDER BY rowid DESC LIMIT 20").fetchall())
         if view=='reseller':
             saved=get(10,None)
@@ -1217,11 +1347,29 @@ def make_app(root,auth,pin):
         if req.path=='/aliyun':
             uid=form.get('uid','')
             action=form.get('action')
+            if action=='policy':
+                try:
+                    c={k:form.get(k)=='yes' for k in ('timer','traffic','create')}
+                    for k,maximum in [('daily',100),('hours',720),('delay',1440)]:
+                        c[k]=int(form[k])
+                        if not 1<=c[k]<=maximum:raise ValueError()
+                except (ValueError,KeyError):raise web.HTTPBadRequest(text='时间或数量超出范围')
+                if c['create']:cloud_plan({},get(31,''))
+                put(32,c)
+                raise web.HTTPSeeOther('/?view=aliyun')
+            entry=managed(uid)
+            if entry and entry['ticket'] and action in ('execute','remove','arm','disarm'):
+                raise web.HTTPConflict(text='自动任务已登记，请先核对资源')
+            if action in ('arm','disarm'):
+                if not db.execute('SELECT 1 FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone():raise web.HTTPNotFound()
+                db.execute('INSERT OR REPLACE INTO cloud_auto(uid,enabled) VALUES(?,?)',(uid,int(action=='arm')))
+                raise web.HTTPSeeOther('/?view=aliyun')
             if (uid in bindings or uid in submitting) and action in ('remove','execute'):
                 raise web.HTTPConflict(text='此账号正在绑定公网 IP，请等待核对完成')
             if action=='remove':
                 if form.get('confirm')!='yes':raise web.HTTPBadRequest()
                 db.execute('DELETE FROM aliyun_cdt WHERE uid=?',(uid,))
+                db.execute('DELETE FROM cloud_auto WHERE uid=?',(uid,))
                 db.execute('DELETE FROM aliyun_accounts WHERE uid=?',(uid,))
                 raise web.HTTPSeeOther('/?view=aliyun')
             if action=='confirm_cdt':
@@ -1665,6 +1813,7 @@ def make_app(root,auth,pin):
                     or (used<195*d.GB and not row['reached_at'] and used<row['exit_gb']*d.GB)):
                 raise web.HTTPConflict()
             record_limit(db,row,get(9,{}),now)
+            db.execute("UPDATE cloud_auto SET report=? WHERE ticket!='' AND node=? AND ip=?",(now,row['id'],ip))
             return web.json_response(dict(ok=True))
         net=obj.get('net','unknown')
         if net not in ('ok','bad','unknown'):raise web.HTTPBadRequest()
@@ -1748,7 +1897,10 @@ def make_app(root,auth,pin):
     async def lifecycle(app):
         clock=asyncio.create_task(sync_clock())
         task=asyncio.create_task(worker())
+        auto=asyncio.create_task(auto_loop())
         yield
+        auto.cancel()
+        await asyncio.gather(auto,return_exceptions=True)
         for job in bindings.values():job.cancel()
         await asyncio.gather(*bindings.values(),return_exceptions=True)
         clock.cancel()
