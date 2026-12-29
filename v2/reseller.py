@@ -133,9 +133,9 @@ def change_error(result):
     # Only fixed labels and numeric codes leave this function, never raw provider text.
     code=str(result.get('code',''))
     label='平台错误码 '+code if re.fullmatch('[0-9]{1,6}',code) else '平台未确认成功'
-    raw=next((result.get(k) for k in ('msg','message','detail','error')
-              if isinstance(result.get(k),str) and result[k].strip()),'')
-    message=raw[:1024].lower()
+    fields=[result[k][:1024].lower() for k in ('msg','message','detail','error')
+            if isinstance(result.get(k),str) and result[k].strip()]
+    message='\n'.join(fields)
     for hint,pattern in [('来源校验失败','csrf|origin|referer|来源|跨站'),
                          ('登录状态异常','登录|会话|session|unauthenticated'),
                          ('参数异常','参数|parameter|invalid argument'),
@@ -147,7 +147,7 @@ def change_error(result):
             label+=' · '+hint
             break
     # Keep only the diagnostic clause, never identifiers, credentials or echoed payloads.
-    clause=re.split(r'密码|密钥|令牌|账号|邮箱|手机|用户名|token|cookie|password|authorization|secret|bearer|https?://|[<>{}\r\n]',message,1)[0]
+    clause=re.split(r'密码|密钥|令牌|账号|邮箱|手机|用户名|token|cookie|password|authorization|secret|bearer|https?://|[<>{}\r\n]',fields[0] if fields else '',1)[0]
     parts=re.findall(r'[\u4e00-\u9fff]{2,}',clause)
     text='…'.join(x for x in parts if re.search('失败|异常|拒绝|不允许|错误|权限|禁止|限制|验证|无权|频繁|登录|不足|过期|无法|次数|不支持|未开启|不合法|无效|不匹配|操作|认证|到期|安全|绑定|需要',x))[:90]
     return label+(' · '+text if text else '')
@@ -155,7 +155,7 @@ def change_error(result):
 def response_info(response):
     kind=response.content_type
     if kind not in ('text/html','text/plain','application/json','application/problem+json'):kind='其他'
-    info=f'HTTP {response.status} · {kind}'
+    info=f'HTTP {response.status} · {kind} · 协议 HTTP/{response.version.major}.{response.version.minor}'
     for name in ('X-Request-ID','X-Trace-ID','CF-Ray'):
         value=response.headers.get(name,'')
         if re.fullmatch('[a-zA-Z0-9_-]{6,80}',value):

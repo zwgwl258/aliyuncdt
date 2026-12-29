@@ -512,6 +512,10 @@ async def change_test():
             assert '秒' in note and '平台列表已核实' in note
             error=hub.reseller.change_error(dict(code=403,msg='权限不足 token=SECRET'))
             assert '权限不足' in error and 'SECRET' not in error
+            for field in ('message','detail','error'):
+                error=hub.reseller.change_error(dict(code=403,msg='网络错误',**{field:'权限不足 token=SECRET'}))
+                assert '权限受限' in error and 'SECRET' not in error and '权限不足' not in error
+            assert hub.reseller.change_error({'code':403,'detail':None})=='平台错误码 403'
             with patch.object(hub.reseller,'read_pages',side_effect=asyncio.TimeoutError):
                 assert not (await hub.reseller.verify_change(session,'i-demo',old,''))[0]
             with patch.object(hub.reseller,'read_pages',return_value=rows):
