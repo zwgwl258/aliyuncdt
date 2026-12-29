@@ -196,6 +196,29 @@
 #ipReview::backdrop{background:#102b3e66}#ipReview h2{margin-top:0}
 #ipReview input[type=checkbox]{width:16px;vertical-align:middle}
 @media(max-width:650px){ #ipBox .ipMetrics{grid-template-columns:1fr 1fr}#ipBox{padding:12px}}
+#linkBox{border:0;border-radius:16px;width:min(960px,96vw);max-height:92vh;overflow:auto;padding:20px;background:#f3f6f8;color:inherit}
+#linkBox::backdrop{background:#102e403d}
+#linkBox h2,#linkBox h3{margin:0}
+#linkBox button{font-size:13px;padding:8px 13px}
+#linkBox .totals,#linkBox .sides{display:grid;gap:10px;margin-top:12px;grid-template-columns:repeat(3,minmax(0,1fr))}
+#linkBox .sides{grid-template-columns:repeat(2,minmax(0,1fr))}
+#linkBox .totals div,#linkBox section,#linkBox form{border:1px solid #d8e5ed;background:white;border-radius:12px;padding:12px 15px;min-width:0}
+#linkBox .totals strong{display:block;font-size:23px;line-height:1.3}
+#linkBox .totals div:first-child{background:#e6f7f3;border-color:#99d8c9;color:#087864}
+#linkBox h3{font-size:15px;border-left:3px solid #088673;padding-left:9px}
+#linkBox .records{max-height:212px;overflow:auto;margin-top:10px}
+#linkBox .entry{display:flex;gap:8px;justify-content:space-between;align-items:center;border-top:1px solid #e6eef3;padding:9px 0}
+#linkBox .entry:last-child{padding-bottom:0}
+#linkBox .entry small{display:block;overflow-wrap:anywhere}
+#linkBox .pill{flex:none}
+#linkBox form{margin-top:12px;padding:16px}
+#linkBox select{display:block;width:100%;margin-top:5px;height:38px;padding:0 9px;font-weight:400}
+#linkBox label{min-width:0;font-size:13px}
+#linkBox p{font-size:13px;line-height:1.6;margin:10px 0 0;color:#526d83}
+#linkBox footer{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;border-top:1px solid #e6eef3;margin-top:13px;padding-top:13px}
+#linkBox footer label{display:flex;align-items:center;gap:8px;margin:0}
+#linkBox input[type=checkbox]{width:16px;height:16px;flex:none;margin:0;accent-color:#087864}
+@media(max-width:700px){ #linkBox{padding:12px} #linkBox .sides{grid-template-columns:100%} #linkBox .totals{gap:5px} #linkBox .totals div{padding:8px;font-size:12px} #linkBox footer button{width:100%}}
 </style><script src="/panel-script?v=23" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
@@ -331,22 +354,30 @@
 {% endif %}
 <dialog id="linkBox" aria-labelledby="linkTitle">
 <div class="line"><h2 id="linkTitle">双向核对</h2><button class="alt" type="button" id="linkClose">关闭</button></div>
-<p>按公网 IP 唯一匹配 <b>{{links.matched}}</b> 台 · 含关机实例，不含已归档节点。重复地址也列为待核对。</p>
-<h3>代理商未匹配 · {{links.missing|length}}</h3>
-{% for r in links.missing %}<div class="line"><b>{{r[1] or '无 IP'}}</b><small>{{r[0]}}</small><span>{{r[2]}}</span></div>{% else %}无{% endfor %}
-<h3>CDT 未匹配 · {{links.orphan|length}}</h3>
-{% for r in links.orphan %}<div class="line"><b>#{{r.id}} · {{r.ip}}</b><span>{{'在线' if links.now-r.seen<180 else '失联'}}</span><small>{{r.cycle}} · {{'%.2f'|format(r.used/1000000000)}} GB</small></div>{% else %}无{% endfor %}
+<div class="totals">
+<div>已匹配<strong>{{links.matched}}</strong></div>
+<div>代理商未匹配<strong>{{links.missing|length}}</strong></div>
+<div>CDT 未匹配<strong>{{links.orphan|length}}</strong></div>
+</div>
+<p>按公网 IP 唯一匹配，含关机实例，不含已归档节点。重复地址需人工核对。</p>
+<div class="sides">
+<section><h3>代理商实例</h3><div class="records">
+{% for r in links.missing %}<div class="entry"><div><b>{{r[1] or '无 IP'}}</b><small>{{r[0]}}</small></div><span class="pill {{'green' if r[2]=='运行中' else 'muted'}}">{{r[2]}}</span></div>{% else %}<small>全部实例已匹配</small>{% endfor %}
+</div></section>
+<section><h3>CDT 节点</h3><div class="records">
+{% for r in links.orphan %}<div class="entry"><div><b>#{{r.id}} · {{r.ip}}</b><small>{{r.cycle}} · {{'%.2f'|format(r.used/1000000000)}} GB</small></div><span class="pill {{'green' if links.now-r.seen<180 else 'red'}}">{{'在线' if links.now-r.seen<180 else '失联'}}</span></div>{% else %}<small>全部节点已匹配</small>{% endfor %}
+</div></section></div>
 {% if saved and links.missing and links.orphan %}
 <form method="post" action="/reseller">
 <input type="hidden" name="csrf" value="{{csrf}}">
-<h3>手动关联 · 系统重装</h3>
-<label>原 CDT 节点<select name="original" required><option value="">请选择失联节点</option>
-{% for r in links.orphan if links.now-r.seen>=180 and r.phase=='waiting' %}<option value="{{r.id}}|{{r.ip}}">#{{r.id}} · {{r.ip}}</option>{% endfor %}</select></label>
-<label>当前代理商实例<select name="target" required><option value="">请选择运行中实例</option>
+<h3>重装后手动关联</h3>
+<div class="sides"><label>当前代理商实例<select name="target" required><option value="">请选择运行中实例</option>
 {% for r in links.missing if r[2]=='运行中' and r[1] %}<option value="{{r[0]}}|{{r[1]}}">{{r[1]}} · {{r[0]}}</option>{% endfor %}</select></label>
-<p class="note">保留编号和历史记录。本月取原节点和平台用量较高值；平台可能延迟。重新生成会替换同一目标的旧命令。</p>
-<label><input type="checkbox" required name="confirm" value="yes"> 已核实为同一实例，原探针已停用</label>
-<button name="action" value="link-node">生成一次性恢复命令</button></form>
+<label>原 CDT 节点<select name="original" required><option value="">请选择失联节点</option>
+{% for r in links.orphan if links.now-r.seen>=180 and r.phase=='waiting' %}<option value="{{r.id}}|{{r.ip}}">#{{r.id}} · {{r.ip}}</option>{% endfor %}</select></label></div>
+<p>保留原编号和历史记录。本月用量取节点与平台的较高值，平台数据可能延迟。重新生成后，旧命令失效。</p>
+<footer><label><input type="checkbox" required name="confirm" value="yes">已核实为同一实例，原探针已停用</label>
+<button name="action" value="link-node">生成一次性恢复命令</button></footer></form>
 {% endif %}</dialog>
 <dialog id="accountBox" aria-labelledby="accountTitle">
 <div class="line"><h2 id="accountTitle">代理商账号设置</h2><button id="accountClose" type="button" class="alt">关闭</button></div>
