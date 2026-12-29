@@ -582,6 +582,43 @@ async def recover_month(db,session,rows,regions,meters,now,deadline):
         db.execute("UPDATE month_starts SET status=? WHERE node=? AND cycle=? AND status='待核实'",
                    (status,node,prev))
 
+async def aliyun_inventory(ak,secret):
+    import httpx
+    from urllib.parse import urlencode,quote
+    region='cn-hongkong'
+    async with httpx.AsyncClient(trust_env=False,timeout=12) as client:
+        async def rpc(service,version,action,**params):
+            host=f'{service}.{region}.aliyuncs.com'
+            query=urlencode(sorted(params.items()),quote_via=quote)
+            sha=lambda v:hashlib.sha256(v.encode()).hexdigest()
+            headers={'host':host,'x-acs-action':action,'x-acs-version':version,
+                'x-acs-content-sha256':sha(''),'x-acs-signature-nonce':secrets.token_hex(16),
+                'x-acs-date':dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
+            names=';'.join(sorted(headers))
+            fields=''.join(f'{k}:{headers[k]}\n' for k in sorted(headers))
+            canonical='\n'.join(['GET','/',query,fields,names,sha('')])
+            msg='ACS3-HMAC-SHA256\n'+sha(canonical)
+            sig=hmac.new(secret.encode(),msg.encode(),hashlib.sha256).hexdigest()
+            headers['Authorization']=f'ACS3-HMAC-SHA256 Credential={ak},SignedHeaders={names},Signature={sig}'
+            resp=await client.get('https://'+host+'/'+('?' + query if query else ''),headers=headers)
+            if resp.status_code!=200:raise web.HTTPBadGateway(text=f'{action} 返回 HTTP {resp.status_code}，请检查权限和账号状态')
+            return resp.json()
+        who=await rpc('sts','2015-04-01','GetCallerIdentity')
+        if who.get('IdentityType')!='RAMUser':raise web.HTTPBadRequest(text='请使用专用 RAM 用户，不接受主账号密钥')
+        rows=[]
+        page=1
+        while True:
+            result=await rpc('ecs','2014-05-26','DescribeInstances',RegionId=region,PageNumber=page,PageSize=100)
+            batch=result['Instances']['Instance']
+            for r in batch:
+                ips=r.get('PublicIpAddress',{}).get('IpAddress',[])
+                rows.append([r['InstanceId'],r.get('EipAddress',{}).get('IpAddress') or (ips[0] if ips else '—'),r['Status'],r.get('InstanceType','—')])
+            if len(rows)>=result['TotalCount']:break
+            if not batch:raise ValueError()
+            page+=1
+        if len({r[0] for r in rows})!=result['TotalCount']:raise ValueError()
+        return str(who['AccountId']),rows
+
 def make_app(root,auth,pin):
     path=root/'pool.sqlite'
     db=d.connect(path)
@@ -748,6 +785,8 @@ def make_app(root,auth,pin):
     sync_task=None
     sync_error=''
     session_jar=None
+    db.execute("CREATE TABLE IF NOT EXISTS aliyun_accounts(uid TEXT PRIMARY KEY,label TEXT,encrypted TEXT,inventory TEXT,stamp TEXT)")
+    cloud_key=root/'aliyun.key'
     keyfile=root/'reseller.key'
     async def sync_reseller(account=None,pw=None,save=False,target=None,scheduled=False,power=None):
         nonlocal sync_error,session_jar,dates
@@ -830,8 +869,12 @@ def make_app(root,auth,pin):
         sess=session(req)
         if not sess:return html(changed=req.query.get('changed')=='1')
         view=req.query.get('view','pool')
-        if view not in ('setup','join','pool','password','ny','access','compare','reseller'):view='pool'
+        if view not in ('setup','join','pool','password','ny','access','compare','reseller','aliyun'):view='pool'
         cfg=get(2,{})
+        if view=='aliyun':
+            accounts=[dict(uid=u,label=l,rows=json.loads(i),stamp=t) for u,l,i,t in
+                db.execute("SELECT uid,label,inventory,stamp FROM aliyun_accounts ORDER BY label,uid")]
+            return html(view=view,csrf=sess[1],accounts=accounts)
         if view=='reseller':
             saved=get(10,None)
             last_sync=get(9,{})
@@ -894,6 +937,35 @@ def make_app(root,auth,pin):
         if req.content_type!='application/x-www-form-urlencoded':raise web.HTTPBadRequest()
         form=await req.post()
         if form.get('csrf')!=sess[1]:raise web.HTTPForbidden()
+        if req.path=='/aliyun':
+            uid=form.get('uid','')
+            action=form.get('action')
+            if action=='remove':
+                if form.get('confirm')!='yes':raise web.HTTPBadRequest()
+                db.execute('DELETE FROM aliyun_accounts WHERE uid=?',(uid,))
+                raise web.HTTPSeeOther('/?view=aliyun')
+            if action=='sync':
+                row=db.execute('SELECT encrypted FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone()
+                if not row:raise web.HTTPNotFound()
+                ak,secret=reseller.credentials(cloud_key,token=row[0])
+            elif action=='add':
+                label=form.get('label','').strip()
+                ak=form.get('ak','').strip()
+                secret=form.get('secret','').strip()
+                if not 1<=len(label)<=40 or not re.fullmatch('[a-zA-Z0-9]{8,128}',ak) or not 8<=len(secret)<=256:raise web.HTTPBadRequest()
+            else:raise web.HTTPBadRequest()
+            try:account,rows=await asyncio.wait_for(aliyun_inventory(ak,secret),45)
+            except web.HTTPException:raise
+            except Exception:raise web.HTTPBadGateway(text='阿里云同步失败，保留原数据，请检查网络和授权') from None
+            stamp=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S')
+            if action=='add':
+                encrypted=reseller.credentials(cloud_key,values=[ak,secret])
+                if not db.execute('INSERT OR IGNORE INTO aliyun_accounts VALUES(?,?,?,?,?)',
+                        (account,label,encrypted,json.dumps(rows),stamp)).rowcount:
+                    raise web.HTTPConflict(text='该账号已接入，请勿重复添加')
+            elif account!=uid or not db.execute('UPDATE aliyun_accounts SET inventory=?,stamp=? WHERE uid=? AND encrypted=?',
+                    (json.dumps(rows),stamp,uid,row[0])).rowcount:raise web.HTTPConflict()
+            raise web.HTTPSeeOther('/?view=aliyun')
         if req.path=='/reseller':
             nonlocal sync_task,sync_error,session_jar
             if sync_task and not sync_task.done():raise web.HTTPConflict(text='正在同步')
@@ -1321,7 +1393,7 @@ def make_app(root,auth,pin):
     app=web.Application(middlewares=[secure],client_max_size=8192)
     app.cleanup_ctx.append(lifecycle)
     app.add_routes([web.get('/',home),web.get('/panel.js',script),web.get('/panel-script',script),web.get('/data',data),web.get('/dns-log',dns_log),web.get('/inventory',inventory),web.post('/login',login),
-        web.post('/reseller',setting),web.post('/shutdown-time',setting),web.post('/access',setting),web.post('/ny',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
+        web.post('/aliyun',setting),web.post('/reseller',setting),web.post('/shutdown-time',setting),web.post('/access',setting),web.post('/ny',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
         web.post('/api/join',node),web.post('/api/beat',node),web.post('/api/update',node)])
     return app
 

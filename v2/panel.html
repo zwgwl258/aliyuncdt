@@ -219,11 +219,19 @@
 #linkBox footer label{display:flex;align-items:center;gap:8px;margin:0}
 #linkBox input[type=checkbox]{width:16px;height:16px;flex:none;margin:0;accent-color:#087864}
 @media(max-width:700px){ #linkBox{padding:12px} #linkBox .sides{grid-template-columns:100%} #linkBox .totals{gap:5px} #linkBox .totals div{padding:8px;font-size:12px} #linkBox footer button{width:100%}}
+#cloud .box{background:white;border:1px solid #d8e5ed;border-radius:12px;padding:16px;margin-top:12px;overflow:auto}
+#cloud summary{cursor:pointer;font-weight:bold;color:#087864}
+#cloud .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));align-items:end;gap:12px;margin-top:12px}
+#cloud input{display:block;width:100%}
+#cloud button{padding:8px 12px}
+#cloud table{margin-top:12px}
+#cloud .remove{margin-top:12px;font-size:13px}
+#cloud input[type=checkbox]{display:inline;width:16px;height:16px;vertical-align:middle}
 </style><script src="/panel-script?v=23" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
-<header><nav><strong>CDT</strong>{% for key,title in [('pool','节点总览'),('reseller','代理商'),('join','接入节点'),('compare','批量 IP 核对'),('setup','域名管理'),('ny','NY 后端'),('access','访问域名'),('password','修改密码')] %}<a class="{{'on' if view==key else ''}}" href="/?view={{key}}">{{title}}</a>{% endfor %}<form action="/logout" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><button>退出</button></form></nav></header>
+<header><nav><strong>CDT</strong>{% for key,title in [('pool','节点总览'),('reseller','代理商'),('aliyun','阿里云'),('join','接入节点'),('compare','批量 IP 核对'),('setup','域名管理'),('ny','NY 后端'),('access','访问域名'),('password','修改密码')] %}<a class="{{'on' if view==key else ''}}" href="/?view={{key}}">{{title}}</a>{% endfor %}<form action="/logout" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><button>退出</button></form></nav></header>
 <main class="{{'overview' if view=='pool' else ''}}">
 {% if view=='pool' %}
 <div class="headline"><div><h1>节点总览</h1><small id="summary">正在获取最新心跳…</small></div><small id="health"></small></div>
@@ -265,6 +273,25 @@
 <textarea id="cmd" readonly>{{cmd}}</textarea>
 <p class="note">命令含一次性口令，请勿分享。接入成功后原凭据失效；本月已退出的节点仍受流量保护。</p>
 <button id="copy">复制恢复命令</button>　<a href="/?view=reseller">返回代理商</a></section>
+{% elif view=='aliyun' %}
+<div id="cloud">
+<div class="agentTop"><h1>阿里云 · 国际站</h1><span class="pill green">中国香港</span><small>{{accounts|length}} 个账号 · {{accounts|map(attribute='rows')|map('length')|sum}} 台 ECS · 只读</small></div>
+<details class="box" {% if not accounts %}open{% endif %}><summary>＋ 添加账号</summary>
+<p class="note">请使用具有 ecs:DescribeInstances 权限的专用 RAM 用户。验证通过后加密保存在管理端，不使用主账号密钥。</p>
+<form class="fields" method="post" action="/aliyun" autocomplete="off">
+<input type="hidden" name="csrf" value="{{csrf}}">
+<label>账号备注<input name="label" maxlength="40" required></label>
+<label>AccessKey ID<input name="ak" required></label>
+<label>AccessKey Secret<input type="password" name="secret" autocomplete="new-password" required></label>
+<button name="action" value="add">验证并同步实例</button></form></details>
+{% for a in accounts %}
+<section class="box"><div class="line"><b>{{a.label}} · {{a.rows|length}} 台</b><small>UID {{a.uid}} · 上次同步 {{a.stamp}} 北京时间</small>
+<form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><button name="action" value="sync">立即同步</button></form></div>
+<table><thead><tr><th>实例 ID</th><th>公网 IPv4</th><th>规格</th><th>运行状态</th></tr></thead><tbody>
+{% for id,ip,state,kind in a.rows %}<tr><td>{{id}}</td><td>{{ip}}</td><td>{{kind}}</td><td><span class="pill {{'green' if state=='Running' else 'muted' if state=='Stopped' else 'orange'}}">{{{'Running':'运行中','Stopped':'已停止','Starting':'启动中','Stopping':'停止中'}.get(state,state)}}</span></td></tr>
+{% else %}<tr><td colspan="4">香港地域暂无 ECS 实例</td></tr>{% endfor %}</tbody></table>
+<details class="remove"><summary>移除账号</summary><form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><label><input type="checkbox" name="confirm" value="yes" required>仅移除本地授权和实例列表，不删除云资源</label> <button class="danger" name="action" value="remove">确认移除</button></form></details></section>
+{% endfor %}</div>
 {% elif view=='reseller' %}
 <div class="agentTop"><h1>代理商 · 实例管理</h1>
 <button type="button" id="linkOpen" aria-haspopup="dialog">双向核对 · {{links.missing|length}} / {{links.orphan|length}}</button>

@@ -833,6 +833,17 @@ async def relink_test(root):
             html=await (await client.get('/?view=reseller',headers=login)).text()
             assert '双向核对 · 1 / 1' in html,html[:80]
             csrf=re.search('name="csrf" value="([0-9a-f]+)"',html)[1]
+            async def cloud(**params):
+                return await client.post('/aliyun',headers=login,data=dict(csrf=csrf,**params),allow_redirects=False)
+            assert (await client.get('/?view=aliyun',headers=login)).status==200
+            with patch.object(hub,'aliyun_inventory',return_value=('123',[['i-demo',ip,'Running','small']])):
+                args=dict(action='add',label='test',ak='dummykey',secret='demoSecret')
+                assert (await cloud(**args)).status==303
+                assert (await cloud(**args)).status==409
+                assert (await cloud(action='sync',uid='123')).status==303
+                page=await (await client.get('/?view=aliyun',headers=login)).text()
+                assert 'i-demo' in page and 'demoSecret' not in page
+                assert (await cloud(action='remove',uid='123',confirm='yes')).status==303
             form=dict(csrf=csrf,action='link-node',original='47|8.8.8.8',target='i-test|'+ip,confirm='yes')
             page=await (await client.post('/reseller',headers=login,data=form)).text()
             invite=re.search(r'([0-9a-f]{64}) 180[.]210000000',page)[1]
