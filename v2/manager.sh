@@ -70,15 +70,16 @@ print(ip)
 CHECK
 )
 echo "管理端公网 IPv4：$public_ip"
-src=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/b0c41b7b69ef8b55fd5bdf5af647e8cea2e9de8e/v2
+src=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/0bb98b5dc7fe6b544f7fe3a29b9882e1e7702c98/v2
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 (
     cd "$tmp"
-    for f in hub.py reseller.py dispatch.py dnspod.py panel.js panel.html;do
+    for f in change_ip_cli.py hub.py reseller.py dispatch.py dnspod.py panel.js panel.html;do
         wget -qO "$f" "$src/$f"
     done
     sha256sum -c - <<'HASHES'
+320a5f08af770f56c87bfa840853a87ffafd395a733a79edff40c32dbc3af6a2  change_ip_cli.py
 9fc654926a38644ffb87a81b9b4c986644dc857881fc57b537a4e5841ad4a006  reseller.py
 43e211306e40270d63baaed6e68fe7653ae2e184d49aeed0089b6b8b87abd6e5  hub.py
 13b094f58ffcebe6fb9df4eee515a755c87528d15cf256b9db96faf20492a547  dispatch.py
