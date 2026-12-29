@@ -822,6 +822,7 @@ async def aliyun_inventory(ak,secret,operation=None):
         if operation:
             uid,action,params=operation
             if str(who['AccountId'])!=uid:raise web.HTTPForbidden()
+            if action=='health':return await cdt_instances(rpc)
             if action=='bill':
                 report=dict(states=[],rows=[],public=False,eip=False,total=None,received=0,matched=0,
                             instance_error='',bill_error='')
@@ -1049,6 +1050,20 @@ def make_app(root,auth,pin):
         ticket TEXT DEFAULT '',ecs TEXT,alloc TEXT,ip TEXT,node INTEGER,born INTEGER,report INTEGER DEFAULT 0,
         stopped INTEGER DEFAULT 0,deleting INTEGER DEFAULT 0,note TEXT DEFAULT '')""")
     defaults=dict(create=False,timer=False,traffic=False,hours=24,delay=30,daily=5)
+    db.execute('CREATE TABLE IF NOT EXISTS cloud_health(uid TEXT PRIMARY KEY,state TEXT)')
+    db.execute('CREATE INDEX IF NOT EXISTS cloud_month ON cloud_jobs(uid,created)')
+    def monthly(uid,now):
+        first=int(dt.datetime.fromtimestamp(now,d.TZ).replace(day=1,hour=0,minute=0,second=0,microsecond=0).timestamp())
+        return bool(db.execute("SELECT 1 FROM cloud_jobs WHERE uid=? AND created>=? AND action IN ('RunInstances','AutoCreate') LIMIT 1",(uid,first)).fetchone())
+    async def health(uid,ak,secret):
+        try:
+            states=await asyncio.wait_for(aliyun_inventory(ak,secret,(uid,'health',None)),12)
+            if not states:return '未查到'
+            codes={v for _,status,sub in states for v in (status,sub)}
+            for code,label in [('Expired','已停服'),('BandwidthLimited','已受限'),('WaitForLimit','即将受限'),('WaitForExpire','即将停服'),('Creating','创建中')]:
+                if code in codes:return label
+            return '正常' if codes<= {'Normal','—'} and all(s=='Normal' for _,s,_ in states) else '未知'
+        except Exception:return '查询失败'
     def managed(uid):
         return db.execute('SELECT * FROM cloud_auto WHERE uid=?',(uid,)).fetchone()
     def shortage(now):
@@ -1100,7 +1115,7 @@ def make_app(root,auth,pin):
                     try:await inspect_auto(r,c,*reseller.credentials(cloud_key,token=r['encrypted']))
                     except Exception as exc:db.execute('UPDATE cloud_auto SET note=? WHERE uid=?',('请核对资源 · '+type(exc).__name__,r['uid']))
                 now=int(time.time())
-                if get(32,defaults)!=c or not c['create'] or not shortage(now):
+                if get(32,defaults)!=c or not c.get('monthly') or not c['create'] or not shortage(now):
                     since=0
                     continue
                 since=since or now
@@ -1110,10 +1125,13 @@ def make_app(root,auth,pin):
                 if count>=c['daily'] or now-(recent or 0)<600:continue
                 image=get(31,'')
                 _,params=cloud_plan({},image)
-                for r in db.execute("SELECT * FROM cloud_auto JOIN aliyun_accounts USING(uid) JOIN aliyun_cdt USING(uid) WHERE enabled=1 AND ticket='' AND status='yes' ORDER BY uid").fetchall():
+                for r in db.execute("SELECT * FROM aliyun_accounts LEFT JOIN cloud_auto USING(uid) WHERE coalesce(ticket,'')='' ORDER BY uid").fetchall():
                     uid=r['uid']
+                    if monthly(uid,now):continue
                     try:
-                        account,rows=await asyncio.wait_for(aliyun_inventory(*reseller.credentials(cloud_key,token=r['encrypted'])),45)
+                        creds=reseller.credentials(cloud_key,token=r['encrypted'])
+                        account,rows=await asyncio.wait_for(aliyun_inventory(*creds),45)
+                        if account!=uid or rows or await health(uid,*creds)!='正常':continue
                     except Exception:
                         db.execute("UPDATE cloud_auto SET note='库存查询失败' WHERE uid=?",(uid,))
                         continue
@@ -1122,9 +1140,8 @@ def make_app(root,auth,pin):
                     if not shortage(time.time()) or get(32,defaults)!=c or get(31,'')!=image:break
                     ticket=secrets.token_hex(16)
                     now=int(time.time())
-                    if not db.execute("""UPDATE cloud_auto SET ticket=?,born=?,note='正在部署',enabled=0 WHERE uid=? AND enabled=1 AND ticket=''
-                        AND EXISTS(SELECT 1 FROM aliyun_accounts JOIN aliyun_cdt USING(uid) WHERE uid=? AND encrypted=? AND status='yes')""",
-                        (ticket,now,uid,uid,r['encrypted'])).rowcount:continue
+                    if monthly(uid,now) or not db.execute('SELECT 1 FROM aliyun_accounts WHERE uid=? AND encrypted=?',(uid,r['encrypted'])).fetchone():continue
+                    db.execute("INSERT OR REPLACE INTO cloud_auto(uid,ticket,born,note) VALUES(?,?,?,'正在部署')",(uid,ticket,now))
                     db.execute("INSERT INTO cloud_jobs VALUES(?,?,?,?,?)",(ticket,uid,'AutoCreate',now,'待核对'))
                     bindings[uid]=asyncio.create_task(bind_job(uid,r['encrypted'],'香港',ticket,dict(params,DryRun='false',ClientToken=ticket),True,True))
                     since=0
@@ -1276,11 +1293,14 @@ def make_app(root,auth,pin):
                 if ip in seen:meters.pop(ip,None)
                 seen.add(ip)
             policy=get(32,defaults)
+            if not policy.get('monthly'):policy['create']=False
+            health_map=dict(db.execute('SELECT uid,state FROM cloud_health'))
+            used_uids={a['uid'] for a in accounts if monthly(a['uid'],time.time())}
             autos={}
             for item in db.execute('SELECT * FROM cloud_auto'):
                 due=auto_due(item,policy) if item['ticket'] else 0
                 autos[item['uid']]=dict(item,due=dt.datetime.fromtimestamp(due,d.TZ).isoformat() if due else '')
-            return html(view=view,csrf=sess[1],apolicy=policy,autos=autos,meters=meters,allrows=allrows,accounts=accounts,shared_image=get(31,''),jobs=db.execute(
+            return html(view=view,csrf=sess[1],apolicy=policy,health_map=health_map,used_uids=used_uids,autos=autos,meters=meters,allrows=allrows,accounts=accounts,shared_image=get(31,''),jobs=db.execute(
                 "SELECT uid,action,datetime(created,'unixepoch','+8 hours'),result FROM cloud_jobs ORDER BY rowid DESC LIMIT 20").fetchall())
         if view=='reseller':
             saved=get(10,None)
@@ -1355,32 +1375,21 @@ def make_app(root,auth,pin):
                         if not 1<=c[k]<=maximum:raise ValueError()
                 except (ValueError,KeyError):raise web.HTTPBadRequest(text='时间或数量超出范围')
                 if c['create']:cloud_plan({},get(31,''))
+                c['monthly']=True
                 put(32,c)
                 raise web.HTTPSeeOther('/?view=aliyun')
             entry=managed(uid)
             if entry and entry['ticket'] and action in ('execute','remove','arm','disarm'):
                 raise web.HTTPConflict(text='自动任务已登记，请先核对资源')
-            if action in ('arm','disarm'):
-                if not db.execute('SELECT 1 FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone():raise web.HTTPNotFound()
-                db.execute('INSERT OR REPLACE INTO cloud_auto(uid,enabled) VALUES(?,?)',(uid,int(action=='arm')))
-                raise web.HTTPSeeOther('/?view=aliyun')
+            if action in ('arm','disarm','confirm_cdt'):raise web.HTTPBadRequest()
             if (uid in bindings or uid in submitting) and action in ('remove','execute'):
                 raise web.HTTPConflict(text='此账号正在绑定公网 IP，请等待核对完成')
             if action=='remove':
                 if form.get('confirm')!='yes':raise web.HTTPBadRequest()
                 db.execute('DELETE FROM aliyun_cdt WHERE uid=?',(uid,))
+                db.execute('DELETE FROM cloud_health WHERE uid=?',(uid,))
                 db.execute('DELETE FROM cloud_auto WHERE uid=?',(uid,))
                 db.execute('DELETE FROM aliyun_accounts WHERE uid=?',(uid,))
-                raise web.HTTPSeeOther('/?view=aliyun')
-            if action=='confirm_cdt':
-                state=form.get('status')
-                if state not in ('yes','no','unknown'):raise web.HTTPBadRequest()
-                if not db.execute('SELECT 1 FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone():raise web.HTTPNotFound()
-                if state=='unknown':
-                    db.execute('DELETE FROM aliyun_cdt WHERE uid=?',(uid,))
-                else:
-                    db.execute('INSERT OR REPLACE INTO aliyun_cdt VALUES(?,?,?)',
-                               (uid,state,dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M')))
                 raise web.HTTPSeeOther('/?view=aliyun')
             if action=='save_image':
                 image=form.get('image','').strip()
@@ -1419,6 +1428,7 @@ def make_app(root,auth,pin):
                             raise web.HTTPConflict(text='全局镜像已更新，请重新预检')
                         if public and form.get('network')!='yes':
                             raise web.HTTPBadRequest(text='请重新预检并确认公网资源费用')
+                        if monthly(uid,now):raise web.HTTPConflict(text='该账号本月已提交创建，请下月再试')
                         db.execute('INSERT INTO cloud_jobs VALUES(?,?,?,?,?)',(ticket,uid,op,now,'待核对 · 请勿重复提交'))
                     else:
                         op,params=cloud_plan(form,get(31,''))
@@ -1467,6 +1477,7 @@ def make_app(root,auth,pin):
             try:account,rows=await asyncio.wait_for(aliyun_inventory(ak,secret),45)
             except web.HTTPException:raise
             except Exception:raise web.HTTPBadGateway(text='阿里云同步失败，保留原数据，请检查网络和授权') from None
+            state=await health(account,ak,secret)
             stamp=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S')
             if action=='add':
                 encrypted=reseller.credentials(cloud_key,values=[ak,secret])
@@ -1475,6 +1486,7 @@ def make_app(root,auth,pin):
                     raise web.HTTPConflict(text='该账号已接入，请勿重复添加')
             elif account!=uid or not db.execute('UPDATE aliyun_accounts SET inventory=?,stamp=? WHERE uid=? AND encrypted=?',
                     (json.dumps(rows),stamp,uid,row[0])).rowcount:raise web.HTTPConflict()
+            db.execute('INSERT OR REPLACE INTO cloud_health VALUES(?,?)',(account,state))
             raise web.HTTPSeeOther('/?view=aliyun')
         if req.path=='/reseller':
             nonlocal sync_task,sync_error,session_jar

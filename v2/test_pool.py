@@ -933,14 +933,11 @@ async def relink_test(root):
                         httpx.Response(200,json=dict(Success=True,Data=dict(Items=[])))]):
                     result=await (await cloud(action='bill',uid='123')).text()
                     assert '实例查询失败' in result and '匹配 0 条' in result
-                assert '确认 CDT' in page and '待确认' in page
-                assert (await cloud(action='confirm_cdt',uid='999',status='yes')).status==404
-                assert (await cloud(action='confirm_cdt',uid='123',status='bad')).status==400
-                for state,label in [('no','未接入'),('unknown','待确认'),('yes','已接入')]:
-                    assert (await cloud(action='confirm_cdt',uid='123',status=state)).status==303
-                    assert (await cloud(action='sync',uid='123')).status==303
-                    updated=await (await client.get('/?view=aliyun',headers=login)).text()
-                    assert '>'+label+'</span>' in updated
+                assert 'EIP · 人工' not in page and '允许自动创建一次' not in page
+                for states,label in [([], '未查到'),([('cdt','Normal','Normal')],'正常'),([('cdt','Normal','BandwidthLimited')],'已受限')]:
+                    with patch.object(hub,'aliyun_inventory',side_effect=[('123',[]),states]):
+                        assert (await cloud(action='sync',uid='123')).status==303
+                    assert db.execute('SELECT state FROM cloud_health').fetchone()[0]==label
                 import httpx
                 with patch.object(hub,'aliyun_inventory',new=real_inventory), patch.object(httpx.AsyncClient,'request',side_effect=[
                         httpx.Response(200,json=dict(IdentityType='RAMUser',AccountId='123')),
@@ -971,6 +968,10 @@ async def relink_test(root):
                     assert (await cloud(**submit,confirm='yes')).status==303
                     assert api.call_args.args[2][2]['DryRun']=='false'
                     assert (await cloud(**submit,confirm='yes')).status==409
+                    again=await (await cloud(**opts)).text()
+                    extra=re.search('name="ticket" value="([a-f0-9]+)"',again)[1]
+                    assert (await cloud(action='execute',uid='123',ticket=extra,confirm='yes')).status==409
+                    db.execute('UPDATE cloud_jobs SET created=0')
                 with patch.object(hub,'aliyun_inventory',side_effect=[{},dict(InstanceIdSets=dict(InstanceIdSet=['i-test'])),'1.0.0.1']):
                     page=await (await cloud(action='launch',uid='123',image='m-test',vsw='vsw-test',sg='sg-test',public='yes')).text()
                     assert 'name="network"' in page
@@ -978,6 +979,7 @@ async def relink_test(root):
                     assert (await cloud(action='execute',uid='123',ticket=ticket,confirm='yes',network='yes')).status==303
                     for _ in range(10):await asyncio.sleep(0)
                     assert '绑定已核实' in db.execute('SELECT result FROM cloud_jobs WHERE ticket=?',(ticket,)).fetchone()[0]
+                db.execute('UPDATE cloud_jobs SET created=0')
                 import base64
                 with patch.object(hub,'aliyun_inventory',side_effect=[dict(deferred=True),dict(InstanceIdSets=dict(InstanceIdSet=['i-test'])),'9.9.9.9']) as api:
                     preview=await (await cloud(action='launch',uid='123',image='m-test',public='yes',probe='yes')).text()

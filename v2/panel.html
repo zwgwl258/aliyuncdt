@@ -238,6 +238,17 @@
 #cloud.fleet .box{width:100%;max-width:none;padding:0;overflow:hidden}
 #cloud .toolbar{padding:12px 16px}
 #cloud .scroll{overflow-x:auto}
+#cloud.fleet .toolbar{margin:0;padding:13px 16px}
+#cloud.fleet #cloudSearch{width:265px}
+#cloud.fleet table[data-list=accounts] :is(td,th){padding:10px 8px;white-space:nowrap;font-size:13px}
+#cloud.fleet table[data-list=accounts] :is(td,th):first-child{padding-left:15px}
+#cloud.fleet table[data-list=accounts] td:first-child small{display:block;max-width:145px;white-space:normal;overflow-wrap:anywhere;font-size:12px;color:#60798e}
+#cloud.fleet table[data-list=accounts] tbody tr:hover{background:#f7fbfc}
+#cloud.fleet td .cloud-actions,#cloud.fleet .cloud-actions form{display:flex;gap:6px;align-items:center;flex-wrap:nowrap}
+#cloud.fleet .cloud-actions button{font-size:12px;height:30px;line-height:16px;border-radius:7px;padding:0 9px}
+#cloud.fleet .cloud-actions .bill-link{background:#e4f6f2;color:#006a60}
+#cloud.fleet .cloud-actions .unlink{color:#b73e43;padding:0 4px}
+#cloud.fleet .cloud-actions .unlink:hover{background:#ffefef}
 #cloud.fleet button{font-size:13px;padding:7px 12px}
 #cloud.fleet td,#cloud.fleet th{padding:9px 10px}
 #cloud.fleet td button{padding:6px 8px}
@@ -313,7 +324,6 @@
 {% if instance_error %}<p>实例查询失败：{{instance_error}} · 核对 bss:DescribeInstances 权限</p>
 {% elif states %}{% for kind,status,sub in states %}<p>{{kind}} · <span class="pill {{'green' if status=='Normal' and sub in ('Normal','—') else 'gray'}}">{{{'Normal':'正常','Creating':'创建中','WaitForExpire':'即将停服','Expired':'已停服'}.get(status,status)}}</span>　子状态：{{sub}}</p>{% endfor %}
 {% else %}<p>未返回 CDT 实例，不能据此判断未开通。</p>{% endif %}
-<p>普通 EIP · 人工确认：{% if manual %}{{'已接入' if manual[0]=='yes' else '未接入'}} · {{manual[1]}}{% else %}待确认{% endif %}</p>
 <p class="note">来源：QueryAvailableInstances。产品实例正常不代表 EIP 已升级，公网服务开关和产品升级清单请以 CDT 控制台为准。</p>
 {% if bill_error %}<p>账单查询失败：{{bill_error}} · 核对 bssapi:DescribeInstanceBill 权限</p>
 {% else %}<p>当月账单：返回 {{received}} 条 · 匹配 {{matched}} 条　公网：{{'有计费记录' if public else '无明确记录'}}　普通 EIP：{{'有出网记录' if eip else '无单独记录'}}</p>
@@ -346,19 +356,19 @@
 <div class="line toolbar"><div id="cloudTabs" class="tools"><button data-tab="accounts">账号与实例</button><button data-tab="jobs">部署记录 · {{jobs|length}}</button></div>
 <div class="tools"><input id="cloudSearch" type="search" aria-label="搜索当前列表"><a href="/?view=aliyun" id="cloudRefresh">刷新</a></div></div>
 <div class="scroll">
-<table data-list="accounts"><thead><tr><th>账号 / UID</th><th>实例 / 状态</th><th>公网 IPv4</th><th>计划释放</th><th>本月节点用量</th><th>估算剩余</th><th>EIP · 人工</th><th>同步 / 北京时间</th><th>操作</th></tr></thead><tbody>
+<table data-list="accounts"><thead><tr><th>账号 / UID</th><th>实例 / 状态</th><th>公网 IPv4</th><th>计划释放</th><th>本月用量</th><th>估算剩余</th><th title="同步时查询 CDT 产品实例">CDT 状态</th><th>本月创建</th><th title="北京时间">上次同步</th><th>操作</th></tr></thead><tbody>
 {% for a in accounts %}<tr data-uid="{{a.uid}}"><td><b>{{a.label}}</b><small>{{a.uid}}</small>{% set auto=autos.get(a.uid,{}) %}
-{% if not auto.ticket %}<form method="post" action="/aliyun"><input type="hidden" name="uid" value="{{a.uid}}"><input type="hidden" name="csrf" value="{{csrf}}"><button class="link" name="action" value="{{'disarm' if auto.enabled else 'arm'}}">{{'取消授权' if auto.enabled else '允许自动创建一次'}}</button></form>{% endif %}
 <small>{{auto.note}}</small>{% if auto.due %}<time data-release="{{auto.due}}">{{auto.due}}</time>{% endif %}</td>
 <td>{% for r in a.rows %}<div class="slot" title="{{r[3]}}"><span class="pill {{'green' if r[2]=='Running' else 'muted' if r[2]=='Stopped' else 'orange'}}">{{{'Running':'运行中','Stopped':'已停止','Starting':'启动中','Stopping':'停止中'}.get(r[2],r[2])}}</span><small>{{r[0]}}</small></div>{% else %}<span class="pill muted">未创建</span>{% endfor %}</td>
 <td>{% for r in a.rows %}<div class="slot">{{r[1]}}{% if r[1] in meters %}<small>节点 #{{meters[r[1]][0]}}</small>{% endif %}</div>{% else %}—{% endfor %}</td>
 <td>{% for r in a.rows %}<div class="slot">{% if r|length<5 %}待同步{% elif r[4] %}<time data-release="{{r[4]}}">{{r[4]}}</time>{% else %}未设置{% endif %}</div>{% else %}—{% endfor %}</td>
 <td>{% for r in a.rows %}<div class="slot">{{'%.2f GB'|format(meters[r[1]][1]/1e9) if r[1] in meters else '—'}}</div>{% else %}—{% endfor %}</td>
 <td>{% if a.rows|length==1 and a.rows[0][1] in meters %}{% set left=[0,200-meters[a.rows[0][1]][1]/1e9]|max %}<b class="pill {{'orange' if left<10 else 'green'}}">{{'%.2f GB'|format(left)}}</b>{% else %}—{% endif %}</td>
-<td><span class="pill {{'green' if a.cdt=='yes' else 'red' if a.cdt=='no' else 'gray'}}" title="{{a.checked or ''}}">{{'已接入' if a.cdt=='yes' else '未接入' if a.cdt=='no' else '待确认'}}</span><br><button class="link" data-open="cloudCdt">确认 CDT</button></td>
+{% set state=health_map.get(a.uid,'待同步') %}<td><span class="pill {{'green' if state=='正常' else 'red' if state in ('已受限','已停服') else 'orange'}}" title="CDT 产品状态，不代表 EIP 已升级">{{state}}</span></td>
+<td>{% if a.uid in used_uids %}<span class="pill muted">已提交</span>{% elif a.rows or auto.ticket %}已有任务{% else %}未创建{% endif %}</td>
 <td>{{a.stamp[:10]}}<small>{{a.stamp[11:]}}</small></td>
-<td><div class="tools">{% if not a.rows %}<button data-open="cloudLaunch" {% if not shared_image %}disabled title="请先设置全局共享镜像"{% endif %}>创建实例</button>{% endif %}
-<form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><button class="alt" name="action" value="sync">立即同步</button> <button name="action" value="bill">查询 CDT</button></form>
+<td><div class="tools cloud-actions">{% if not a.rows and a.uid not in used_uids and not auto.ticket %}<button data-open="cloudLaunch" {% if not shared_image %}disabled title="请先设置全局共享镜像"{% endif %}>创建实例</button>{% endif %}
+<form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><button class="alt" name="action" value="sync" title="立即同步">同步</button> <button class="bill-link" name="action" value="bill">查询 CDT</button></form>
 <button class="link unlink" data-open="cloudRemove">移除</button></div></td></tr>{% endfor %}</tbody></table>
 <table hidden data-list="jobs"><thead><tr><th>北京时间</th><th>账号 UID</th><th>操作</th><th>提交结果</th></tr></thead><tbody>
 {% for uid,op,stamp,result in jobs %}<tr><td>{{stamp}}</td><td>{{uid}}</td><td>{{'导入镜像' if op=='ImportImage' else '创建实例'}}</td><td class="result">{{result}}</td></tr>{% endfor %}
@@ -369,7 +379,7 @@
 <p class="note">估算剩余按 200 GB 减单台探针本月用量，未计其他产品或历史实例，不代表云端余额。仅按唯一 IP 匹配，多实例不估算。计划释放不含抢占回收。刷新仅更新面板记录。「立即同步」从阿里云获取实例。提交结果不明时，请先核对 ECS 和 EIP，避免重复计费。</p>
 <dialog id="cloudAuto"><div class="line"><h2>自动调度</h2><button type="button" data-dismiss class="alt">关闭</button></div>
 <form action="/aliyun" method="post"><input type="hidden" name="csrf" value="{{csrf}}">
-<p>缺口持续 2 分钟且没有候补时，从已授权、已确认 CDT 的香港空账号创建抢占实例，每次一台，间隔 10 分钟。可能产生费用，授权使用一次。</p>
+<p>缺口持续 2 分钟且没有候补时，从所有 CDT 产品状态正常且香港无实例的账号创建抢占实例，每次一台，间隔 10 分钟。可能产生费用，每个 UID 北京时间每自然月仅可正式提交一次，手动和自动共用，失败也占用。CDT 正常不代表 EIP 已升级。</p>
 {% for key,title,num,label,m in [('create','自动创建','daily','每日最多（台）',100),('timer','定时释放','hours','创建起（小时）',720),('traffic','流量保护关机后释放','delay','确认停机后（分钟）',1440)] %}
 <div class="fields"><label><input type="checkbox" style="display:inline;width:auto" name="{{key}}" value="yes" {{'checked' if apolicy[key]}}>{{title}}</label><label>{{label}}<input type="number" required name="{{num}}" min="1" max="{{m}}" value="{{apolicy[num]}}"></label></div>
 {% endfor %}
@@ -388,9 +398,6 @@
 <dialog id="cloudLaunch" aria-label="创建香港抢占式实例"><div class="line"><h2>创建香港抢占式实例</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small><p class="note">ecs.e-c4m1.large · ESSD PL0 2 GiB · 继承镜像密码 · 可选自动绑定 EIP。网络留空时按库存自动选择可用区，复用或创建 cdt-managed 专用网络，不自动开放入站端口。手填时请同时指定同一 VPC 内的两个 ID。只读授权不能创建资源。</p>
 <form method="post" action="/aliyun#jobs" class="fields"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="">
 <p>全局共享镜像：<strong>{{shared_image}}</strong></p><label>交换机 ID<input name="vsw" placeholder="自动获取 / 创建"></label><label>安全组 ID<input name="sg" placeholder="自动获取 / 创建"></label><label><input type="checkbox" checked name="public" value="yes"> 自动绑定 EIP · BGP 200 Mbps</label><label><input type="checkbox" checked name="probe" value="yes"> 自动安装 CDT 探针（需 cloud-init）</label><button name="action" value="launch">预检创建</button></form></dialog>
-<dialog id="cloudCdt" aria-label="确认 CDT"><div class="line"><h2>确认 EIP 计费状态</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small>
-<p class="note">登录上方 UID 对应的阿里云账号，在云数据传输 CDT → 升级总览中核对「弹性公网 IP」，不要选「任播弹性公网 IP」。仅记录人工核对结果，不会开通服务或验证剩余额度。</p>
-<form method="post" action="/aliyun" class="tools"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid"><input type="hidden" name="action" value="confirm_cdt"><button name="status" value="yes">确认已接入</button><button name="status" value="no" class="alt">确认未接入</button><button name="status" value="unknown" class="link">恢复待确认</button></form></dialog>
 <dialog id="cloudRemove" aria-label="移除账号"><div class="line"><h2>移除账号</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small><form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value=""><label><input type="checkbox" name="confirm" value="yes" required>仅移除本地授权和实例列表，不删除云资源</label> <button class="danger" name="action" value="remove">确认移除</button></form></dialog>
 </div>
 {% elif view=='reseller' %}
