@@ -813,7 +813,29 @@ async def autosync(root):
     db.close()
     print('PASS: encrypted credentials, 300s scheduling, restart, auth pause, clear')
 
+async def network_test():
+    calls=[]
+    async def fake(service,version,action,**kw):
+        calls.append(action)
+        if action=='DescribeAvailableResource':
+            item=dict(Value='test',Status='Available')
+            zone=dict(ZoneId='cn-hongkong-b',Status='Available',AvailableResources=dict(AvailableResource=[
+                dict(Type='InstanceType',SupportedResources=dict(SupportedResource=[item]))]))
+            return dict(AvailableZones=dict(AvailableZone=[zone]))
+        if action.startswith('Create'):return {action[6:]+'Id':action}
+        key=action[8:]
+        single=key[:-2] if key=='VSwitches' else key[:-1]
+        rows=[dict(Status='Available')] if single+'Id' in kw else []
+        return {key:{single:rows},'TotalCount':len(rows)}
+    assert not await hub.cloud_network(fake,'test','ticket',False,lambda *x:None)
+    assert not any(x.startswith('Create') for x in calls)
+    assert await hub.cloud_network(fake,'test','ticket',True,lambda *x:None)==dict(VSwitchId='CreateVSwitch',SecurityGroupId='CreateSecurityGroup')
+    import base64
+    script=base64.b64decode(hub.probe_userdata('1.1.1.1','a'*64,'f'*64)).decode()
+    assert script.startswith('#!/bin/bash') and 'sha256sum -c' in script
+
 async def eip_test():
+    await network_test()
     calls=[]
     async def rpc(service,version,action,**params):
         calls.append(action)
@@ -889,6 +911,25 @@ async def relink_test(root):
                     assert (await cloud(action='execute',uid='123',ticket=ticket,confirm='yes',network='yes')).status==303
                     for _ in range(10):await asyncio.sleep(0)
                     assert '绑定已核实' in db.execute('SELECT result FROM cloud_jobs WHERE ticket=?',(ticket,)).fetchone()[0]
+                import base64
+                with patch.object(hub,'aliyun_inventory',side_effect=[dict(deferred=True),dict(InstanceIdSets=dict(InstanceIdSet=['i-test'])),'9.9.9.9']) as api:
+                    preview=await (await cloud(action='launch',uid='123',image='m-test',public='yes',probe='yes')).text()
+                    assert '网络待创建' in preview
+                    ticket=re.search('name="ticket" value="([a-f0-9]+)"',preview)[1]
+                    assert (await cloud(action='execute',uid='123',ticket=ticket,confirm='yes',network='yes')).status==303
+                    for _ in range(20):await asyncio.sleep(0)
+                    script=base64.b64decode(api.await_args_list[1].args[2][2][0]['UserData']).decode()
+                    invite=re.search('([a-f0-9]{64}) 0',script)[1]
+                    payload=dict(token='c'*64,guard195=True,used=0,invite=invite)
+                    async def register():
+                        return (await client.post('/api/join',headers=h,json=payload)).status
+                    assert await register()==403
+                    with patch.object(hub,'ipv4',return_value='9.9.9.9'):
+                        assert await register()==200 and await register()==403
+                        assert (await client.post('/api/beat',headers=h,json=payload)).status==200
+                    await asyncio.sleep(5.2)
+                    assert '探针已上线' in db.execute('SELECT result FROM cloud_jobs WHERE ticket=?',(ticket,)).fetchone()[0]
+                    db.execute("DELETE FROM nodes WHERE ip='9.9.9.9'")
                 assert 'm-test' in await (await client.get('/?view=aliyun',headers=login)).text()
                 assert (await cloud(action='remove',uid='123',confirm='yes')).status==303
             form=dict(csrf=csrf,action='link-node',original='47|8.8.8.8',target='i-test|'+ip,confirm='yes')
