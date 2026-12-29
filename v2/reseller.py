@@ -113,16 +113,50 @@ async def refresh_power(session,row,region):
     return True
 
 
+def change_error(result):
+    # Only fixed labels and numeric codes leave this function, never raw provider text.
+    code=str(result.get('code',''))
+    label='平台错误码 '+code if re.fullmatch('[0-9]{1,6}',code) else '平台未确认成功'
+    message=str(result.get('msg',''))[:2048].lower()
+    for hint,pattern in [('登录失效','登录|session expired'),('权限受限','权限|forbidden|denied'),
+                         ('频率受限','频繁|限流|too many'),('额度限制','额度|次数|quota'),
+                         ('流量限制','流量|traffic'),('即将到期','到期|expire'),
+                         ('任务进行中','进行中|处理中|in progress'),('超时','超时|timeout')]:
+        if re.search(pattern,message):return label+' · '+hint
+    return label
+
+async def verify_change(session,key,old,expected):
+    try:
+        rows=await asyncio.wait_for(read_pages(session),25)
+        ip=next((r[1] for r in rows if r[0]==key),'')
+        if not ip:return '','列表未找到公网 IP'
+        if ip==old:return '','列表仍为旧 IP'
+        if expected and ip!=expected:return '','列表与换址响应不一致'
+        addr=ipaddress.IPv4Address(ip)
+        if not addr.is_global or addr.is_multicast or sum(r[1]==ip for r in rows)!=1:
+            return '','公网 IP 无效或冲突'
+        return ip,'平台列表已核实'
+    except (SyncError,asyncio.TimeoutError,aiohttp.ClientError,ValueError,TypeError,KeyError,AttributeError) as exc:
+        return '','核对失败 · '+type(exc).__name__
+
+
 async def change_ip(session,key,region,old):
     # Never replay an ambiguous write, including on session expiry.
     try:
-        async with session.post(SITE+'/api/ecs/change_ip',allow_redirects=False,timeout=20,
+        headers={'Origin':SITE,'Referer':SITE+'/instances','Accept':'*/*','Content-Type':'application/json',
+                 'Sec-Fetch-Dest':'empty','Sec-Fetch-Mode':'cors','Sec-Fetch-Site':'same-origin'}
+        async with session.post(SITE+'/api/ecs/change_ip',allow_redirects=False,timeout=aiohttp.ClientTimeout(total=120),
+                                headers=headers,
                                 json=dict(instance_id=key,region=region,eip=old)) as response:
-            if response.status!=200:return '',f'HTTP {response.status}'
+            if response.status!=200:
+                label=f'HTTP {response.status}'
+                if response.content_type=='application/json':
+                    result=await response.json()
+                    if isinstance(result,dict):label+=' · '+change_error(result)
+                return '',label
             result=await response.json()
-            code=result.get('code')
-            if code!=200:
-                return '',('平台错误码 '+str(code) if re.fullmatch('[0-9]{1,6}',str(code)) else '平台未确认成功')
+            if result.get('code')!=200:return '',change_error(result)
+            if not result.get('ip_address'):return '','平台未返回新 IP'
             new=ipaddress.IPv4Address(result.get('ip_address',''))
             if new.is_global and str(new)!=old:return str(new),''
             return '','未返回不同的公网 IP'

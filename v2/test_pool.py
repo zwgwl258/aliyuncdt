@@ -478,11 +478,20 @@ async def change_test():
     assert not hub.change_candidates(db,rows*2,now)
     assert not hub.change_candidates(db,rows,now+180)
     calls=[]
+    checks=[]
     async def change(req):
+        assert req.headers['Origin']==hub.reseller.SITE
+        assert req.headers['Referer']==hub.reseller.SITE+'/instances'
+        assert req.headers['Sec-Fetch-Site']=='same-origin'
         calls.append(await req.json())
         return web.json_response(dict(code=200,ip_address='8.8.8.8'))
+    async def verify(req):
+        checks.append(req.method)
+        item=dict(instance_id='i-demo',public_ip='8.8.8.8',status='Running')
+        return web.json_response(dict(code=200,data=dict(page=1,pages=1,total=1,items=[item])))
     app=web.Application()
     app.router.add_post('/api/ecs/change_ip',change)
+    app.router.add_get('/api/instances',verify)
     async with TestServer(app) as server,ClientSession() as session:
         with patch.object(hub.reseller,'SITE',str(server.make_url('')).rstrip('/')):
             args=(db,session,rows,{'i-demo':'cn-test'})
@@ -494,6 +503,22 @@ async def change_test():
             await hub.replace_ip(*args,None,now)
             assert calls==[dict(instance_id='i-demo',region='cn-test',eip=old)]
             assert db.execute('SELECT used FROM nodes').fetchone()[0]==123
+            assert checks==['GET']
+            note=db.execute('SELECT reason FROM ip_changes').fetchone()[0]
+            assert '秒' in note and '平台列表已核实' in note
+            error=hub.reseller.change_error(dict(code=403,msg='权限不足 token=SECRET'))
+            assert error=='平台错误码 403 · 权限受限'
+            with patch.object(hub.reseller,'read_pages',side_effect=asyncio.TimeoutError):
+                assert not (await hub.reseller.verify_change(session,'i-demo',old,''))[0]
+            with patch.object(hub.reseller,'read_pages',return_value=rows):
+                assert not (await hub.reseller.verify_change(session,'i-demo',old,'8.8.8.8'))[0]
+            assert len(calls)==1
+            with patch.object(session,'post',side_effect=asyncio.TimeoutError) as post:
+                db.execute('DELETE FROM ip_changes')
+                assert not await hub.replace_ip(*args,('i-demo',168,old),now)
+                assert post.call_count==1 and post.call_args.kwargs['timeout'].total==120
+                assert checks==['GET','GET'] and rows[0][1]=='8.8.8.8'
+                rows[0][1]=old
     db.execute('DROP TABLE ip_changes')
     db.execute('CREATE TABLE ip_changes(stamp INTEGER,node INTEGER,instance TEXT,old TEXT,new TEXT,mode TEXT,PRIMARY KEY(instance,old))')
     db.execute("INSERT INTO ip_changes VALUES(?,168,'i-demo',?,'','自动')",(now,old))

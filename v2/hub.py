@@ -335,7 +335,7 @@ def reconcile_changes(db,rows,now):
         matches=db.execute("SELECT id,seen FROM nodes WHERE ip=? AND phase!='retired'",(ip,)).fetchall()
         if len(matches)!=1 or matches[0]['id']!=event['node'] or now-matches[0]['seen']>=180:continue
         if ip!=event['old']:
-            db.execute("UPDATE ip_changes SET new=? WHERE rowid=?",(ip,event['ref']))
+            db.execute("UPDATE ip_changes SET new=?,reason=reason||' · 后续同步已核实' WHERE rowid=?",(ip,event['ref']))
         elif not event['checked'] or now-event['checked']>=240:
             db.execute("UPDATE ip_changes SET checked=?,verified=verified+1 WHERE rowid=?",
                        (now,event['ref']))
@@ -372,11 +372,17 @@ async def replace_ip(db,session,rows,regions,target,now):
         with db:
             db.execute('INSERT INTO ip_changes(stamp,node,instance,old,new,mode) VALUES(?,?,?,?,?,?)',
                        (now,node,key,old,'','手动' if target else '自动'))
-        new,reason=await reseller.change_ip(session,key,region,old)
-        if not new:
-            db.execute('UPDATE ip_changes SET reason=? WHERE instance=? AND old=? AND stamp=?',(reason,key,old,now))
-            return '换 IP 结果未确认：'+reason+'，请在代理商核实。'
-        db.execute('UPDATE ip_changes SET new=? WHERE instance=? AND old=? AND stamp=?',(new,key,old,now))
+        started=time.monotonic()
+        expected,reason=await reseller.change_ip(session,key,region,old)
+        elapsed=time.monotonic()-started
+        note=f'{elapsed:.3f} 秒 · '+(reason or '平台返回成功')
+        event=(key,old,now)
+        db.execute('UPDATE ip_changes SET reason=? WHERE instance=? AND old=? AND stamp=?',(note+' · 核对中',*event))
+        new,check=await reseller.verify_change(session,key,old,expected)
+        note+=' · '+check
+        db.execute('UPDATE ip_changes SET new=?,reason=? WHERE instance=? AND old=? AND stamp=?',(new,note,*event))
+        print(f'换址核对 #{node} · {note}',flush=True)
+        if not new:return '换 IP 结果未确认：'+note+'，请在代理商核实。'
         for row in rows:
             if row[0]==key:row[1]=new
         return ''
@@ -637,6 +643,7 @@ def make_app(root,auth,pin):
         try:
             jar=session_jar if reuse and session_jar is not None else reseller.aiohttp.CookieJar()
             deadline=time.monotonic()+200
+            allow_change=target or (scheduled and get(11,False))
             readings={}
             async def reconcile(session,rows,regions,meters):
                 readings.update(meters)
@@ -645,13 +652,13 @@ def make_app(root,auth,pin):
                 failed=await reconcile_power(db,session,rows,regions,int(time.time()),deadline)
                 if scheduled and get(12,False) and not failed and d.month(start)==d.month(time.time()):
                     await recover_month(db,session,rows,regions,meters,int(time.time()),deadline)
-                if target or (scheduled and get(11,False)):
+                if allow_change:
                     if failed or time.monotonic()>=deadline:
                         sync_error='同步不完整，跳过换 IP。'
                     else:
                         sync_error=await replace_ip(db,session,rows,regions,target,int(time.time()))
                 if failed:sync_error=f'{failed} 台实例刷新失败，仍显示列表状态。'
-            rows=await asyncio.wait_for(reseller.inventory(account,pw,jar,reconcile),240)
+            rows=await asyncio.wait_for(reseller.inventory(account,pw,jar,reconcile),360 if allow_change else 240)
             if save:
                 try:token=reseller.credentials(keyfile,values=[account,pw])
                 except Exception:
