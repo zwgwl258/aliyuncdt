@@ -112,7 +112,24 @@
 .dnsForm [hidden]{display:none}
 #rows .dnsLabel{display:block;font-size:11px;color:#496975;max-width:110px;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:850px){.dnsBox summary{grid-template-columns:1fr 1fr}.dnsBox summary b:first-child{grid-column:1/-1}}
-</style><script src="/panel-script?v=18" defer></script></head><body>
+.dnsBar{display:flex;align-items:center;flex-wrap:wrap;gap:10px 14px}
+.dnsBar h1,#guardBox h2{margin:0;font-size:22px}
+.dnsBar .note{margin:0 0 0 auto}
+.dnsBar button,.dnsBar .alt,#guardBox button{padding:9px 14px;font-size:14px}
+.dnsBar a.alt{background:#e5eef3;color:#274359;text-decoration:none;border-radius:8px;font-weight:600}
+#guardBox{width:min(680px,94vw);max-height:90dvh;border:0;padding:0;border-radius:16px;color:#192f42;box-shadow:0 24px 70px #081e3833}
+#guardBox::backdrop{background:#0c253c66}
+#guardBox .guardHead,#guardBox footer{display:flex;gap:10px;align-items:center;padding:16px 22px;background:white;position:sticky;z-index:1}
+#guardBox .guardHead{top:0;justify-content:space-between;border-bottom:1px solid #e4ecf1}
+#guardBox footer{bottom:0;justify-content:flex-end;border-top:1px solid #e4ecf1}
+#guardBox .guardBody{padding:18px 22px}
+#guardBox .grid{gap:14px}
+#guardBox label{margin:0}
+#guardBox .note{margin:8px 0 0;font-size:13px;line-height:1.65}
+#guardBox .guardLimit{margin:16px 0;padding:11px 14px;color:#14584f;background:#e8f7f2;border-radius:9px;font-size:13px}
+#guardBox h3{margin:0 0 12px;font-size:15px}
+@media(max-width:650px){.dnsBar .note{order:3;width:100%;margin:0}.dnsBar a{margin-left:auto}#guardBox .guardBody{padding:14px}}
+</style><script src="/panel-script?v=19" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -294,7 +311,7 @@
 <div class="line" style="margin-top:22px"><a href="/">取消</a><button>保存新密码</button></div>
 </form></section>
 {% elif view=='setup' %}
-<div class="headline"><h1>域名管理</h1><span class="note">DNSPod · {{cfg.zone or '待配置'}} · {{groups|length}} 个解析组</span><a href="/?view=setup">刷新统计</a></div>
+<div class="dnsBar"><h1>域名管理</h1><button type="button" id="guardOpen" aria-haspopup="dialog" aria-controls="guardBox">流量关机保护</button><span class="note">DNSPod · {{cfg.zone or '待配置'}} · {{groups|length}} 个解析组</span><a class="alt" href="/?view=setup">刷新统计</a></div>
 <p class="note">共用一个节点池，每台仅分配给一个域名。优先级数字越小越先补位，不抢占在用节点。用量按北京时间统计，单位 GB，从升级后开始记录。</p>
 {% if ok %}<p class="green">配置已保存，后台正在同步。</p>{% endif %}<p class="red">{{error}}</p>
 {% macro editor(g,first,new) %}
@@ -322,20 +339,22 @@
 {% endmacro %}
 {{editor({},not cfg,true)}}
 {% for g in groups %}{{editor(g,g.sub==cfg.sub,false)}}{% endfor %}
-<section class="box" style="margin-top:18px"><h2>流量关机保护</h2>
+<dialog id="guardBox" aria-labelledby="guardTitle">
+<div class="guardHead"><h2 id="guardTitle">流量关机保护</h2><button type="button" class="alt" id="guardClose">关闭</button></div>
 <form action="/shutdown-time" method="post"><input type="hidden" name="csrf" value="{{csrf}}">
-<div class="grid">
+<div class="guardBody"><h3>退解析阈值 · 所有域名共用</h3><div class="grid">
 <label>常规退解析（GB）<input name="normal" type="number" min="1" max="194" required value="{{policy[0]}}"></label>
 <label>低峰退解析（GB）<input name="quiet" type="number" min="1" max="194" required value="{{policy[1]}}"></label>
 <label>低峰开始（北京时间）<input name="begin" type="time" required value="{{policy[2]}}"></label>
 <label>低峰结束（北京时间）<input name="end" type="time" required value="{{policy[3]}}"></label>
 </div>
-<p>新版节点强制关机：<b>195 GB（本地固定）</b>，当月已退解析不因阈值调高重新加入。旧版仍为 180 / 190 GB。</p>
-<label>管理端连续失联后关机（分钟）<input name="offline_minutes" type="number" min="5" max="1440" step="1" required value="{{offline_minutes}}"></label>
-<p class="note">默认 30 分钟，5～1440 分钟。仅新版节点支持，心跳成功后缓存。通信恢复取消失联计时，不取消流量保护。持续超时仍可能批量关机。</p>
-<label>流量兜底关机 / NY 延迟关闭（分钟）<input name="shutdown_minutes" type="number" min="5" max="1440" step="1" required value="{{shutdown_minutes}}"></label>
-<p class="note">默认 30 分钟，可设 5～1440 分钟（最长 24 小时）。下次心跳同步，已计时节点从原起点计算，缩短后可能立即关机。达到退解析线后按此时间关机，硬上限优先。主动缩减或到期优先替换时，从 DNS 删除确认起按此时间延迟停止 NY，不关机；重新解析成功取消。IP 异常立即停止 NY。</p>
-<button>保存流量保护设置</button></form></section>
+<p class="guardLimit">新版节点强制关机：<b>195 GB（本地固定）</b>，当月已退解析不因阈值调高重新加入。旧版仍为 180 / 190 GB。</p>
+<h3>延迟保护 · 5～1440 分钟</h3><div class="grid"><label>管理端连续失联后关机（分钟）<input name="offline_minutes" type="number" min="5" max="1440" step="1" required value="{{offline_minutes}}"></label>
+<label>流量兜底关机 / NY 延迟关闭（分钟）<input name="shutdown_minutes" type="number" min="5" max="1440" step="1" required value="{{shutdown_minutes}}"></label></div>
+<p class="note"><b>管理端失联：</b>仅新版节点支持。恢复通信后取消失联计时；持续超时可能导致批量关机。</p>
+<p class="note"><b>流量达标：</b>退解析后按设定时间关机。下次心跳同步，已计时节点仍从原起点计算，缩短时间可能立即关机。</p>
+<p class="note"><b>主动缩减或到期替换：</b>确认删除 DNS 后延迟停止 NY，不关机。重新解析成功取消倒计时。IP 异常立即停止 NY。</p>
+</div><footer><button type="button" class="alt" id="guardCancel">取消</button><button type="submit">保存流量保护设置</button></footer></form></dialog>
 {% else %}
 <section class="box"><h1>共用接入命令</h1><p>在每台新节点的 Debian 13 root Bash 中执行同一行。末尾 0 是本月已用 GB，非新机要修改。不需要 DNSPod 密钥。</p>
 {% if ok %}<p class="green">已轮换注册口令，已注册的节点不受影响。</p>{% endif %}

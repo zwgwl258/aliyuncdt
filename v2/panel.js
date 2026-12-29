@@ -374,3 +374,10 @@ for(const form of document.querySelectorAll('.dnsForm')){
     if(['pause','delete'].includes(action) && !confirm('确认'+e.submitter.textContent+'：'+form.elements.sub.value+'？'))e.preventDefault();
   };
 }
+
+if(el('guardOpen')){
+  const guard=el('guardBox');
+  el('guardOpen').onclick=()=>guard.showModal();
+  el('guardClose').onclick=el('guardCancel').onclick=()=>guard.close();
+  guard.onclose=()=>guard.querySelector('form').reset();
+}
