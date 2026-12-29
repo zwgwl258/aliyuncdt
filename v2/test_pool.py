@@ -813,6 +813,39 @@ async def autosync(root):
     db.close()
     print('PASS: encrypted credentials, 300s scheduling, restart, auth pause, clear')
 
+async def relink_test(root):
+    import json
+    root.mkdir()
+    auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
+    h={'Host':'1.1.1.1:8787','Origin':'https://1.1.1.1:8787'}
+    ip='1.0.0.1'
+    with patch.object(hub,'ipv4',return_value=ip):
+        async with TestClient(TestServer(hub.make_app(root,auth,'a'*64))) as client:
+            res=await client.post('/login',headers=h,data={'username':'admin','password':'testing'},allow_redirects=False)
+            login=dict(h,Cookie='cdt='+res.cookies['cdt'].value)
+            db=d.connect(root/'pool.sqlite')
+            now=int(time.time())
+            snap=dict(rows=[['i-test',ip,'运行中','','2099-01-01 00:00:00']],meters={'i-test':[179,200,True]},
+                cycle=d.month(now),stamp=d.dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S'))
+            for k,v in [(9,snap),(10,dict(paused=True)),(2,dict(limit=0))]:
+                db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',(k,json.dumps(v)))
+            db.execute("INSERT INTO nodes(id,ip,used,cycle,token,joined) VALUES(47,'8.8.8.8',180210000000,?,'old',?)",(d.month(now),now-600))
+            html=await (await client.get('/?view=reseller',headers=login)).text()
+            assert '双向核对 · 1 / 1' in html,html[:80]
+            csrf=re.search('name="csrf" value="([0-9a-f]+)"',html)[1]
+            form=dict(csrf=csrf,action='link-node',original='47|8.8.8.8',target='i-test|'+ip,confirm='yes')
+            page=await (await client.post('/reseller',headers=login,data=form)).text()
+            invite=re.search(r'([0-9a-f]{64}) 180[.]210000000',page)[1]
+            payload=dict(token='b'*64,used=180210000000,guard195=True,invite=invite)
+            async def join(**kw):
+                return (await client.post('/api/join',headers=h,json=dict(payload,**kw))).status
+            assert await join(used=0)==403
+            with patch.object(hub,'ipv4',return_value='9.9.9.9'):assert await join()==403
+            assert await join()==200 and await join()==403
+            assert tuple(db.execute('SELECT id,ip,used,joined FROM nodes').fetchone())==(47,ip,180210000000,now-600)
+            assert hub.link_inventory(db,snap['rows'],now)['matched']==1
+            db.close()
+
 async def panel(root):
     auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
     headers={'Host':'1.1.1.1:8787','Origin':'https://1.1.1.1:8787'}
@@ -1110,4 +1143,5 @@ if __name__=='__main__':
         asyncio.run(month_start_test())
         asyncio.run(change_test())
         asyncio.run(inventory_http())
+        asyncio.run(relink_test(Path(tmp)/'relink'))
         asyncio.run(panel(Path(tmp)))

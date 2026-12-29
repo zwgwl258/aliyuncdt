@@ -436,7 +436,49 @@ async def replace_ip(db,session,rows,regions,target,now):
         return ''
     return '实例或节点状态已变化，未换 IP。' if target else ''
 
+def link_inventory(db,rows,now):
+    nodes=db.execute("SELECT * FROM nodes WHERE phase!='retired' ORDER BY id").fetchall()
+    ips=collections.Counter(r[1] for r in rows)
+    local=collections.Counter(r['ip'] for r in nodes)
+    ids=collections.Counter(r[0] for r in rows)
+    missing=[r for r in rows if not r[1] or not local[r[1]] or ips[r[1]]!=1 or ids[r[0]]!=1 or local[r[1]]!=1]
+    unique={r[1] for r in rows if ips[r[1]]==ids[r[0]]==1 and r[1]}
+    orphan=[r for r in nodes if r['ip'] not in unique or local[r['ip']]!=1]
+    return dict(missing=missing,orphan=orphan,matched=len(nodes)-len(orphan),now=now)
+
+def link_check(db,snapshot,node,old,instance,ip,now):
+    rows=snapshot.get('rows',[])
+    cycle=d.month(now)
+    try:stamp=dt.datetime.strptime(snapshot['stamp'],'%Y-%m-%d %H:%M:%S').replace(tzinfo=d.TZ).timestamp()
+    except (ValueError,KeyError,TypeError):stamp=0
+    if snapshot.get('cycle')!=cycle or not 0<=now-stamp<=600:
+        raise web.HTTPConflict(text='请先同步本月实例列表，再重新关联')
+    matches=[r for r in rows if r[0]==instance or r[1]==ip]
+    until=synced_expiries(rows).get(ip,0)
+    if (len(matches)!=1 or list(matches[0][:3])!=[instance,ip,'运行中'] or until<=now
+            or not ip or not instance or any(r[1]==old for r in rows)):
+        raise web.HTTPConflict(text='实例不唯一、非运行中、已到期或旧 IP 仍在列表中')
+    local=db.execute("""SELECT * FROM nodes WHERE phase!='retired'
+        AND (ip IN (?,?) OR old_ip IN (?,?))""",(old,ip,old,ip)).fetchall()
+    if len(local)!=1:raise web.HTTPConflict(text='地址冲突，请重新核对')
+    r=local[0]
+    if (r['id']!=node or r['ip']!=old or max(r['seen'],r['joined'])>now-180
+            or r['phase']!='waiting' or r['rid'] is not None or r['alias_id'] is not None or r['old_ip']
+            or r['failures'] or r['ny_until']):
+        raise web.HTTPConflict(text='原节点须失联至少 180 秒，无解析及待处理任务')
+    if db.execute("""SELECT 1 FROM month_starts WHERE status!='账号已变更' AND
+        ((node=? AND instance!=?) OR (node!=? AND instance=?))""",(node,instance,node,instance)).fetchone():
+        raise web.HTTPConflict(text='历史实例归属冲突')
+    meter=snapshot.get('meters',{}).get(instance)
+    if not meter:raise web.HTTPConflict(text='缺少平台流量，请同步后重试')
+    base=max(r['used'] if r['cycle']==cycle else 0,round(meter[0]*d.GB))
+    if base>=195*d.GB:raise web.HTTPConflict(text='已达强制关机线，请等待次月重置')
+    return base,until
+
 def init_starts(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS relinks(
+        digest TEXT PRIMARY KEY,node INTEGER UNIQUE,old TEXT,instance TEXT UNIQUE,ip TEXT UNIQUE,
+        cycle TEXT,base INTEGER,expires INTEGER)""")
     db.execute("""CREATE TABLE IF NOT EXISTS month_starts(
         node INTEGER,cycle TEXT,instance TEXT,ip TEXT,quota REAL,stopped INTEGER,
         confirmed INTEGER DEFAULT 0,attempts INTEGER DEFAULT 0,sent INTEGER DEFAULT 0,
@@ -751,6 +793,7 @@ def make_app(root,auth,pin):
             db.execute('BEGIN IMMEDIATE')
             with db:
                 if save:
+                    db.execute('DELETE FROM relinks')
                     put(11,False)
                     put(13,False)
                     put(12,False)
@@ -781,6 +824,8 @@ def make_app(root,auth,pin):
             if saved and not saved['paused'] and time.time()>=saved['next'] and (not sync_task or sync_task.done()):
                 sync_task=asyncio.create_task(sync_reseller(scheduled=True))
             await asyncio.sleep(1)
+    def install_command(invite,base):
+        return f"""(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" {NODE} && echo "{DIGEST}  $f" | sha256sum -c - && bash "$f") <<< '{auth["host"]} {pin} {invite} {base//d.GB}.{base%d.GB:09d}'"""
     async def home(req):
         sess=session(req)
         if not sess:return html(changed=req.query.get('changed')=='1')
@@ -794,7 +839,7 @@ def make_app(root,auth,pin):
             now=int(time.time())
             details,counts=instance_overview(db,rows,now)
             choices=change_candidates(db,rows,now,manual=True)
-            return html(view=view,csrf=sess[1],details=details,counts=counts,
+            return html(view=view,csrf=sess[1],details=details,counts=counts,links=link_inventory(db,rows,now),
                 month_auto=get(12,False),reviewed=req.query.get('reviewed')=='1',
                 review=db.execute("""SELECT rowid AS choice,* FROM month_starts WHERE cycle IN (?,?)
                     AND status IN ('疑似','等待重置','确认中','拒绝','已排除')
@@ -810,7 +855,7 @@ def make_app(root,auth,pin):
             return html(view=view,csrf=sess[1],enabled=settings.get('enabled'),configured='token' in settings,ok=req.query.get('ok')=='1')
         cmd=''
         if view=='join':
-            cmd=f"""(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" {NODE} && echo "{DIGEST}  $f" | sha256sum -c - && bash "$f") <<< '{auth["host"]} {pin} {get(1,None)} 0'"""
+            cmd=install_command(get(1,None),0)
         return html(view=view,csrf=sess[1],domain=get(4,''),cmd=cmd,groups=group_view(cfg,view=='setup'),cfg={k:cfg[k] for k in ('zone','sub','limit','ttl','lines') if k in cfg},
                     ok=req.query.get('ok')=='1')
     async def inventory(req):
@@ -853,6 +898,22 @@ def make_app(root,auth,pin):
             nonlocal sync_task,sync_error,session_jar
             if sync_task and not sync_task.done():raise web.HTTPConflict(text='正在同步')
             action=form.get('action','once')
+            if action=='link-node':
+                if not get(10,None) or form.get('confirm')!='yes':raise web.HTTPBadRequest()
+                try:
+                    ident,old=form['original'].split('|')
+                    node_id=int(ident)
+                    instance,ip=form['target'].split('|')
+                except (ValueError,KeyError):raise web.HTTPBadRequest()
+                now=int(time.time())
+                base,_=link_check(db,get(9,{}),node_id,old,instance,ip,now)
+                invite=secrets.token_hex(32)
+                digest=hashlib.sha256(invite.encode()).hexdigest()
+                db.execute('DELETE FROM relinks WHERE expires<=?',(now,))
+                db.execute('INSERT OR REPLACE INTO relinks VALUES(?,?,?,?,?,?,?,?)',
+                           (digest,node_id,old,instance,ip,d.month(now),base,now+600))
+                return html(view='relink',csrf=sess[1],original=node_id,ip=ip,base=base/d.GB,
+                            cmd=install_command(invite,base))
             if action=='save-ua':
                 ua=form.get('user_agent','')
                 if len(ua)>512 or any(not ' '<=c<='~' for c in ua):
@@ -906,6 +967,7 @@ def make_app(root,auth,pin):
                 put(13,False)
                 put(11,False)
                 session_jar=None
+                db.execute('DELETE FROM relinks')
                 db.execute('DELETE FROM settings WHERE id=10')
                 keyfile.unlink(missing_ok=True)
                 sync_error=''
@@ -1109,7 +1171,25 @@ def make_app(root,auth,pin):
         limit=d.threshold(policy,now) if modern else 180
         if join:
             invite=obj.get('invite')
-            if not isinstance(invite,str) or not hmac.compare_digest(invite.encode(),get(1,'').encode()):raise web.HTTPForbidden()
+            if not isinstance(invite,str):raise web.HTTPForbidden()
+            grant=db.execute('SELECT * FROM relinks WHERE digest=? AND expires>? AND cycle=?',
+                             (hashlib.sha256(invite.encode()).hexdigest(),now,cycle)).fetchone()
+            if grant:
+                if not modern or ip!=grant['ip'] or used!=grant['base']:raise web.HTTPForbidden()
+                base,until=link_check(db,get(9,{}),grant['node'],grant['old'],grant['instance'],ip,now)
+                if base>used:raise web.HTTPConflict(text='用量已变化，请重新生成命令')
+                if not get(2,None):raise web.HTTPConflict(text='请先配置 DNSPod')
+                db.execute('BEGIN IMMEDIATE')
+                with db:
+                    db.execute("""UPDATE nodes SET token=?,ip=?,seen=0,used=?,net='unknown',ny='absent',
+                        checked=0,attempted=0,bbr=NULL,synced_until=?,guard195=1,
+                        reached_at=CASE WHEN cycle=? THEN reached_at ELSE NULL END,cycle=? WHERE id=?""",
+                        (key,ip,used,until,cycle,cycle,grant['node']))
+                    db.execute('DELETE FROM relinks WHERE digest=?',(grant['digest'],))
+                return web.json_response(dict(ip=ip,policy=policy,offline_minutes=get(8,30),shutdown_minutes=get(5,30)))
+            if not hmac.compare_digest(invite.encode(),get(1,'').encode()):raise web.HTTPForbidden()
+            if db.execute('SELECT 1 FROM relinks WHERE expires>? AND cycle=? AND ? IN (ip,old)',(now,cycle,ip)).fetchone():
+                raise web.HTTPConflict(text='等待原节点重新关联，请使用专属命令')
             if used>=limit*d.GB:raise web.HTTPBadRequest()
             if not get(2,None):raise web.HTTPConflict(text='请先配置 DNSPod')
             if db.execute("SELECT 1 FROM nodes WHERE old_ip=?",(ip,)).fetchone():raise web.HTTPConflict()

@@ -5,7 +5,7 @@ if(el('copy')){
     try{await navigator.clipboard.writeText(el('cmd').value);el('copy').textContent='已复制'}
     catch{el('copy').textContent='请按 Ctrl+C 复制'}
   };
-  el('rotate').onsubmit=()=>confirm('旧命令将失效，已接入节点不受影响。确定轮换？');
+  if(el('rotate'))el('rotate').onsubmit=()=>confirm('旧命令将失效，已接入节点不受影响。确定轮换？');
 }
 function compareIPs(text,inventory){
   const seen=new Set(),missing=[],offline=[];
@@ -391,6 +391,10 @@ if(el('ipOpen')){
     el('ipLookup').value='';mode='all';filter();
   };
   filter();
+}
+if(el('linkOpen')){
+  el('linkOpen').onclick=()=>el('linkBox').showModal();
+  el('linkClose').onclick=()=>el('linkBox').close();
 }
 if(el('accountOpen')){
   const box=el('accountBox');
