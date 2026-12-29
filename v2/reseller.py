@@ -1,8 +1,9 @@
 """Inventory and guarded IP changes. Session cookies stay in memory."""
 import asyncio, ipaddress, json, os
 import re
-import aiohttp
-from yarl import URL
+import httpx
+from http.cookiejar import CookieJar
+from contextlib import asynccontextmanager
 
 SITE='https://yoomiao.com'
 STATES={'running':'运行中','stopped':'已停止','starting':'启动中','stopping':'停止中'}
@@ -26,15 +27,24 @@ def credentials(path,token=None,values=None):
         return cipher.encrypt(json.dumps(values).encode()).decode()
     return json.loads(cipher.decrypt(token.encode()))
 
+@asynccontextmanager
+async def exchange(session,method,url,timeout=20,**kwargs):
+    call=session.post if method=='POST' else session.get
+    response=await asyncio.wait_for(call(url,timeout=timeout,**kwargs),timeout)
+    if not getattr(session,'cdt_logged',False):
+        print('代理商连接协议：'+response.http_version,flush=True)
+        session.cdt_logged=True
+    yield response
+
 async def request(session,method,path,**kwargs):
-    async with session.request(method,SITE+path,allow_redirects=False,**kwargs) as response:
-        if method=='GET' and response.status==401:
+    async with exchange(session,method,SITE+path,**kwargs) as response:
+        if method=='GET' and response.status_code==401:
             raise Expired('会话已失效。')
-        if response.status!=200:
-            if response.status in (401,403,429) or (method=='POST' and response.status<500):
-                raise AuthError('认证或权限受限：HTTP '+str(response.status))
-            raise SyncError(('登录' if method=='POST' else '读取实例')+'失败：HTTP '+str(response.status))
-        result=await response.json()
+        if response.status_code!=200:
+            if response.status_code in (401,403,429) or (method=='POST' and response.status_code<500):
+                raise AuthError('认证或权限受限：HTTP '+str(response.status_code))
+            raise SyncError(('登录' if method=='POST' else '读取实例')+'失败：HTTP '+str(response.status_code))
+        result=response.json()
         if method=='GET' and result.get('code') in (401,'401'):
             raise Expired('会话已失效。')
         if result.get('code')!=200:
@@ -56,16 +66,15 @@ async def verify_identity(session,account,expected):
         raise AuthError('代理商账号 ID 或角色与登录记录不符，已停止本轮操作。')
 
 async def inventory(account,password,jar=None,reconcile=None):
-    timeout=aiohttp.ClientTimeout(total=20)
-    async with aiohttp.ClientSession(timeout=timeout,trust_env=False,cookie_jar=jar) as session:
-        jar=session.cookie_jar
+    if jar is None:jar=CookieJar()
+    async with httpx.AsyncClient(http2=True,timeout=20,trust_env=False,cookies=jar) as session:
         expected=getattr(jar,'cdt_identity',None)
-        if expected and jar.filter_cookies(URL(SITE+'/api/instances')):
+        if expected and 'cookie' in session.build_request('GET',SITE+'/api/instances').headers:
             try:
                 await verify_identity(session,account,expected)
                 return await read_pages(session,reconcile)
             except Expired:
-                session.cookie_jar.clear()
+                jar.clear()
         user=await request(session,'POST','/api/login',json={'username':account,'password':password})
         expected=identity(user,'user_id',account)
         await verify_identity(session,account,expected)
@@ -135,7 +144,7 @@ async def refresh_power(session,row,region):
                            params={'instance_id':row[0],'region':region},timeout=8)
     except AuthError:
         raise
-    except (SyncError,aiohttp.ClientError,asyncio.TimeoutError,ValueError,KeyError,TypeError,AttributeError):
+    except (SyncError,httpx.HTTPError,asyncio.TimeoutError,ValueError,KeyError,TypeError,AttributeError):
         return False
     if not isinstance(data,dict) or data.get('instance_id',row[0])!=row[0]:return False
     status=data.get('status')
@@ -168,9 +177,9 @@ def change_error(result):
     return label+(' · '+text if text else '')
 
 def response_info(response):
-    kind=response.content_type
+    kind=response.headers.get('content-type','').split(';',1)[0].strip().lower()
     if kind not in ('text/html','text/plain','application/json','application/problem+json'):kind='其他'
-    info=f'HTTP {response.status} · {kind} · 协议 HTTP/{response.version.major}.{response.version.minor}'
+    info=f'HTTP {response.status_code} · {kind} · 协议 {response.http_version}'
     for name in ('X-Request-ID','X-Trace-ID','CF-Ray'):
         value=response.headers.get(name,'')
         if re.fullmatch('[a-zA-Z0-9_-]{6,80}',value):
@@ -184,7 +193,7 @@ async def confirm_target(session,key,region,old):
         fresh.update(regions)
     try:
         rows=await asyncio.wait_for(read_pages(session,capture),25)
-    except (SyncError,asyncio.TimeoutError,aiohttp.ClientError,ValueError,TypeError,KeyError,AttributeError):
+    except (SyncError,asyncio.TimeoutError,httpx.HTTPError,ValueError,TypeError,KeyError,AttributeError):
         return False
     return (fresh.get(key)==region and sum(row[1]==old for row in rows)==1
             and any(row[:3]==[key,old,'运行中'] for row in rows))
@@ -211,7 +220,7 @@ async def verify_change(session,key,old,expected):
         if not addr.is_global or addr.is_multicast or sum(r[1]==ip for r in rows)!=1:
             return '','公网 IP 无效或冲突'
         return ip,'平台列表已核实'+(f' · 第 {attempt} 次' if expected else '')
-    except (SyncError,asyncio.TimeoutError,aiohttp.ClientError,ValueError,TypeError,KeyError,AttributeError) as exc:
+    except (SyncError,asyncio.TimeoutError,httpx.HTTPError,ValueError,TypeError,KeyError,AttributeError) as exc:
         return '','核对失败 · '+type(exc).__name__
 
 
@@ -234,23 +243,23 @@ async def change_ip(session,key,region,old,pause):
     try:
         headers={'Origin':SITE,'Referer':SITE+'/instances','Accept':'*/*','Content-Type':'application/json',
                  'Sec-Fetch-Dest':'empty','Sec-Fetch-Mode':'cors','Sec-Fetch-Site':'same-origin'}
-        async with session.post(SITE+'/api/ecs/change_ip',allow_redirects=False,timeout=aiohttp.ClientTimeout(total=120),
+        async with exchange(session,'POST',SITE+'/api/ecs/change_ip',timeout=120,
                                 headers=headers,
                                 json=dict(instance_id=key,region=region,eip=old)) as response:
             info=response_info(response)
-            if response.status==403:pause()
+            if response.status_code==403:pause()
             try:
-                result=await response.json(content_type=None)
-            except (ValueError,aiohttp.ClientError,asyncio.TimeoutError) as exc:
+                result=response.json()
+            except (ValueError,httpx.HTTPError,asyncio.TimeoutError) as exc:
                 return '',info+' · '+type(exc).__name__
             if not isinstance(result,dict):return '',info+' · 响应格式异常'
-            if response.status!=403 and str(result.get('code')).strip()=='403':pause()
-            if response.status!=200 or result.get('code')!=200:return '',info+' · '+change_error(result)
+            if response.status_code!=403 and str(result.get('code')).strip()=='403':pause()
+            if response.status_code!=200 or result.get('code')!=200:return '',info+' · '+change_error(result)
             if not result.get('ip_address'):return '','平台未返回新 IP'
             new=ipaddress.IPv4Address(result.get('ip_address',''))
             if new.is_global and str(new)!=old:return str(new),''
             return '','未返回不同的公网 IP'
-    except (asyncio.TimeoutError,aiohttp.ClientError,ValueError,TypeError,AttributeError) as exc:
+    except (asyncio.TimeoutError,httpx.HTTPError,ValueError,TypeError,AttributeError) as exc:
         return '',type(exc).__name__
 
 
@@ -267,13 +276,13 @@ async def manual_power(session,rows,regions,target):
         return '电源状态已变化或未能核实，未提交。'
     # Never propagate Expired after a write: inventory may retry a read with fresh login.
     try:
-        async with session.post(SITE+path,allow_redirects=False,timeout=30,
+        async with exchange(session,'POST',SITE+path,timeout=30,
                                 json=dict(instance_id=key,region=region)) as response:
-            if response.status!=200:return f'{title}未确认：HTTP {response.status}，请核对状态。'
-            result=await response.json()
+            if response.status_code!=200:return f'{title}未确认：HTTP {response.status_code}，请核对状态。'
+            result=response.json()
             if not isinstance(result,dict) or result.get('code')!=200:
                 return title+'未确认：'+(change_error(result) if isinstance(result,dict) else '响应异常')
-    except (aiohttp.ClientError,asyncio.TimeoutError,ValueError):
+    except (httpx.HTTPError,asyncio.TimeoutError,ValueError):
         return title+'结果未知，请先核对状态，不要重复提交。'
     for delay in (2,4,6):
         await asyncio.sleep(delay)
@@ -288,11 +297,11 @@ async def manual_power(session,rows,regions,target):
 
 async def start_instance(session,key,region):
     try:
-        async with session.post(SITE+'/api/ecs/start',allow_redirects=False,timeout=8,
+        async with exchange(session,'POST',SITE+'/api/ecs/start',timeout=8,
                                 json=dict(instance_id=key,region=region)) as response:
-            if response.status!=200:return '待核实'
-            result=await response.json()
+            if response.status_code!=200:return '待核实'
+            result=response.json()
             if result.get('code')==200:return '开机中'
             return '拒绝' if result.get('code') in (400,409) else '待核实'
-    except (aiohttp.ClientError,asyncio.TimeoutError,ValueError,AttributeError):
+    except (httpx.HTTPError,asyncio.TimeoutError,ValueError,AttributeError):
         return '待核实'

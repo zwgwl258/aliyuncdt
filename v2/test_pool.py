@@ -466,7 +466,7 @@ async def month_start_test():
     print('PASS: December rollover, two resets, 10+1, manual stop, expiry, quota and replay')
 
 async def change_test():
-    from aiohttp import web,ClientSession
+    from aiohttp import web
     db=d.connect(':memory:')
     d.init(db)
     hub.init_changes(db)
@@ -496,7 +496,7 @@ async def change_test():
     app=web.Application()
     app.router.add_post('/api/ecs/change_ip',change)
     app.router.add_get('/api/instances',verify)
-    async with TestServer(app) as server,ClientSession() as session:
+    async with TestServer(app) as server,hub.reseller.httpx.AsyncClient(http2=True,trust_env=False) as session:
         with patch.object(hub.reseller,'SITE',str(server.make_url('')).rstrip('/')):
             args=(db,session,rows,{'i-demo':'cn-test'})
             assert await hub.replace_ip(*args,('i-demo',167,old),now)
@@ -554,7 +554,7 @@ async def change_test():
             with patch.object(session,'post',side_effect=asyncio.TimeoutError) as post:
                 db.execute('DELETE FROM ip_changes')
                 assert not await hub.replace_ip(*args,('i-demo',168,old),now)
-                assert post.call_count==1 and post.call_args.kwargs['timeout'].total==120
+                assert post.call_count==1 and post.call_args.kwargs['timeout']==120
                 assert checks==['GET']*4 and rows[0][1]=='8.8.8.8'
                 rows[0][1]=old
             for denial in (1,2,3):
@@ -585,7 +585,7 @@ async def change_test():
     print('PASS: simulated #168, unique match, stale, wrong target, replay and usage')
 
 async def inventory_http():
-    from aiohttp import web,ClientSession
+    from aiohttp import web
     from unittest.mock import AsyncMock
     for action,initial,final,path in [('power-on','已停止','运行中','start'),('power-off','运行中','已停止','stop')]:
         ops=[]
@@ -597,7 +597,7 @@ async def inventory_http():
             return True
         app=web.Application()
         app.router.add_post('/api/ecs/'+path,post)
-        async with TestServer(app) as server,ClientSession() as client:
+        async with TestServer(app) as server,hub.reseller.httpx.AsyncClient(http2=True,trust_env=False) as client:
             rows=[['i-demo','192.0.2.1',initial]]
             args=(client,rows,{'i-demo':'cn-test'})
             target=(action,'i-demo','192.0.2.1')
@@ -644,7 +644,7 @@ async def inventory_http():
     async with TestServer(upstream) as server:
         with patch.object(hub.reseller,'SITE','http://localhost:'+str(server.port)):
             assert await hub.reseller.inventory('demo','example')==[['i-1','192.0.2.1','运行中','2026-12-28 17:57:16','2027-01-29 00:00:00'],['i-2','','已停止','','']]
-            jar=hub.reseller.aiohttp.CookieJar()
+            jar=hub.reseller.CookieJar()
             logins.clear()
             db=d.connect(':memory:')
             d.init(db)
@@ -666,7 +666,7 @@ async def inventory_http():
                     except hub.reseller.AuthError:pass
                     else:raise AssertionError('identity mismatch accepted')
             assert len(logins)==1
-            jar.update_cookies({'test':'expired'},hub.reseller.URL(hub.reseller.SITE+'/'))
+            next(c for c in jar if c.name=='test').value='expired'
             await hub.reseller.inventory('demo','example',jar)
             assert len(logins)==2
             for reject in (403,429,401):

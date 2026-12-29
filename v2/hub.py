@@ -658,7 +658,7 @@ def make_app(root,auth,pin):
                 sync_error='无法读取凭据，自动同步已暂停。请检查加密依赖或清除后重新保存。'
                 return
         try:
-            jar=session_jar if reuse and session_jar is not None else reseller.aiohttp.CookieJar()
+            jar=session_jar if reuse and session_jar is not None else reseller.CookieJar()
             deadline=time.monotonic()+200
             allow_change=target or (scheduled and get(11,False))
             readings={}
