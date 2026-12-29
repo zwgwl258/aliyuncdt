@@ -227,7 +227,36 @@
 #cloud table{margin-top:12px}
 #cloud .remove{margin-top:12px;font-size:13px}
 #cloud input[type=checkbox]{display:inline;width:16px;height:16px;vertical-align:middle}
-</style><script src="/panel-script?v=23" defer></script></head><body>
+#cloud.fleet{margin:16px 0}
+#cloud.fleet [hidden]{display:none}
+#cloud.fleet h1,#cloud.fleet h2,#cloud.fleet form,#cloud.fleet table{margin:0}
+#cloud.fleet .tools{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+#cloud .metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:14px 0}
+#cloud .metrics div,#cloud.fleet .box{background:#fff;border:1px solid #d7e4ee;border-radius:12px;padding:12px 16px}
+#cloud .metrics strong{display:block;font-size:24px}
+#cloud .metrics div:nth-child(3) strong{color:#087864}
+#cloud.fleet .box{width:100%;max-width:none;padding:0;overflow:hidden}
+#cloud .toolbar{padding:12px 16px}
+#cloud .scroll{overflow-x:auto}
+#cloud.fleet button{font-size:13px;padding:7px 12px}
+#cloud.fleet td{padding:10px 14px}
+#cloud.fleet td .tools{flex-wrap:nowrap}
+#cloud.fleet td small{display:block}
+#cloud.fleet .result{white-space:normal;overflow-wrap:anywhere;min-width:245px}
+#cloudTabs button,#cloud.fleet .link{background:none;color:#49647a}
+#cloudTabs button[aria-pressed=true]{background:#e2f7f2;color:#006e60}
+#cloud.fleet .link,#cloudRefresh{color:#087864;padding:5px;text-decoration:none}
+#cloud.fleet .unlink{color:#ae3940}
+#cloud #cloudSearch{width:230px;max-width:65vw;height:34px}
+#cloudEmpty{text-align:center;padding:30px 10px;color:#53718a}
+#cloud dialog{width:min(610px,94vw);border:0;border-radius:14px;padding:22px;color:inherit;max-height:90vh}
+#cloud dialog::backdrop{background:#102e4052}
+#cloud dialog .fields{grid-template-columns:1fr;margin-top:12px;gap:12px}
+#cloud dialog label{display:block;margin:0}
+#cloud dialog .danger{display:block;margin-top:16px}
+#cloud dialog small{display:block;margin:6px 0 12px}
+@media(max-width:680px){ #cloud .metrics{grid-template-columns:repeat(2,1fr);gap:8px} #cloud .toolbar{padding:10px} #cloud.fleet .tools{gap:5px} #cloud.fleet button{padding:7px 8px}}
+</style><script src="/panel-script?v=31" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -282,42 +311,53 @@
 <p>{{params.ImageId}} · {% if params.VSwitchId %}{{params.VSwitchId}} · {{params.SecurityGroupId}}{% else %}自动选择有库存的可用区，复用或创建 CDT 专用 VPC、交换机和安全组{% endif %}</p>
 <p>{{'自动申请并绑定 1 个香港 BGP 多线 EIP，按流量计费，峰值 200 Mbps。' if public else '仅创建内网实例，不分配公网 IP。'}}实例、云盘可能持续计费；停止不等于释放。</p>{% endif %}
 {% if probe %}<p>绑定后自动安装 CDT 探针并加入节点池，执行现有调度和流量保护。镜像须支持 cloud-init 首次启动脚本且未安装旧探针。</p>{% endif %}
-<form action="/aliyun" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{uid}}"><input type="hidden" name="ticket" value="{{ticket}}">
+<form action="/aliyun#jobs" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{uid}}"><input type="hidden" name="ticket" value="{{ticket}}">
 {% if public %}<p>请确认已开通 CDT，安全组只开放必要端口。EIP 可能独立计费，失败不会自动释放资源。ECS 预检不包含 EIP 配额和权限。</p>
 <label><input type="checkbox" name="network" value="yes" required> 同意申请 1 个收费 EIP 并开放公网访问</label><br>{% endif %}
 <label><input type="checkbox" name="confirm" value="yes" required> 已核对云控制台价格和配置，接受实际费用</label>
 <button name="action" value="execute">确认提交一次</button>　<a href="/?view=aliyun">取消</a></form></section></div>
 {% elif view=='aliyun' %}
-<div id="cloud">
-<div class="agentTop"><h1>阿里云 · 国际站</h1><span class="pill green">中国香港</span><small>{{accounts|length}} 个账号 · {{accounts|map(attribute='rows')|map('length')|sum}} 台 ECS · 按账号部署</small></div>
-<details class="box" {% if not accounts %}open{% endif %}><summary>＋ 添加账号</summary>
-<p class="note">请使用具有 ecs:DescribeInstances 权限的专用 RAM 用户。验证通过后加密保存在管理端，不使用主账号密钥。</p>
+<div id="cloud" class="fleet">
+{% set allrows=accounts|map(attribute='rows')|sum(start=[]) %}
+<div class="line"><div class="tools"><h1>阿里云 · 国际站</h1><span class="pill green">中国香港</span></div><button data-open="cloudAdd">＋ 添加账号</button></div>
+<div class="metrics">
+{% for title,num in [('接入账号',accounts|length),('ECS 实例',allrows|length),('运行中',allrows|selectattr('2','equalto','Running')|list|length),('已停止',allrows|selectattr('2','equalto','Stopped')|list|length)] %}
+<div><small>{{title}}</small><strong>{{num}}</strong></div>{% endfor %}
+</div>
+<div class="box">
+<div class="line toolbar"><div id="cloudTabs" class="tools"><button data-tab="accounts">账号管理</button><button data-tab="instances">实例列表</button><button data-tab="jobs">部署记录 · {{jobs|length}}</button></div>
+<div class="tools"><input id="cloudSearch" type="search" aria-label="搜索当前列表"><a href="/?view=aliyun" id="cloudRefresh">刷新</a></div></div>
+<div class="scroll">
+<table data-list="accounts"><thead><tr><th>账号备注</th><th>账号 UID</th><th>实例数</th><th>上次同步（北京时间）</th><th>操作</th></tr></thead><tbody>
+{% for a in accounts %}<tr data-uid="{{a.uid}}"><td><b>{{a.label}}</b></td><td>{{a.uid}}</td><td><button class="link" data-instances="{{a.uid}}">{{a.rows|length}} 台</button></td><td>{{a.stamp}}</td>
+<td><div class="tools"><button data-open="cloudLaunch">创建实例</button><button class="alt" data-open="cloudImage">导入镜像</button>
+<form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><button class="alt" name="action" value="sync">立即同步</button></form>
+<button class="link unlink" data-open="cloudRemove">移除</button></div></td></tr>{% endfor %}
+</tbody></table>
+<table hidden data-list="instances"><thead><tr><th>所属账号</th><th>实例 ID</th><th>公网 IPv4</th><th>规格</th><th>运行状态</th></tr></thead><tbody>
+{% for a in accounts %}{% for id,ip,state,kind in a.rows %}<tr><td>{{a.label}}<small>{{a.uid}}</small></td><td>{{id}}</td><td>{{ip}}</td><td>{{kind}}</td><td><span class="pill {{'green' if state=='Running' else 'muted' if state=='Stopped' else 'orange'}}">{{{'Running':'运行中','Stopped':'已停止','Starting':'启动中','Stopping':'停止中'}.get(state,state)}}</span></td></tr>{% endfor %}{% endfor %}</tbody></table>
+<table hidden data-list="jobs"><thead><tr><th>北京时间</th><th>账号 UID</th><th>操作</th><th>提交结果</th></tr></thead><tbody>
+{% for uid,op,stamp,result in jobs %}<tr><td>{{stamp}}</td><td>{{uid}}</td><td>{{'导入镜像' if op=='ImportImage' else '创建实例'}}</td><td class="result">{{result}}</td></tr>{% endfor %}
+</tbody></table></div>
+<div id="cloudEmpty" hidden></div>
+<div class="line toolbar"><small id="cloudCount"></small><div class="tools"><button class="alt" id="cloudPrev">上一页</button><button class="alt" id="cloudNext">下一页</button></div></div>
+</div>
+<p class="note">刷新仅更新面板记录。「立即同步」从阿里云获取实例。提交结果不明时，请先核对 ECS 和 EIP，避免重复计费。</p>
+<dialog id="cloudAdd" aria-label="添加阿里云账号"><div class="line"><h2>添加阿里云账号</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small><p class="note">请使用具有 ecs:DescribeInstances 权限的专用 RAM 用户。验证通过后加密保存在管理端，不使用主账号密钥。</p>
 <form class="fields" method="post" action="/aliyun" autocomplete="off">
 <input type="hidden" name="csrf" value="{{csrf}}">
 <label>账号备注<input name="label" maxlength="40" required></label>
 <label>AccessKey ID<input name="ak" required></label>
 <label>AccessKey Secret<input type="password" name="secret" autocomplete="new-password" required></label>
-<button name="action" value="add">验证并同步实例</button></form></details>
-{% if jobs %}<details class="box" open><summary>最近提交 · 北京时间</summary><p>绑定任务在后台执行。<a href="/?view=aliyun">刷新进度</a> · 核实成功后点击账号的「立即同步」更新列表。结果未知时请先核对 ECS 与 EIP，闲置资源可能收费。</p>
-<table><thead><tr><th>时间</th><th>账号 UID</th><th>操作</th><th>提交结果</th></tr></thead><tbody>
-{% for uid,op,stamp,result in jobs %}<tr><td>{{stamp}}</td><td>{{uid}}</td><td>{{op}}</td><td>{{result}}</td></tr>{% endfor %}
-</tbody></table></details>{% endif %}
-{% for a in accounts %}
-<section class="box"><div class="line"><b>{{a.label}} · {{a.rows|length}} 台</b><small>UID {{a.uid}} · 上次同步 {{a.stamp}} 北京时间</small>
-<form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><button name="action" value="sync">立即同步</button></form></div>
-<details class="box"><summary>OSS 导入镜像 · Debian / 2 GiB</summary>
-<p class="note">只需在镜像所属账号导入一次。请使用香港 OSS 中已安装系统的 x86_64 磁盘镜像，建议 QCOW2。不是 ISO 或分享链接。首次导入需授权 ECS 读取 OSS。</p>
-<form method="post" action="/aliyun" class="fields"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}">
-<label>Bucket 名称<input name="bucket" required placeholder="my-bucket"></label><label>对象路径<input name="object" required placeholder="images/debian.qcow2"></label><button name="action" value="image">预检导入</button></form></details>
-<details class="box"><summary>创建实例 · 香港抢占式</summary>
-<p class="note">ecs.e-c4m1.large · ESSD PL0 2 GiB · 继承镜像密码 · 可选自动绑定 EIP。网络留空时按库存自动选择可用区，复用或创建 cdt-managed 专用网络，不自动开放入站端口。手填时请同时指定同一 VPC 内的两个 ID。只读授权不能创建资源。</p>
-<form method="post" action="/aliyun" class="fields"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}">
-<label>已就绪镜像 ID<input name="image" required placeholder="m-…"></label><label>交换机 ID<input name="vsw" placeholder="自动获取 / 创建"></label><label>安全组 ID<input name="sg" placeholder="自动获取 / 创建"></label><label><input type="checkbox" checked name="public" value="yes"> 自动绑定 EIP · BGP 200 Mbps</label><label><input type="checkbox" checked name="probe" value="yes"> 自动安装 CDT 探针（需 cloud-init）</label><button name="action" value="launch">预检创建</button></form></details>
-<table><thead><tr><th>实例 ID</th><th>公网 IPv4</th><th>规格</th><th>运行状态</th></tr></thead><tbody>
-{% for id,ip,state,kind in a.rows %}<tr><td>{{id}}</td><td>{{ip}}</td><td>{{kind}}</td><td><span class="pill {{'green' if state=='Running' else 'muted' if state=='Stopped' else 'orange'}}">{{{'Running':'运行中','Stopped':'已停止','Starting':'启动中','Stopping':'停止中'}.get(state,state)}}</span></td></tr>
-{% else %}<tr><td colspan="4">香港地域暂无 ECS 实例</td></tr>{% endfor %}</tbody></table>
-<details class="remove"><summary>移除账号</summary><form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><label><input type="checkbox" name="confirm" value="yes" required>仅移除本地授权和实例列表，不删除云资源</label> <button class="danger" name="action" value="remove">确认移除</button></form></details></section>
-{% endfor %}</div>
+<button name="action" value="add">验证并同步实例</button></form></dialog>
+<dialog id="cloudImage" aria-label="OSS 导入镜像 · Debian / 2 GiB"><div class="line"><h2>OSS 导入镜像 · Debian / 2 GiB</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small><p class="note">只需在镜像所属账号导入一次。请使用香港 OSS 中已安装系统的 x86_64 磁盘镜像，建议 QCOW2。不是 ISO 或分享链接。首次导入需授权 ECS 读取 OSS。</p>
+<form method="post" action="/aliyun#jobs" class="fields"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="">
+<label>Bucket 名称<input name="bucket" required placeholder="my-bucket"></label><label>对象路径<input name="object" required placeholder="images/debian.qcow2"></label><button name="action" value="image">预检导入</button></form></dialog>
+<dialog id="cloudLaunch" aria-label="创建香港抢占式实例"><div class="line"><h2>创建香港抢占式实例</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small><p class="note">ecs.e-c4m1.large · ESSD PL0 2 GiB · 继承镜像密码 · 可选自动绑定 EIP。网络留空时按库存自动选择可用区，复用或创建 cdt-managed 专用网络，不自动开放入站端口。手填时请同时指定同一 VPC 内的两个 ID。只读授权不能创建资源。</p>
+<form method="post" action="/aliyun#jobs" class="fields"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="">
+<label>已就绪镜像 ID<input name="image" required placeholder="m-…"></label><label>交换机 ID<input name="vsw" placeholder="自动获取 / 创建"></label><label>安全组 ID<input name="sg" placeholder="自动获取 / 创建"></label><label><input type="checkbox" checked name="public" value="yes"> 自动绑定 EIP · BGP 200 Mbps</label><label><input type="checkbox" checked name="probe" value="yes"> 自动安装 CDT 探针（需 cloud-init）</label><button name="action" value="launch">预检创建</button></form></dialog>
+<dialog id="cloudRemove" aria-label="移除账号"><div class="line"><h2>移除账号</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small><form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value=""><label><input type="checkbox" name="confirm" value="yes" required>仅移除本地授权和实例列表，不删除云资源</label> <button class="danger" name="action" value="remove">确认移除</button></form></dialog>
+</div>
 {% elif view=='reseller' %}
 <div class="agentTop"><h1>代理商 · 实例管理</h1>
 <button type="button" id="linkOpen" aria-haspopup="dialog">双向核对 · {{links.missing|length}} / {{links.orphan|length}}</button>

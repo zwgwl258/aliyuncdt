@@ -529,3 +529,55 @@ if(el('guardOpen')){
   el('guardClose').onclick=el('guardCancel').onclick=()=>guard.close();
   guard.onclose=()=>guard.querySelector('form').reset();
 }
+
+if(el('cloudTabs')){
+  const root=el('cloud'),search=el('cloudSearch'),tables=Array.from(root.querySelectorAll('[data-list]'));
+  let active='accounts',page=1;
+  const render=()=>{
+    const words=search.value.trim().toLowerCase();
+    let count=0;
+    for(const t of tables){
+      t.hidden=t.dataset.list!==active;
+      if(t.hidden)continue;
+      for(const row of t.tBodies[0].rows){
+        const hit=row.textContent.toLowerCase().includes(words);
+        row.hidden=!hit||Math.floor(count/20)!==page-1;
+        if(hit)count++;
+      }
+    }
+    const total=Math.max(1,Math.ceil(count/20));
+    el('cloudEmpty').hidden=!!count;
+    el('cloudEmpty').textContent=words?'没有匹配的记录':({accounts:'还没有账号，点击右上角添加账号。',instances:'香港地域暂无 ECS 实例',jobs:'暂无部署记录'})[active];
+    el('cloudCount').textContent='共 '+count+' 条 · 第 '+page+' / '+total+' 页';
+    el('cloudPrev').disabled=page===1;
+    el('cloudNext').disabled=page>=total;
+  };
+  const select=(name,value='')=>{
+    active=name;page=1;search.value=value;
+    el('cloudRefresh').href='/?view=aliyun#'+name;
+    root.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tab===name)));
+    search.placeholder={accounts:'搜索账号或 UID',instances:'搜索账号、实例 ID 或 IP',jobs:'搜索 UID、操作或结果'}[name];
+    render();
+  };
+  root.addEventListener('click',e=>{
+    const b=e.target.closest('button');
+    if(!b)return;
+    if(b.dataset.tab)select(b.dataset.tab);
+    if(b.dataset.instances)select('instances',b.dataset.instances);
+    if(b.dataset.open){
+      const box=el(b.dataset.open),row=b.closest('tr');
+      box.querySelector('form').reset();
+      if(row){
+        box.querySelector('[name=uid]').value=row.dataset.uid;
+        box.querySelector('small').textContent=row.cells[0].textContent+' · UID '+row.dataset.uid;
+      }
+      box.showModal();
+    }
+    if(b.hasAttribute('data-dismiss'))b.closest('dialog').close();
+  });
+  root.querySelectorAll('dialog').forEach(box=>box.onclose=()=>box.querySelector('form').reset());
+  search.oninput=()=>{page=1;render();};
+  el('cloudPrev').onclick=()=>{page--;render();};
+  el('cloudNext').onclick=()=>{page++;render();};
+  select(['#jobs','#instances'].includes(location.hash)?location.hash.slice(1):'accounts');
+}
