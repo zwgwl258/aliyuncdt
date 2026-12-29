@@ -1,5 +1,6 @@
 """One interactive manual change through the running CDT admin service."""
 import argparse
+import datetime as dt
 import getpass
 import html
 import http.client
@@ -16,6 +17,35 @@ from urllib.parse import urlencode
 ROOT = Path('/var/lib/cdt-hub')
 
 
+def limit_reason(db, key, now):
+    zone = dt.timezone(dt.timedelta(hours=8))
+    today = dt.datetime.fromtimestamp(now, zone).replace(hour=0, minute=0, second=0, microsecond=0)
+    cache = db.execute('SELECT data FROM settings WHERE id=9').fetchone()
+    rows = json.loads(cache[0]).get('rows', []) if cache else []
+    ips = [r[1] for r in rows if r[0] == key]
+    if len(ips) != 1 or not ips[0]:
+        return '实例缓存中无唯一公网 IP，请先核对同步状态。'
+    ip = ips[0]
+    nodes = db.execute("SELECT id FROM nodes WHERE ip=? AND phase!='retired'", (ip,)).fetchall()
+    if len(nodes) != 1 or sum(r[1] == ip for r in rows) != 1:
+        return '公网 IP 未唯一匹配节点和实例。'
+    node = nodes[0][0]
+    events = db.execute('SELECT stamp,old,new,verified FROM ip_changes WHERE instance=? OR node=?',
+                        (key, node)).fetchall()
+    daily = [r for r in events if r[0] >= today.timestamp()]
+    reasons = []
+    if len(daily) >= 2:
+        reset = today + dt.timedelta(days=1)
+        reasons.append(f'今日提交 {len(daily)}/2，已核实成功 {sum(bool(r[2]) for r in daily)} 次；'
+                       f'失败也计入提交次数，北京时间 {reset:%Y-%m-%d %H:%M} 重置')
+    until = max((r[0] + 1800 for r in events), default=0)
+    if until > now:
+        reasons.append(f'冷却至北京时间 {dt.datetime.fromtimestamp(until, zone):%Y-%m-%d %H:%M:%S}')
+    if any(old == ip and (new or verified < 2) for _, old, new, verified in events):
+        reasons.append('旧 IP 有已换出或核对未完成的记录')
+    return f'#{node}：' + '；'.join(reasons) if reasons else '不在可操作名单，请检查同步、节点状态和到期时间。'
+
+
 def candidate(page, key):
     if 'id="syncBusy"' in page:
         sys.exit('同步进行中，未提交。')
@@ -26,8 +56,11 @@ def candidate(page, key):
         fields = dict(re.findall(r'name="(instance|node|old)" value="([^"]+)"', form))
         if fields.get('instance') == key:
             matches.append(fields)
+    if not matches:
+        with sqlite3.connect('file:/var/lib/cdt-hub/pool.sqlite?mode=ro', uri=True) as db:
+            sys.exit('未提交：' + limit_reason(db, key, time.time()))
     if len(matches) != 1:
-        sys.exit('未提交：目标不在唯一可操作名单。请检查账号同步、IP 异常、退解析、NY、冷却期及次数限制。')
+        sys.exit('未提交：目标存在多个匹配。')
     row = matches[0]
     if not row.get('node', '').isdigit() or not ipaddress.IPv4Address(row.get('old', '')).is_global:
         sys.exit('节点或地址无效，未提交。')
