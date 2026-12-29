@@ -640,6 +640,16 @@ async def change_test():
     db.execute("INSERT INTO ip_changes(stamp,node,instance,old,new,mode,verified) VALUES(?,168,'i-demo',?,'','手动',2)",(stamp-1,old))
     assert hub.change_candidates(db,rows,stamp,manual=True)
     assert not hub.change_candidates(db,rows,stamp)
+    flags=db.execute('SELECT * FROM settings WHERE id IN (11,13)').fetchall()
+    assert not hub.unlock_change(db,rows,stamp,'i-demo',168,old,now)
+    assert hub.unlock_change(db,rows,stamp,'i-demo',168,old,stamp-1)
+    assert not hub.unlock_change(db,rows,stamp,'i-demo',168,old,stamp-1)
+    assert db.execute('SELECT * FROM settings WHERE id IN (11,13)').fetchall()==flags
+    assert hub.change_candidates(db,rows,stamp)=={'i-demo':(168,old)}
+    assert db.execute('SELECT count(*) FROM ip_changes WHERE unlocked_at>0').fetchone()[0]==2
+    db.execute("INSERT INTO ip_changes(stamp,node,instance,old,new,mode) VALUES(?,168,'i-demo',?,'','自动')",(stamp,old))
+    assert not hub.change_candidates(db,rows,stamp)
+    assert not hub.unlock_change(db,rows,stamp,'i-demo',168,old,stamp)
     db.close()
     print('PASS: simulated #168, unique match, stale, wrong target, replay and usage')
 

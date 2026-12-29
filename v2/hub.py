@@ -325,6 +325,8 @@ def init_changes(db):
             db.execute("""INSERT INTO ip_changes(stamp,node,instance,old,new,mode)
                           SELECT stamp,node,instance,old,new,mode FROM ip_changes_old""")
             db.execute('DROP TABLE ip_changes_old')
+        if 'unlocked_at' not in cols:
+            db.execute("ALTER TABLE ip_changes ADD COLUMN unlocked_at INTEGER NOT NULL DEFAULT 0")
 
 def reconcile_changes(db,rows,now):
     latest={r[0]:r[1] for r in rows}
@@ -356,9 +358,33 @@ def change_candidates(db,rows,now,manual=False):
             AND ny IN ('ready','absent') AND reached_at IS NULL AND cycle=?
             AND used<exit_gb*1000000000 AND used<195000000000""",(node,old,d.month(now))).fetchone():continue
         if db.execute('''SELECT 1 FROM ip_changes WHERE (instance=? OR node=?) AND old=?
-            AND (?=0 OR new!='' OR verified<2) LIMIT 1''',(key,node,old,int(manual))).fetchone():continue
+            AND (new!='' OR verified<2 OR (?=0 AND unlocked_at=0)) LIMIT 1''',(key,node,old,int(manual))).fetchone():continue
         targets[key]=(node,old)
     return targets
+
+def change_locks(db,choices):
+    locks={}
+    for key,(node,ip) in choices.items():
+        row=db.execute("""SELECT stamp,node,instance,reason FROM ip_changes
+            WHERE (instance=? OR node=?) AND old=? AND unlocked_at=0
+            ORDER BY stamp DESC LIMIT 1""",(key,node,ip)).fetchone()
+        if row:
+            locks[key]=dict(stamp=row['stamp'],same=row['instance']==key and row['node']==node,
+                            reason='HTTP 403' if '403' in row['reason'] else '两次核对旧 IP 未变')
+    return locks
+
+def unlock_change(db,rows,now,key,node,ip,stamp):
+    db.execute('BEGIN IMMEDIATE')
+    with db:
+        choices=change_candidates(db,rows,now,manual=True)
+        if choices.get(key)!=(node,ip):return False
+        lock=change_locks(db,{key:(node,ip)}).get(key)
+        if not lock or not lock['same'] or lock['stamp']!=stamp:return False
+        if db.execute("""SELECT 1 FROM ip_changes WHERE old=? AND (instance=? OR node=?)
+            AND (instance!=? OR node!=?) AND unlocked_at=0""",(ip,key,node,key,node)).fetchone():return False
+        return bool(db.execute("""UPDATE ip_changes SET unlocked_at=? WHERE instance=? AND node=?
+            AND old=? AND new='' AND verified>=2 AND unlocked_at=0 AND stamp<=?""",
+            (now,key,node,ip,stamp)).rowcount)
 
 async def replace_ip(db,session,rows,regions,target,now):
     choices=change_candidates(db,rows,now,manual=bool(target))
@@ -760,7 +786,9 @@ def make_app(root,auth,pin):
             saved=get(10,None)
             last_sync=get(9,{})
             rows=last_sync.get('rows',[])
-            details,counts=instance_overview(db,rows,int(time.time()))
+            now=int(time.time())
+            details,counts=instance_overview(db,rows,now)
+            choices=change_candidates(db,rows,now,manual=True)
             return html(view=view,csrf=sess[1],details=details,counts=counts,
                 month_auto=get(12,False),reviewed=req.query.get('reviewed')=='1',
                 review=db.execute("""SELECT rowid AS choice,* FROM month_starts WHERE cycle IN (?,?)
@@ -769,8 +797,8 @@ def make_app(root,auth,pin):
                 start_counts=db.execute("SELECT status,count(*) AS n FROM month_starts WHERE cycle IN (?,?) GROUP BY status",
                     (d.month(time.time()),(dt.datetime.now(d.TZ).replace(day=1)-dt.timedelta(days=1)).strftime('%Y-%m'))).fetchall(),
                 starts=db.execute("SELECT *,datetime(stopped,'unixepoch','+8 hours') AS stop_cn FROM month_starts ORDER BY stopped DESC LIMIT 30").fetchall(),
-                choices=change_candidates(db,rows,int(time.time()),manual=True),automatic=get(11,False),ip_denied=get(13,False),
-                changes=db.execute("SELECT *,datetime(stamp,'unixepoch','+8 hours') AS stamp_cn FROM ip_changes ORDER BY stamp DESC LIMIT 20").fetchall(),stamp=last_sync.get('stamp'),
+                choices=choices,locks=change_locks(db,choices),unlocked=req.query.get('unlocked')=='1',automatic=get(11,False),ip_denied=get(13,False),
+                changes=db.execute("SELECT *,datetime(unlocked_at,'unixepoch','+8 hours') AS unlock_cn,datetime(stamp,'unixepoch','+8 hours') AS stamp_cn FROM ip_changes ORDER BY stamp DESC LIMIT 20").fetchall(),stamp=last_sync.get('stamp'),
                 ua_saved=req.query.get('ua_saved')=='1',reseller_ua=get(14,''),saved=bool(saved),paused=bool(saved and saved["paused"]),busy=bool(sync_task and not sync_task.done()),error=sync_error)
         if view=='ny':
             settings=get(3,{})
@@ -847,9 +875,17 @@ def make_app(root,auth,pin):
                 put(12,action=='enable-month')
                 db.execute("UPDATE month_starts SET confirmed=0 WHERE attempts=0")
                 return web.HTTPSeeOther('/?view=reseller')
-            if action in ('enable-ip','disable-ip','change-ip'):
+            if action in ('enable-ip','disable-ip','change-ip','unlock-ip'):
                 saved=get(10,None)
                 if not saved or (saved['paused'] and action!='disable-ip'):raise web.HTTPConflict()
+                if action=='unlock-ip':
+                    if form.get('confirmed')!='yes':raise web.HTTPBadRequest(text='请先核实平台没有进行中的任务')
+                    try:node,stamp=int(form['node']),int(form['stamp'])
+                    except (ValueError,KeyError):raise web.HTTPBadRequest()
+                    if not unlock_change(db,get(9,{}).get('rows',[]),int(time.time()),form.get('instance',''),
+                                         node,form.get('old',''),stamp):
+                        raise web.HTTPConflict(text='资格或锁定记录已变化，请重新同步后核实。')
+                    return web.HTTPSeeOther('/?view=reseller&unlocked=1')
                 if action=='change-ip':
                     key=form.get('instance','')
                     choice=change_candidates(db,get(9,{}).get('rows',[]),int(time.time()),manual=True).get(key)

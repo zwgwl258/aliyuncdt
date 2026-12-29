@@ -230,24 +230,33 @@
 <h3>最近 30 条记录 · 北京时间</h3>
 {% for e in starts %}<p>#{{e.node}} · {{e.ip}} · {{e.stop_cn}} · {{e.status}} · 尝试 {{e.attempts}} 次</p>{% else %}<p>暂无流量保护关机记录</p>{% endfor %}
 </dialog>
+{% if unlocked %}<p class="green">已解除该节点的历史锁定。{{'下一轮自动同步时重新检查资格。' if automatic and not ip_denied else '自动换 IP 仍暂停，确认权限正常后请手动开启。'}}</p>{% endif %}
 <dialog id="ipBox" aria-labelledby="ipTitle">
 <div class="line"><h2 id="ipTitle">公网 IP 管理</h2><button type="button" class="alt" id="ipClose">关闭</button></div>
 {% if ip_denied %}<p class="red" role="alert">代理商返回 403，已暂停自动换 IP。请查看最近换址记录并核实权限，确认问题解决后再手动开启。实例同步不受此开关影响。</p>{% endif %}
-<p><b>自动换 IP {{'已开启' if automatic else '已关闭'}} · 可操作 {{choices|length}} 台</b></p>
-<p>仅处理在线、IP 异常、已退解析且 NY 已停止的唯一匹配实例。旧 IP 将被释放。每轮最多 1 台，不设每日次数或固定冷却时间。到期不足或等于 24 小时跳过。结果不明时，平台与探针两次核对旧 IP 未变后，可在上方名单手动重试。请先确认平台没有进行中的任务。</p>
+<p><b>自动换 IP {{'已开启' if automatic else '已关闭'}} · 自动候选 {{choices|length - locks|length}} 台 · 手动可操作 {{choices|length}} 台 · 已锁定 {{locks|length}} 台</b></p>
+<p>仅处理在线、IP 异常、已退解析且 NY 已停止的唯一匹配实例。旧 IP 将被释放。每轮最多 1 台，不设每日次数或固定冷却时间。到期不足或等于 24 小时跳过。两次核对旧 IP 未变不代表任务一定失败。请在平台核实失败后再解锁。解锁不立即换址，也不会解除 403 全局暂停。</p>
 {% if not busy %}<form method="post" action="/reseller">
 <input type="hidden" name="csrf" value="{{csrf}}">
 {% if not automatic %}<label><input type="checkbox" required> 允许自动释放符合条件的旧 IP</label>{% endif %}
 <button name="action" value="{{'disable-ip' if automatic else 'enable-ip'}}">{{'关闭' if automatic else '开启'}}自动换 IP</button></form>
 {% if not paused %}{% for key,(node,old) in choices.items() %}
+{% if key in locks %}{% set lock=locks[key] %}
+<form method="post" action="/reseller">
+<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="instance" value="{{key}}">
+<input type="hidden" name="node" value="{{node}}"><input type="hidden" name="old" value="{{old}}"><input type="hidden" name="stamp" value="{{lock.stamp}}">
+<b class="orange">#{{node}} · {{old}} · 自动跳过：{{lock.reason}}</b>
+{% if lock.same %}<label><input type="checkbox" name="confirmed" value="yes" required>已核实上次换址失败，平台无进行中任务</label>
+<button name="action" value="unlock-ip">解除锁定</button>{% else %}历史实例匹配不一致，请核对。{% endif %}
+</form>{% endif %}
 <form method="post" action="/reseller" class="line">
 <input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="instance" value="{{key}}">
 <input type="hidden" name="node" value="{{node}}"><input type="hidden" name="old" value="{{old}}">
 <label><input type="checkbox" required> 确认释放 #{{node}} · {{old}} · {{key}}</label>
 <button name="action" value="change-ip">更换公网 IP</button></form>
 {% endfor %}{% endif %}{% endif %}
-{% if changes %}<details><summary>最近换址记录 · {{changes[0].new or ('旧 IP 未变' if changes[0].verified==2 else '结果待核实')}}</summary>
-{% for c in changes %}<p>{{c.stamp_cn}} · {{c.mode}} · #{{c.node}} · {{c.instance}} · {{c.old}} → {{c.new or ('两次核对仍为旧 IP，仅允许人工重试' if c.verified==2 else '待核实 · ' ~ c.verified ~ '/2 · 暂不重试')}}{% if c.reason %} · {{c.reason}}{% endif %}</p>{% endfor %}</details>{% endif %}
+{% if changes %}<details><summary>最近换址记录 · {{'成功' if changes[0].new else '已解锁' if changes[0].unlocked_at else '旧 IP 未变' if changes[0].verified>=2 else '待核实'}}</summary>
+{% for c in changes %}<p>{{c.stamp_cn}} · {{c.mode}} · #{{c.node}} · {{c.instance}} · {{c.old}} → {% if c.new %}成功 · {{c.new}}{% elif c.unlocked_at %}人工确认失败 · {{c.unlock_cn}} 已解锁{% elif c.verified>=2 %}旧 IP 未变 · 自动锁定{% else %}待核实 · {{c.verified}}/2{% endif %}{% if c.reason %} · {{c.reason}}{% endif %}</p>{% endfor %}</details>{% endif %}
 </dialog>
 {% endif %}
 <dialog id="accountBox" aria-labelledby="accountTitle">
