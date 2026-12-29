@@ -679,7 +679,7 @@ def make_app(root,auth,pin):
                     else:
                         sync_error=await replace_ip(db,session,rows,regions,target,int(time.time()))
                 if failed:sync_error=f'{failed} 台实例刷新失败，仍显示列表状态。'
-            rows=await asyncio.wait_for(reseller.inventory(account,pw,jar,reconcile),360 if allow_change else 240)
+            rows=await asyncio.wait_for(reseller.inventory(account,pw,jar,reconcile,user_agent=get(14,'')),360 if allow_change else 240)
             if save:
                 try:token=reseller.credentials(keyfile,values=[account,pw])
                 except Exception:
@@ -739,7 +739,7 @@ def make_app(root,auth,pin):
                 starts=db.execute("SELECT *,datetime(stopped,'unixepoch','+8 hours') AS stop_cn FROM month_starts ORDER BY stopped DESC LIMIT 30").fetchall(),
                 choices=change_candidates(db,rows,int(time.time()),manual=True),automatic=get(11,False),ip_denied=get(13,False),
                 changes=db.execute("SELECT *,datetime(stamp,'unixepoch','+8 hours') AS stamp_cn FROM ip_changes ORDER BY stamp DESC LIMIT 20").fetchall(),stamp=last_sync.get('stamp'),
-                saved=bool(saved),paused=bool(saved and saved["paused"]),busy=bool(sync_task and not sync_task.done()),error=sync_error)
+                ua_saved=req.query.get('ua_saved')=='1',reseller_ua=get(14,''),saved=bool(saved),paused=bool(saved and saved["paused"]),busy=bool(sync_task and not sync_task.done()),error=sync_error)
         if view=='ny':
             settings=get(3,{})
             return html(view=view,csrf=sess[1],enabled=settings.get('enabled'),configured='token' in settings,ok=req.query.get('ok')=='1')
@@ -766,6 +766,14 @@ def make_app(root,auth,pin):
             nonlocal sync_task,sync_error,session_jar
             if sync_task and not sync_task.done():raise web.HTTPConflict(text='正在同步')
             action=form.get('action','once')
+            if action=='save-ua':
+                ua=form.get('user_agent','')
+                if len(ua)>512 or any(not ' '<=c<='~' for c in ua):
+                    raise web.HTTPBadRequest(text='UA 仅支持最多 512 个可打印 ASCII 字符，不允许换行。')
+                if ua.strip()!=get(14,''):
+                    put(14,ua.strip())
+                    session_jar=None
+                return web.HTTPSeeOther('/?view=reseller&ua_saved=1')
             if action in ('power-on','power-off'):
                 saved=get(10,None)
                 key,ip=form.get('instance',''),form.get('old','')

@@ -197,7 +197,14 @@
 <button name="action" value="save">{{'验证并更新凭据' if saved else '保存并开启自动同步'}}</button>
 {% if not saved %}<button class="alt" name="action" value="once">仅同步一次</button>{% endif %}
 {% if saved %}<button class="alt" name="action" value="clear" formnovalidate>停止并清除凭据</button>{% endif %}
+</form>
+<form action="/reseller" method="post" autocomplete="off" style="border-top:1px solid #dce6ed;margin-top:16px;padding-top:14px">
+<input type="hidden" name="csrf" value="{{csrf}}">
+<label>自定义 UA（User-Agent）<input name="user_agent" maxlength="512" value="{{reseller_ua}}" placeholder="留空使用 HTTPX 默认 UA" spellcheck="false"></label>
+<p class="note">仅用于管理端访问代理商。留空保存可恢复默认，无需重新输入账号密码。</p>
+<button name="action" value="save-ua">单独保存 UA</button>
 </form></dialog>
+{% if ua_saved %}<p class="note">{{'已保存自定义 UA' if reseller_ua else '已恢复默认 UA'}}，下次请求生效。</p>{% endif %}
 <div class="cards" id="fleetStats">
 {% for key,title in [('total','实例总数'),('running','运行中'),('stopped','已关机'),('soon','7 天内到期'),('missing','运行中 · 未匹配'),('offline','运行中 · 探针失联')] %}
 <button type="button" data-mode="{{key}}">{{title}}<b>{{counts[key]}}</b></button>

@@ -65,9 +65,10 @@ async def verify_identity(session,account,expected):
     if identity(current,'id',account)!=expected:
         raise AuthError('代理商账号 ID 或角色与登录记录不符，已停止本轮操作。')
 
-async def inventory(account,password,jar=None,reconcile=None):
+async def inventory(account,password,jar=None,reconcile=None,user_agent=''):
     if jar is None:jar=CookieJar()
     async with httpx.AsyncClient(http2=True,timeout=20,trust_env=False,cookies=jar) as session:
+        if user_agent:session.headers['User-Agent']=user_agent
         expected=getattr(jar,'cdt_identity',None)
         if expected and 'cookie' in session.build_request('GET',SITE+'/api/instances').headers:
             try:

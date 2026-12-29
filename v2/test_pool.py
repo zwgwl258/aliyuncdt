@@ -650,12 +650,13 @@ async def inventory_http():
             d.init(db)
             db.execute("INSERT INTO nodes(ip,token,used,cycle,seen) VALUES('192.0.2.1','demo',0,'m',0)")
             async def check(session,rows,regions,meters):
+                assert session.headers['User-Agent']=='CDT/1.0'
                 assert await hub.reconcile_power(db,session,rows,regions,180)==0
                 assert await hub.reconcile_power(db,session,rows,regions,180)==0
                 bad=[['i-bad','192.0.2.1','已停止']]
                 assert await hub.reconcile_power(db,session,bad,{'i-bad':'cn-test'},179)==1
                 assert bad[0][2]=='已停止'
-            result=await hub.reseller.inventory('demo','example',jar,check)
+            result=await hub.reseller.inventory('demo','example',jar,check,user_agent='CDT/1.0')
             assert result[0][2]=='已停止' and calls==[dict(instance_id=k,region='cn-test') for k in ('i-1','i-bad')]
             db.close()
             await hub.reseller.inventory('demo','example',jar)
@@ -697,6 +698,11 @@ async def autosync(root):
         return h,re.search('name="csrf" value="([0-9a-f]+)"',text)[1]
     async with TestClient(TestServer(hub.make_app(root,auth,'a'*64))) as client:
         h,csrf=await setup(client)
+        for ua,status in [('bad\r\nX: 1',400),('A'*513,400),('CDT/1.0',303),('',303)]:
+            res=await client.post('/reseller',headers=h,data=dict(csrf=csrf,action='save-ua',user_agent=ua),allow_redirects=False)
+            assert res.status==status
+            if status==303:
+                assert f'name="user_agent" maxlength="512" value="{ua}"' in await (await client.get('/?view=reseller',headers=h)).text()
         with patch.object(hub.reseller,'inventory',return_value=[['i-demo','192.0.2.1','运行中']]):
             res=await client.post('/reseller',headers=h,data=dict(csrf=csrf,action='save',account='demo',upstream_password='test-private'),allow_redirects=False)
             assert res.status==303
