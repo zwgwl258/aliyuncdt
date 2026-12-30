@@ -70,7 +70,7 @@ print(ip)
 CHECK
 )
 echo "管理端公网 IPv4：$public_ip"
-src=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/96d9bc40a794140c52bfe2f94dfb306cf6cf7182/v2
+src=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/f00ca87affa2e6186941b60cd7193a4094439750/v2
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 (
@@ -81,7 +81,7 @@ trap 'rm -rf -- "$tmp"' EXIT
     sha256sum -c - <<'HASHES'
 ccd3629d6dcb93c58859ad131b4b10f6b64d9680887b1f4e137f81f079f058cd  change_ip_cli.py
 4015f021eb0ca27448d1c0613fc136001364ebdb244fbb49ae95d9718aee6df2  reseller.py
-e646148c73a5df08b4195251f9afdff83bb0f4165875fd80f267617e0a277ba6  hub.py
+401e03d68b36ee4e4700aa8b8c0bf1a8d436b91647b201b876b07b85f6d072a5  hub.py
 f7cad7b886a44b5bdfd927232ec952fd57a08774a4212da1ff1443a32bc21e82  dispatch.py
 6b1a569599c7765dfe7ad1946b7b29754f443e32626e54a30ca25deb265bb4ec  dnspod.py
 456f7deccd855420bafebe2c1b50d0023d048697e289b76c7f2145e33efa2c42  panel.js
