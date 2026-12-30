@@ -72,7 +72,7 @@ if (( need_probe )); then
     get aaf4f30accc9eb285a3b3d0117d7ebf10681f97b 9276201d84b972d7953065cf7f9a72074a8b429a27fe1988bc23a19a681a0963 node.sh
 fi
 if (( need_sk5 )); then
-    get 5fc8227d177d792b9d5f379cc86eae5240dcc5a0 cd3f8b50b524ff40752300e0c9650dd2c66c2fb20edb5d2359b60dbb040237ac sk5-debian.sh
+    get f98bc524ebc3e3450de3cc1e6126d9bd2567fb13 1e74818ca5dbc1eaa98ad70eaa36c2f4220e6b8174c44724d79a63c6072bfec2 sk5-debian.sh
 fi
 idle || exit 0
 if (( need_probe )); then
