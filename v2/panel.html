@@ -84,11 +84,27 @@
 #monthEmpty{text-align:center;padding:16px;color:#52697c}
 @media(max-width:690px){ .monthMetrics{grid-template-columns:repeat(2,1fr)} #monthBox{padding:12px}.monthBar form,.monthActions button[value="approve-stops"]{margin-left:0}}
 #monthBox::backdrop,#ipBox::backdrop,#sk5Box::backdrop,#accountBox::backdrop{background:#102b3e66}
-#sk5Box{max-height:90dvh;box-shadow:0 24px 70px #081e3833}
-#sk5Box .note{margin:12px 0 16px;padding:0;line-height:1.65}
-#sk5Box .fields :is(input,select){width:100%;margin-top:5px}#sk5Box .fields .line{flex-wrap:wrap;gap:8px}
-#sk5Box .fields{display:grid;gap:14px}
-#sk5Box .fields button{justify-self:end;margin-top:4px}
+#sk5Box{max-height:90dvh;overflow:auto;box-shadow:0 24px 70px #081e3833}
+#sk5Box>.line{margin-bottom:16px}
+#sk5Box .sk5-status{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;padding:12px 14px;background:#f5f9fb;border:1px solid #dfebf2;border-radius:10px}
+#sk5Box .sk5-status small{display:block;margin-top:3px;overflow-wrap:anywhere}
+#sk5Box .sk5-status .pill{flex:none;max-width:55%;white-space:normal}
+#sk5Box .sk5-saved{margin:10px 0 0;font-size:13px;color:#086c5e}
+#sk5Box .fields{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:13px 12px;margin-top:15px}
+#sk5Box .fields :is(input,select){width:100%;margin-top:5px}
+#sk5Box .sk5-wide{grid-column:1/-1}
+#sk5Box .sk5-mode-help{display:block;margin-top:5px;font-weight:400;line-height:1.5}
+#sk5Box [hidden]{display:none}
+#sk5Box .sk5-node-card{margin-top:8px;padding:10px 12px;border:1px solid #e0ecf1;border-radius:8px;background:#f7fafb}
+#sk5Box .sk5-node-tags{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:8px}
+#sk5Box .sk5-node-stats{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+#sk5Box .sk5-node-stats strong{display:block;font-size:14px;color:#17354e}
+#sk5Box .sk5-actions{display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;border-top:1px solid #e0ebf2;padding-top:12px}
+#sk5Box .sk5-actions>div{display:flex;gap:8px;flex-wrap:wrap}
+#sk5Box .sk5-actions>div:last-child{margin-left:auto}
+#sk5Box .sk5-actions button{font-size:13px;padding:7px 10px}
+#sk5Box .sk5-note{margin:0;color:#52697c;font-size:12px;line-height:1.55}
+@media(max-width:430px){#sk5Box{padding:16px}#sk5Box .fields{grid-template-columns:1fr}}
 #sk5Box h2,#accountBox h2,.agentTop h1{margin:0}
 .agentTop{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:18px 0 12px}
 .agentTop form{margin-left:auto}
@@ -339,7 +355,7 @@
 #cloud.fleet #jobsBox .toolbar{padding:12px 0}
 #jobsBox>.line,#jobsBox>.tools{flex-shrink:0}
 #jobsError:not(:empty){padding:8px;margin-bottom:10px}
-</style><script src="/panel-script?v=71" defer></script></head><body>
+</style><script src="/panel-script?v=73" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -371,18 +387,34 @@
 <form id="search" class="line tools"><input id="q" placeholder="搜索 IP 或节点编号" maxlength="45"><select id="tab"><option value="">全部节点</option><option value="active">解析调度中</option><option value="waiting">在线候补</option><option value="online">在线</option><option value="offline">失联</option><option value="errors">同步异常</option></select><button>查询</button><button type="button" id="sk5Open">SK5 代理</button><div id="carrierUsage" hidden title="最近 60 分钟按心跳上报时间累计已解析节点出网增量，含复用的默认流量。升级前无记录，失联 180 秒以上的间隔不补计。"></div><button class="alt right" type="button" id="refresh">刷新</button></form>
 <dialog id="sk5Box" aria-labelledby="sk5Title">
 <div class="line"><h2 id="sk5Title">SK5 代理设置</h2><button type="button" class="alt" id="sk5Close">关闭</button></div>
-<p class="note">只允许指定公网 IPv4 访问。NY 多节点待命只启用已安装 SK5、NY 正在运行且符合流量保护的在线节点；不自动改安全组、NY 或 DNS。SOCKS5 认证不加密。</p>
-<div class="line"><strong>服务状态</strong><span class="pill">{{sk5.state}}</span></div>
-{% if sk5.enabled and sk5.node %}<small>当前节点：#{{sk5.node}} · {{sk5.ip}}:{{sk5.port}}</small>{% endif %}
-{% if request_sk5_saved %}<p role="status">设置已保存，刷新页面查看当前节点及服务状态。</p>{% endif %}
+<div class="sk5-status"><div><strong>服务状态</strong>
+{% if sk5.enabled and sk5.node %}<small>当前节点 #{{sk5.node}} · {{sk5.ip}}:{{sk5.port}}</small>{% endif %}</div>
+<span class="pill{% if sk5.state=='运行中' or sk5.state.startswith('就绪 ') %} green{% endif %}">{{sk5.state}}</span></div>
+{% if request_sk5_saved %}<p class="sk5-saved" role="status">设置已保存。节点状态可刷新查看。</p>{% endif %}
+{% set sk5_mode='pool' if sk5.pool else 'auto' if sk5.auto else 'fixed' %}
 <form method="post" action="/sk5" class="fields" autocomplete="off">
 <input type="hidden" name="csrf" value="{{csrf}}">
-<label>节点选择<select name="node" required><option value="">请选择运行方式</option><option value="auto" {% if sk5.auto %}selected{% endif %}>自动选择 · NY 停止时切换</option><option value="pool" {% if sk5.pool %}selected{% endif %}>NY 多节点待命 · API 自动选可用出口</option>{% for n in sk5_nodes %}<option value="{{n.id}}" {% if not sk5.auto and n.id==sk5.node %}selected{% endif %}>#{{n.id}} · {{n.ip}} · {{'在线' if n.online else '离线'}} · {{n.phase}} · NY {{n.ny}}{% if n.net_bad %} · 网络异常{% endif %}{% if n.used is not none %} · 已用 {{'%.2f'|format(n.used)}} GB / 距退解析线 {{'%.2f'|format(n.left)}} GB{% else %} · 本月用量未上报{% endif %}</option>{% endfor %}</select></label>
-<label>允许访问的公网 IPv4<input name="source" required maxlength="15" placeholder="手动填写当前上网出口 IPv4" value="{{sk5.source|default('')}}"></label>
+<input type="hidden" name="node" value="{{(sk5.node or '') if sk5_mode=='fixed' else sk5_mode}}">
+<label class="sk5-wide">运行方式<select id="sk5Mode" aria-describedby="sk5ModeHelp">
+<option value="fixed" {% if sk5_mode=='fixed' %}selected{% endif %}>固定节点</option>
+<option value="auto" {% if sk5_mode=='auto' %}selected{% endif %}>单节点自动切换</option>
+<option value="pool" {% if sk5_mode=='pool' %}selected{% endif %}>NY 多节点待命</option>
+</select><small id="sk5ModeHelp" class="sk5-mode-help"></small></label>
+<div class="sk5-wide" id="sk5Fixed" {% if sk5_mode!='fixed' %}hidden{% endif %}>
+<label>固定节点<select id="sk5Node" {% if sk5_mode=='fixed' %}required{% else %}disabled{% endif %}>
+<option value="">请选择节点</option>
+{% for n in sk5_nodes %}<option value="{{n.id}}" {% if n.id==sk5.node %}selected{% endif %} data-online="{{'在线' if n.online else '离线'}}" data-phase="{{n.phase}}" data-ny="NY {{n.ny}}" data-network="{{'网络异常' if n.net_bad else ''}}" data-used="{{'%.2f GB'|format(n.used) if n.used is not none else '未上报'}}" data-left="{{'%.2f GB'|format(n.left) if n.left is not none else '—'}}">#{{n.id}} · {{n.ip}}</option>{% endfor %}
+</select></label>
+<div class="sk5-node-card" id="sk5NodeCard" aria-live="polite" hidden>
+<div class="sk5-node-tags"><span class="pill" data-sk5="online"></span><span class="pill" data-sk5="phase"></span><span class="pill" data-sk5="ny"></span><span class="pill" data-sk5="network" hidden></span></div>
+<div class="sk5-node-stats"><div><small>本月已用</small><strong data-sk5="used"></strong></div><div><small>距退解析线</small><strong data-sk5="left"></strong></div></div>
+</div></div>
+<label class="sk5-wide">允许访问的公网 IPv4<input name="source" required maxlength="15" placeholder="填写访问 SK5 的公网出口 IPv4" value="{{sk5.source|default('')}}"></label>
 <label>端口<input name="port" type="number" min="1024" max="65535" value="{{sk5.port|default(1080)}}" required></label>
 <label>账号<input name="username" maxlength="64" value="{{sk5.username|default('')}}" required></label>
-<label>密码<input name="password" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="{{'留空则保持原密码' if sk5.verifier else '8～128 位'}}"></label>
-<div class="line"><div class="line"><button type="button" class="alt" id="randomPair">随机账号和密码</button><button type="button" class="alt" id="showDraft">显示密码</button></div><div class="line">{% if sk5.enabled %}<button class="danger" name="action" value="stop" formnovalidate>停用</button>{% endif %}<button type="submit">保存并启用</button></div></div>
+<label class="sk5-wide">密码<input name="password" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="{{'留空则保持原密码' if sk5.verifier else '8～128 位'}}"></label>
+<p class="sk5-wide sk5-note">仅允许上面填写的 IP 访问。SOCKS5 认证不加密；不修改安全组、NY 或 DNS。</p>
+<div class="sk5-wide sk5-actions"><div><button type="button" class="alt" id="randomPair">随机账号和密码</button><button type="button" class="alt" id="showDraft">显示密码</button></div><div>{% if sk5.enabled %}<button class="danger" name="action" value="stop" formnovalidate>停用</button>{% endif %}<button type="submit">保存并启用</button></div></div>
 </form></dialog>
 <div class="dnsRibbon"><div id="dnsTabs" aria-label="按域名筛选"></div><button type="button" id="dnsLogOpen" aria-haspopup="dialog">解析日志</button></div>
 <dialog id="dnsHistory" aria-labelledby="dnsTitle">

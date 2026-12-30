@@ -674,6 +674,30 @@ if(el('cloudTabs')){
 
 if(el('sk5Open')){
   const box=el('sk5Box'),form=box.querySelector('form'),password=form.elements.password;
+  const mode=el('sk5Mode'),node=el('sk5Node'),card=el('sk5NodeCard');
+  const descriptions={
+    fixed:'手动指定一台节点，只有这台运行 SK5。',
+    auto:'始终只启用一台。当前节点的 NY 停止后，撤销授权并等待至少 60 秒再切换。',
+    pool:'符合条件的 NY 节点同时待命，API 出口可以自动选择可用节点。'
+  };
+  function renderNode(){
+    const fixed=mode.value==='fixed',selected=node.options[node.selectedIndex];
+    el('sk5Fixed').hidden=!fixed;
+    node.disabled=!fixed;
+    node.required=fixed;
+    form.elements.namedItem('node').value=fixed?node.value:mode.value;
+    el('sk5ModeHelp').textContent=descriptions[mode.value];
+    card.hidden=!fixed||!node.value;
+    if(card.hidden)return;
+    for(const item of card.querySelectorAll('[data-sk5]')){
+      const value=selected.dataset[item.dataset.sk5]||'';
+      item.textContent=value;
+      item.hidden=!value;
+      if(item.dataset.sk5==='online')item.classList.toggle('green',value==='在线');
+    }
+  }
+  mode.onchange=node.onchange=renderNode;
+  renderNode();
   const random=n=>Array.from(crypto.getRandomValues(new Uint8Array(n)),b=>
     'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-'[b&63]).join('');
   function reveal(show){
@@ -683,7 +707,7 @@ if(el('sk5Open')){
   el('sk5Open').onclick=()=>box.showModal();
   if(new URLSearchParams(location.search).has('sk5_saved'))box.showModal();
   el('sk5Close').onclick=()=>box.close();
-  box.onclose=()=>{form.reset();reveal(false);};
+  box.onclose=()=>{form.reset();reveal(false);renderNode();};
   el('randomPair').onclick=()=>{
     form.elements.username.value=random(12);
     password.value=random(24);
