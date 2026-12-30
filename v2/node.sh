@@ -15,7 +15,7 @@ elif command -v yum >/dev/null; then pm=yum
 else echo '未找到支持的包管理器：apt-get / dnf / yum'; exit 1
 fi
 enable_node_swap() (
-    local file=/cdtswap unit=/etc/systemd/system/cdtswap.swap free stage size bytes expected
+    local file=/cdtswap unit=/etc/systemd/system/cdtswap.swap free scratch stage size bytes expected fstype
     local new_file=0 new_unit=0
     exec 8>/run/cdt-swap.lock
     flock -n 8 || { echo 'Swap 配置正在执行，请稍后再试'; return 1; }
@@ -67,12 +67,33 @@ enable_node_swap() (
         return 0
     fi
     if [[ ! -e $file ]]; then
-        stage=$(mktemp /.cdtswap.XXXXXX) || return 1
-        trap 'rm -f -- "$stage"' EXIT
-        dd if=/dev/zero of="$stage" bs=1M count="$size" status=none &&
-            chmod 600 "$stage" && mkswap "$stage" &&
-            ln -T "$stage" "$file" || return 1
-        rm -f -- "$stage" || return 1
+        fstype=$(findmnt -n -o FSTYPE --target /) || return 1
+        case $fstype in
+            ext2|ext3|ext4|xfs|btrfs) ;;
+            *) echo "根分区文件系统 $fstype 不支持当前自动 Swap 文件方案，跳过"; return 0 ;;
+        esac
+        if [[ $fstype == btrfs ]] && ! command -v btrfs >/dev/null; then
+            if [[ $pm == apt-get ]]; then
+                apt-get update </dev/null &&
+                    DEBIAN_FRONTEND=noninteractive apt-get install --no-install-recommends -y btrfs-progs </dev/null || return 1
+            else
+                "$pm" install -y btrfs-progs </dev/null || return 1
+            fi
+        fi
+        scratch=$(mktemp -d /.cdtswap.XXXXXX) || return 1
+        stage=$scratch/swap
+        trap 'rm -f -- "$stage"; rmdir -- "$scratch"' EXIT
+        if [[ $fstype == btrfs ]]; then
+            echo '检测到 Btrfs，创建不使用写时复制的 Swap 文件'
+            btrfs filesystem mkswapfile --size "${size}m" "$stage" &&
+                btrfs inspect-internal map-swapfile "$stage" >/dev/null || return 1
+            if [[ $(getconf PAGESIZE) != 4096 ]]; then mkswap "$stage" || return 1; fi
+        else
+            dd if=/dev/zero of="$stage" bs=1M count="$size" status=none &&
+                mkswap "$stage" || return 1
+        fi
+        chmod 600 "$stage" && ln -T "$stage" "$file" || return 1
+        if ! rm -f -- "$stage"; then rm -f -- "$file"; return 1; fi
         new_file=1
     fi
     if [[ ! -e $unit ]]; then
