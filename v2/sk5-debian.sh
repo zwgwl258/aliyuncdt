@@ -2,6 +2,35 @@
 set -euo pipefail
 [[ $EUID == 0 && -f /etc/debian_version && -s /etc/cdt-node.json ]] || { echo "Requires an enrolled Debian node and root"; exit 1; }
 base=/opt/cdt-sk5
+configure_proxy_dns() (
+    set -e
+    local dropin=/etc/systemd/system/cdt-sk5.service.d
+    install -d -m 755 "$dropin"
+    printf '%s\n' 'nameserver 8.8.8.8' 'nameserver 1.1.1.1' 'options timeout:2 attempts:2' >"$base/resolv.conf.new"
+    awk '/^[[:space:]]*hosts[[:space:]]*:/ { if (!seen++) print "hosts: dns files"; next } { print } END { if (!seen) print "hosts: dns files" }' /etc/nsswitch.conf >"$base/nsswitch.conf.new"
+    chmod 644 "$base/resolv.conf.new" "$base/nsswitch.conf.new"
+    mv -f "$base/resolv.conf.new" "$base/resolv.conf"
+    mv -f "$base/nsswitch.conf.new" "$base/nsswitch.conf"
+    cat >"$dropin/.20-cdt-private-dns.new" <<'DNSUNIT'
+[Service]
+BindReadOnlyPaths=/opt/cdt-sk5/resolv.conf:/etc/resolv.conf
+BindReadOnlyPaths=/opt/cdt-sk5/nsswitch.conf:/etc/nsswitch.conf
+DNSUNIT
+    chmod 644 "$dropin/.20-cdt-private-dns.new"
+    mv -f "$dropin/.20-cdt-private-dns.new" "$dropin/20-cdt-private-dns.conf"
+)
+
+if [[ ${1:-} == --dns-fix ]]; then
+    [[ -f "$base/sync.py" && -f /etc/systemd/system/cdt-sk5.service && -f /etc/systemd/system/cdt-sk5-sync.service ]] || { echo 'SK5 is not installed on this node' >&2; exit 1; }
+    configure_proxy_dns
+    systemctl daemon-reload
+    if systemctl is-active --quiet cdt-sk5-sync.service; then
+        systemctl restart cdt-sk5-sync.service
+    fi
+    echo 'SK5 private DNS configured; host DNS unchanged'
+    exit
+fi
+
 if [[ ${1:-} == stop ]]; then
     systemctl disable --now cdt-sk5-sync.service
     systemctl stop cdt-sk5.service
@@ -127,6 +156,7 @@ RestartSec=10
 WantedBy=multi-user.target
 UNIT
 chmod 644 /etc/systemd/system/cdt-sk5{,-sync}.service
+configure_proxy_dns
 systemctl daemon-reload
 systemctl enable cdt-sk5-sync.service
 systemctl restart cdt-sk5-sync.service
