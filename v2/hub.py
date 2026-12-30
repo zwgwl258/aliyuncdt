@@ -1612,7 +1612,7 @@ def make_app(root,auth,pin):
             if req.query.get('preinstall_sk5')=='1':
                 cmd+=" && (s=$(mktemp) || exit 1; trap 'rm -f \"$s\"' EXIT; wget -qO \"$s\" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/180347a471e326648f5fdc5f3686895a74c869f7/v2/sk5-debian.sh && printf \"%s  %s\\n\" c91615bd0af9cc2af9911246b420e87d0bf66b2becb22e0fd50115a60cac5afa \"$s\" | sha256sum -c - && bash \"$s\" </dev/null || { echo \"SK5 setup failed; node enrollment succeeded.\" >&2; exit 1; })"
         return html(view=view,csrf=sess[1],domain=get(4,''),cmd=cmd,preinstall_sk5=view=='join' and req.query.get('preinstall_sk5')=='1',groups=group_view(cfg,view=='setup'),cfg={k:cfg[k] for k in ('zone','sub','limit','ttl','lines') if k in cfg},
-                    sk5=sk5_view(),sk5_nodes=db.execute("SELECT id,ip FROM nodes WHERE phase!='retired' ORDER BY id") if view=='pool' else [],request_sk5_saved=req.query.get('sk5_saved')=='1',ok=req.query.get('ok')=='1')
+                    sk5=sk5_view(),sk5_nodes=sk5_nodes() if view=='pool' else [],request_sk5_saved=req.query.get('sk5_saved')=='1',ok=req.query.get('ok')=='1')
     async def inventory(req):
         if not session(req):raise web.HTTPUnauthorized()
         cutoff=int(time.time())-180
@@ -1652,6 +1652,15 @@ def make_app(root,auth,pin):
             if sk5_status.get('rev')==cfg['rev']:
                 state=sk5_status['state'] if time.monotonic()-sk5_status['at']<35 else '节点未响应'
         return dict(cfg,state=state)
+
+    def sk5_nodes():
+        now=int(time.time())
+        cycle=d.month(now)
+        return [dict(id=r['id'],ip=r['ip'],online=r['seen']>now-180,
+                     phase=PHASE.get(r['phase'],'未知'),net_bad=r['net']=='bad',
+                     used=r['used']/d.GB if r['cycle']==cycle else None,
+                     left=max(0,r['exit_gb']-r['used']/d.GB) if r['cycle']==cycle else None)
+                for r in db.execute("SELECT id,ip,seen,phase,net,cycle,used,exit_gb FROM nodes WHERE phase!='retired' ORDER BY seen>? DESC,id",(now-180,))]
 
     async def sk5_config(req):
         throttle('sk5:'+req.remote,12)
