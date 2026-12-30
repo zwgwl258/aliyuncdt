@@ -36,17 +36,39 @@ if [[ ${1:-} == stop ]]; then
     systemctl stop cdt-sk5.service
     exit
 fi
-if [[ -e "$base" && ! -f "$base/sync.py" ]]; then exit 1; fi
+if [[ -L "$base" || -L "$base/pam" ]] ||
+   { [[ -e "$base" && ! -f "$base/sync.py" ]] &&
+     [[ -e /etc/systemd/system/cdt-sk5.service || -e /etc/systemd/system/cdt-sk5-sync.service ]]; }; then
+    echo 'SK5 has inconsistent existing files or services; inspect them before retrying.' >&2
+    exit 1
+fi
 export DEBIAN_FRONTEND=noninteractive
 apt-get update
 apt-get install --no-install-recommends -y libpam-pwdfile libwrap0
-install -d -m 700 "$base" "$base/pam"
-cd "$base"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-(cd "$tmp" && apt-get download dante-server && dpkg-deb -x ./*.deb extracted)
-install -m755 "$tmp/extracted/usr/sbin/danted" "$base/danted"
-"$base/danted" -v
+(
+    cd "$tmp"
+    if ( . /etc/os-release; [[ $ID == debian && $VERSION_ID == 13 ]] ) &&
+       [[ $(dpkg --print-architecture) == amd64 ]] &&
+       ! apt-cache show dante-server 2>/dev/null | grep '^Version:' >/dev/null; then
+        # Trixie has no native package; extract only a compatible verified executable.
+        echo 'Debian 13 amd64: downloading verified Dante 1.4.4 without changing APT sources.'
+        pkg=dante-server_1.4.4+dfsg2-1+b2_amd64.deb
+        wget -nv -t 2 -T 20 -O "$pkg" "https://deb.debian.org/debian/pool/main/d/dante/$pkg" ||
+            wget -nv -t 2 -T 20 -O "$pkg" 'https://snapshot.debian.org/file/e0c575f936c9b8677f6b095b0039cb72bd1528f8'
+        printf '%s  %s\n' 114b7c1777623ec6b445a8c4ba2d819eaef30d476a9dfea2b4605b67d4adc24e "$pkg" | sha256sum -c -
+    else
+        apt-get download dante-server
+    fi
+    dpkg-deb -x ./*.deb extracted
+)
+danted="$tmp/extracted/usr/sbin/danted"
+"$danted" -v
+install -d -m 700 "$base" "$base/pam"
+install -m755 "$danted" "$base/.danted.new"
+mv -f "$base/.danted.new" "$base/danted"
+cd "$base"
 umask 077
 printf '%s\n' 'auth required pam_pwdfile.so pwdfile=/opt/cdt-sk5/users' 'account required pam_permit.so' >pam/danted
 cp pam/danted pam/sockd
