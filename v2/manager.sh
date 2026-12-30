@@ -25,7 +25,7 @@ install_deps() (
     if [[ $pm == apt-get ]]; then
         export DEBIAN_FRONTEND=noninteractive
         apt-get update
-        apt-get install -y python3 python3-aiohttp python3-httpx python3-h2 python3-jinja2 python3-cryptography ca-certificates openssl wget util-linux passwd
+        apt-get install -y python3 python3-aiohttp python3-httpx python3-h2 python3-socksio python3-jinja2 python3-cryptography ca-certificates openssl wget util-linux passwd
     else
         "$pm" install -y python3 ca-certificates openssl wget util-linux shadow-utils
     fi
@@ -70,7 +70,7 @@ print(ip)
 CHECK
 )
 echo "管理端公网 IPv4：$public_ip"
-src=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/8df272d9365262b6d31367825693076b0abb0597/v2
+src=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/96d9bc40a794140c52bfe2f94dfb306cf6cf7182/v2
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 (
@@ -81,11 +81,11 @@ trap 'rm -rf -- "$tmp"' EXIT
     sha256sum -c - <<'HASHES'
 ccd3629d6dcb93c58859ad131b4b10f6b64d9680887b1f4e137f81f079f058cd  change_ip_cli.py
 4015f021eb0ca27448d1c0613fc136001364ebdb244fbb49ae95d9718aee6df2  reseller.py
-b9a25630851b131572b59bb1afd1c7047a03822b677328c90e2a9ee1afd67ecf  hub.py
+e646148c73a5df08b4195251f9afdff83bb0f4165875fd80f267617e0a277ba6  hub.py
 f7cad7b886a44b5bdfd927232ec952fd57a08774a4212da1ff1443a32bc21e82  dispatch.py
 6b1a569599c7765dfe7ad1946b7b29754f443e32626e54a30ca25deb265bb4ec  dnspod.py
-1a3d610f9c6b3afa243167dc01f9b1881bac8572075b8e2ae7c3a54b1d0ab7b4  panel.js
-1c5953d3bb2f313c9e2e83127715937220989754cf2ed23b060ad0f844ed394d  panel.html
+456f7deccd855420bafebe2c1b50d0023d048697e289b76c7f2145e33efa2c42  panel.js
+6c1d404f3b8aacf97ccd31e24adf6114b12e725134ca3e250375b94b4ede08cf  panel.html
 HASHES
 )
 if [[ $pm != apt-get ]]; then
@@ -93,7 +93,7 @@ if [[ $pm != apt-get ]]; then
     (
         umask 022
         "$py" -m venv /opt/cdt-hub/venv
-        /opt/cdt-hub/venv/bin/python -m pip install --disable-pip-version-check 'aiohttp>=3.8,<4' 'Jinja2>=3.1,<4' cryptography 'httpx[http2]>=0.23,<1'
+        /opt/cdt-hub/venv/bin/python -m pip install --disable-pip-version-check 'aiohttp>=3.8,<4' 'Jinja2>=3.1,<4' cryptography 'httpx[http2,socks]>=0.27,<1'
     )
     py=/opt/cdt-hub/venv/bin/python
 fi
