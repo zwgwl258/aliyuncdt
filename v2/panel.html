@@ -230,7 +230,7 @@
 #cloud.fleet{margin:16px 0}
 #cloud.fleet [hidden]{display:none}
 #cloud.fleet h1,#cloud.fleet h2,#cloud.fleet form,#cloud.fleet table{margin:0}
-#cloud.fleet .tools{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+#cloud.fleet .tools{padding:0;min-width:0;display:flex;align-items:center;gap:9px;flex-wrap:wrap}
 #cloud .metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:14px 0}
 #cloud .metrics div,#cloud.fleet .box{background:#fff;border:1px solid #d7e4ee;border-radius:12px;padding:12px 16px}
 #cloud .metrics strong{display:block;font-size:24px}
@@ -238,24 +238,41 @@
 #cloud.fleet .box{width:100%;max-width:none;padding:0;overflow:hidden}
 #cloud .toolbar{padding:12px 16px}
 #cloud .scroll{overflow-x:auto}
-#cloud.fleet .toolbar{margin:0;padding:13px 16px}
+#cloud.fleet .toolbar{margin:0;padding:11px 15px;gap:10px}
 #cloud.fleet #cloudSearch{width:265px}
 #cloud.fleet table[data-list=accounts] :is(td,th){padding:10px 8px;white-space:nowrap;font-size:13px}
 #cloud.fleet table[data-list=accounts] :is(td,th):first-child{padding-left:15px}
 #cloud.fleet table[data-list=accounts] td:first-child small{display:block;max-width:145px;white-space:normal;overflow-wrap:anywhere;font-size:12px;color:#60798e}
 #cloud.fleet table[data-list=accounts] tbody tr:hover{background:#f7fbfc}
-#cloud.fleet td .cloud-actions,#cloud.fleet .cloud-actions form{display:flex;gap:6px;align-items:center;flex-wrap:nowrap}
-#cloud.fleet .cloud-actions button{font-size:12px;height:30px;line-height:16px;border-radius:7px;padding:0 9px}
-#cloud.fleet td .cloud-actions{flex-wrap:wrap;max-width:220px;min-width:150px}#cloud.fleet td dialog{white-space:normal}#cloud.fleet .cloud-actions .bill-link{background:#e4f6f2;color:#006a60}
-#cloud.fleet .cloud-actions .unlink{color:#b73e43;padding:0 4px}
-#cloud.fleet .cloud-actions .unlink:hover{background:#ffefef}
+#cloud.fleet td .cloud-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap;width:244px;padding:0}
+#cloud.fleet .cloud-actions>form{display:flex;gap:6px;flex:none}
+#cloud.fleet .cloud-actions>button,#cloud.fleet .cloud-actions>form button{height:31px;border-radius:7px;padding:0 9px;flex:none;white-space:nowrap;font-size:12px}
+#cloud.fleet .cloud-actions .bill-link{background:#e4f6f2;color:#006a60}
+#cloud.fleet .cloud-actions>.unlink{color:#ab3543;border-left:1px solid #e0e9ef;border-radius:0;margin-left:auto;padding:0 6px 0 10px}
+#cloud.fleet .cloud-actions>.unlink:hover{background:#ffefef}
+#cloud.fleet td dialog{white-space:normal;overflow-wrap:anywhere}
+#cloud.fleet td dialog form{display:grid;gap:12px}
+#cloud.fleet td dialog p{margin:0;padding:0}
+#cloud.fleet td dialog form button{justify-self:end;padding:9px 14px}
+#cloud.fleet .cloud-actions .probe-list{display:grid;gap:5px;flex:none}
+#cloud.fleet .probe-list:empty{display:none}
+#cloud.fleet .probe-list button{background:#087664;color:white;height:31px;border-radius:7px;padding:0 9px;font-size:12px;white-space:nowrap}
+#cloud.fleet td:first-child>b{display:block;max-width:145px;white-space:normal;overflow-wrap:anywhere}
+#cloud.fleet .slot small{max-width:155px;text-overflow:ellipsis;overflow:hidden}
+#cloud.fleet .scroll:focus-visible{outline:2px solid #087664;outline-offset:-2px}
+#cloud.fleet .cloud-help{font-size:13px;color:#536c7d;margin:12px 2px}
+#cloud.fleet .cloud-help summary{font-weight:500}
+#cloud.fleet .cloud-help p{margin:7px 0}
+#cloud.fleet #cloudRefresh{background:#edf3f6;border-radius:7px;padding:7px 11px;font-size:13px}
+#cloud.fleet .cloud-image{max-width:225px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+@media(max-width:680px){ #cloud.fleet .toolbar .tools:has(input){width:100%}#cloud.fleet #cloudSearch{flex:1;max-width:none;width:0}#cloud.fleet .cloud-image{max-width:170px}}
 #cloud.fleet button{font-size:13px;padding:7px 12px}
 #cloud.fleet td,#cloud.fleet th{padding:9px 10px}
 #cloud.fleet td button{padding:6px 8px}
 #cloud .slot{display:flex;flex-direction:column;justify-content:center;min-height:46px;align-items:flex-start;font-variant-numeric:tabular-nums}
 #cloud .slot+.slot{border-top:1px solid #e7eef3}
 #cloud .slot small{color:#587186;font-size:12px}
-#cloud.fleet td .tools{flex-wrap:nowrap}
+
 #cloud.fleet td small{display:block}
 #cloud.fleet .result{white-space:normal;overflow-wrap:anywhere;min-width:245px}
 #cloudTabs button,#cloud.fleet .link{background:none;color:#49647a}
@@ -347,7 +364,7 @@
 {% elif view=='aliyun' %}
 <div id="cloud" class="fleet">
 
-<div class="line"><div class="tools"><h1>阿里云 · 国际站</h1><span class="pill green">中国香港</span></div><div class="tools"><button class="alt" data-open="cloudIngress">安全组入站 · {{inbound|length}}</button><button data-open="cloudAuto">自动调度 · {{"开启" if apolicy.create else "关闭"}}</button><button class="alt" data-open="cloudImage">全局镜像设置 · {{shared_image or '未设置'}}</button><button data-open="cloudAdd">＋ 添加账号</button></div></div>
+<div class="line"><div class="tools"><h1>阿里云 · 国际站</h1><span class="pill green">中国香港</span></div><div class="tools"><button class="alt" data-open="cloudIngress">安全组入站 · {{inbound|length}}</button><button data-open="cloudAuto">自动调度 · {{"开启" if apolicy.create or apolicy.timer or apolicy.traffic else "关闭"}}</button><button class="alt cloud-image" title="{{shared_image or '未设置'}}" data-open="cloudImage">全局镜像设置 · {{'已配置' if shared_image else '未设置'}}</button><button data-open="cloudAdd">＋ 添加账号</button></div></div>
 <div class="metrics">
 {% for title,num in [('接入账号',accounts|length),('ECS 实例',allrows|length),('运行中',allrows|selectattr('2','equalto','Running')|list|length),('已停止',allrows|selectattr('2','equalto','Stopped')|list|length)] %}
 <div><small>{{title}}</small><strong>{{num}}</strong></div>{% endfor %}
@@ -355,11 +372,11 @@
 <div class="box">
 <div class="line toolbar"><div id="cloudTabs" class="tools"><button data-tab="accounts">账号与实例</button><button data-tab="jobs">部署记录 · {{jobs|length}}</button></div>
 <div class="tools"><input id="cloudSearch" type="search" aria-label="搜索当前列表"><a href="/?view=aliyun" id="cloudRefresh">刷新</a></div></div>
-<div class="scroll">
+<div class="scroll" tabindex="0" aria-label="阿里云列表，可横向滚动">
 <table data-list="accounts"><thead><tr><th>账号 / UID</th><th>实例 / 状态</th><th>公网 IPv4</th><th>计划释放</th><th>本月用量</th><th>估算剩余</th><th title="同步时查询 CDT 产品实例">CDT 状态</th><th>本月创建</th><th title="北京时间">上次同步</th><th>操作</th></tr></thead><tbody>
 {% for a in accounts %}<tr data-uid="{{a.uid}}"><td><b>{{a.label}}</b><small>{{a.uid}}</small>{% set auto=autos.get(a.uid,{}) %}
 <small>{{auto.note}}</small>{% if auto.due %}<time data-release="{{auto.due}}">{{auto.due}}</time>{% endif %}</td>
-<td>{% for r in a.rows %}<div class="slot" title="{{r[3]}}"><span class="pill {{'green' if r[2]=='Running' else 'muted' if r[2]=='Stopped' else 'orange'}}">{{{'Running':'运行中','Stopped':'已停止','Starting':'启动中','Stopping':'停止中'}.get(r[2],r[2])}}</span><small>{{r[0]}}</small></div>{% else %}<span class="pill muted">未创建</span>{% endfor %}</td>
+<td>{% for r in a.rows %}<div class="slot" title="{{r[3]}}"><span class="pill {{'green' if r[2]=='Running' else 'muted' if r[2]=='Stopped' else 'orange'}}">{{{'Running':'运行中','Stopped':'已停止','Starting':'启动中','Stopping':'停止中'}.get(r[2],r[2])}}</span><small title="{{r[0]}}">{{r[0]}}</small></div>{% else %}<span class="pill muted">未创建</span>{% endfor %}</td>
 <td>{% for r in a.rows %}<div class="slot">{{r[1]}}{% if r[1] in meters %}<small>节点 #{{meters[r[1]][0]}}</small>{% endif %}</div>{% else %}—{% endfor %}</td>
 <td>{% for r in a.rows %}<div class="slot">{% if r|length<5 %}待同步{% elif r[4] %}<time data-release="{{r[4]}}">{{r[4]}}</time>{% else %}未设置{% endif %}</div>{% else %}—{% endfor %}</td>
 <td>{% for r in a.rows %}<div class="slot">{{'%.2f GB'|format(meters[r[1]][1]/1e9) if r[1] in meters else '—'}}</div>{% else %}—{% endfor %}</td>
@@ -367,22 +384,22 @@
 {% set state=health_map.get(a.uid,'待同步') %}<td><span class="pill {{'green' if state=='正常' else 'red' if state in ('已受限','已停服') else 'orange'}}" title="CDT 产品状态，不代表 EIP 已升级">{{state}}</span></td>
 <td>{% if a.uid in used_uids %}<span class="pill muted">已提交</span>{% elif a.rows or auto.ticket %}已有任务{% else %}未创建{% endif %}</td>
 <td>{{a.stamp[:10]}}<small>{{a.stamp[11:]}}</small></td>
-<td><div class="tools cloud-actions">{% if not a.rows and a.uid not in used_uids and not auto.ticket %}<button data-open="cloudLaunch" {% if not shared_image %}disabled title="请先设置全局共享镜像"{% endif %}>创建实例</button>{% endif %}
+<td><div class="cloud-actions">{% if not a.rows and a.uid not in used_uids and not auto.ticket %}<button data-open="cloudLaunch" {% if not shared_image %}disabled title="请先设置全局共享镜像"{% endif %}>创建实例</button>{% endif %}
 <form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><button class="alt" name="action" value="sync" title="立即同步">同步</button> <button class="bill-link" name="action" value="bill">查询 CDT</button></form>
-{% for r in a.rows if r[2]=='Running' and r[1] not in meters and r[1]!='—' %}
+<div class="probe-list">{% for r in a.rows if r[2]=='Running' and r[1] not in meters and r[1]!='—' %}
 <button class="alt" data-open="assist-{{a.uid}}-{{loop.index}}">安装探针{% if a.rows|length>1 %} · {{r[1]}}{% endif %}</button>
 <dialog id="assist-{{a.uid}}-{{loop.index}}"><div class="line"><h2>云助手安装探针</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small>
 <form method="post" action="/aliyun"><input type="hidden" name="uid" value="{{a.uid}}"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="instance" value="{{r[0]}}"><input type="hidden" name="ip" value="{{r[1]}}">
 <p>{{r[0]}} · {{r[1]}}</p><p class="note">使用云助手执行安装脚本，加入节点池并执行流量关机策略。不会重建实例或修改安全组。</p>
-<label><input required type="checkbox" name="confirm" value="yes"> 已核实目标实例，且无进行中的安装任务</label><button name="action" value="install">确认安装</button></form></dialog>{% endfor %}
-<button class="link unlink" data-open="cloudRemove">移除</button></div></td></tr>{% endfor %}</tbody></table>
+<label><input required type="checkbox" name="confirm" value="yes"> 已核实目标实例，且无进行中的安装任务</label><button name="action" value="install">确认安装</button></form></dialog>{% endfor %}</div>
+<button class="link unlink" title="移除本地账号，不删除云资源" data-open="cloudRemove">移除</button></div></td></tr>{% endfor %}</tbody></table>
 <table hidden data-list="jobs"><thead><tr><th>北京时间</th><th>账号 UID</th><th>操作</th><th>提交结果</th></tr></thead><tbody>
 {% for uid,op,stamp,result in jobs %}<tr><td>{{stamp}}</td><td>{{uid}}</td><td>{{{'InstallProbe':'安装探针','AutoRelease':'自动释放','ImportImage':'导入镜像','AutoCreate':'自动创建'}.get(op,'创建实例')}}</td><td class="result">{{result}}</td></tr>{% endfor %}
 </tbody></table></div>
 <div id="cloudEmpty" hidden></div>
 <div class="line toolbar"><small id="cloudCount"></small><div class="tools"><button class="alt" id="cloudPrev">上一页</button><button class="alt" id="cloudNext">下一页</button></div></div>
 </div>
-<p class="note">估算剩余按 200 GB 减单台探针本月用量，未计其他产品或历史实例，不代表云端余额。仅按唯一 IP 匹配，多实例不估算。计划释放不含抢占回收。刷新仅更新面板记录。「立即同步」从阿里云获取实例。提交结果不明时，请先核对 ECS 和 EIP，避免重复计费。</p>
+<details class="cloud-help"><summary>流量估算与同步说明</summary><p>估算剩余按 200 GB 减单台探针本月用量，未计其他产品或历史实例，不代表云端余额。仅按唯一 IP 匹配，多实例不估算。计划释放不含抢占回收。刷新仅更新面板记录。「同步」从阿里云获取实例及 CDT 产品状态。提交结果不明时，请先核对 ECS 和 EIP，避免重复计费。</p></details>
 <dialog id="cloudIngress"><div class="line"><h2>全局入站规则</h2><button type="button" class="alt" data-dismiss>关闭</button></div>
 <p>仅应用于后续自动选网的新实例。修改规则不会变更旧组或手填安全组。留空不添加规则。</p>
 <form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}">
@@ -408,7 +425,7 @@
 <dialog id="cloudImage" aria-label="全局镜像设置"><div class="line"><h2>全局镜像设置</h2><button type="button" class="alt" data-dismiss>关闭</button></div>
 <p class="note">所有账号共用中国香港地域的共享镜像。请先在镜像所属账号将镜像共享给各目标 UID，无需添加来源账号。保存后仅影响新建实例，预检时核对访问权限。</p>
 <form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><label>共享镜像 ID<input name="image" required pattern="m-[A-Za-z0-9]{1,80}" placeholder="m-…" value="{{shared_image}}"></label><button name="action" value="save_image">保存设置</button></form></dialog>
-<dialog id="cloudLaunch" aria-label="创建香港抢占式实例"><div class="line"><h2>创建香港抢占式实例</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small><p class="note">ecs.e-c4m1.large · ESSD PL0 2 GiB · 继承镜像密码 · 可选自动绑定 EIP。网络留空时按库存自动选择可用区，复用或创建 cdt-managed 专用网络，按全局规则配置专用安全组。手填安全组不修改入站，时请同时指定同一 VPC 内的两个 ID。只读授权不能创建资源。</p>
+<dialog id="cloudLaunch" aria-label="创建香港抢占式实例"><div class="line"><h2>创建香港抢占式实例</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small><p class="note">ecs.e-c4m1.large · ESSD PL0 2 GiB · 继承镜像密码 · 可选自动绑定 EIP。网络留空时按库存自动选择可用区，复用或创建 cdt-managed 专用网络，按全局规则配置专用安全组。手填安全组不修改入站，请同时指定同一 VPC 内的两个 ID。只读授权不能创建资源。</p>
 <form method="post" action="/aliyun#jobs" class="fields"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="">
 <p>全局共享镜像：<strong>{{shared_image}}</strong></p><label>交换机 ID<input name="vsw" placeholder="自动获取 / 创建"></label><label>安全组 ID<input name="sg" placeholder="自动获取 / 创建"></label><label><input type="checkbox" checked name="public" value="yes"> 自动绑定 EIP · BGP 200 Mbps</label><label><input type="checkbox" checked name="probe" value="yes"> 自动安装 CDT 探针（需 阿里云云助手）</label><button name="action" value="launch">预检创建</button></form></dialog>
 <dialog id="cloudRemove" aria-label="移除账号"><div class="line"><h2>移除账号</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small><form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value=""><label><input type="checkbox" name="confirm" value="yes" required>仅移除本地授权和实例列表，不删除云资源</label> <button class="danger" name="action" value="remove">确认移除</button></form></dialog>

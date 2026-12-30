@@ -540,7 +540,9 @@ if(el('cloudTabs')){
       t.hidden=t.dataset.list!==active;
       if(t.hidden)continue;
       for(const row of t.tBodies[0].rows){
-        const hit=row.textContent.toLowerCase().includes(words);
+        const cells=Array.from(row.cells);
+        if(active==='accounts')cells.pop();
+        const hit=!words||cells.some(cell=>cell.textContent.toLowerCase().includes(words));
         row.hidden=!hit||Math.floor(count/20)!==page-1;
         if(hit)count++;
       }
