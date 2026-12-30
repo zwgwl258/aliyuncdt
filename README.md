@@ -31,7 +31,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/97d27ce29aa053ed1aab2e03357ce3c0b98d8a88/v2/upgrade-ny.sh && echo "8220a6fd7aac67ae16ea41d8c5c4141209f8103adabddd0c77804d468910ff24  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/bd31aa193b9c9b8df9b45a1b6345d5a25b6ddd8c/v2/upgrade-ny.sh && echo "8033d762e7f7c5f089040e05d987849f89dba9a5ab5d2075934d02c2caad2f7f  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
@@ -58,7 +58,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/97d27ce29aa053ed1aab2e03357ce3c0b98d8a88/v2/manager.sh && echo "f030ecead1683282e7326659c547aaeb29498f1bde38ab963acb2c162e656c9f  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/bd31aa193b9c9b8df9b45a1b6345d5a25b6ddd8c/v2/manager.sh && echo "57a71717c79b9799707fd48f1bb7650e7716d837d7c850c4d9f85bf6f8558e37  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
@@ -204,7 +204,7 @@ systemctl disable --now cdt-node
 在已接入的 Debian V2 节点以 root 执行；可从有权限的云助手或批量 SSH 一次下发同一行。已经是当前版本的组件不动；只更新本月候补且 NY/SK5 均停止的节点。不重新注册，不修改 NY 和 DNS 调度或安全组。不支持的探针版本由原升级器拒绝覆盖。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/623bd7c3b624dc6b3f0dc899449da1a594fe9c14/v2/upgrade-node-sk5.sh && echo "e210fb48e36498201c5e8126965a0fa725d21710a8aeca5736817932c6621c1f  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/45562d13684d9b33607c8b28037c3ba2af5713f5/v2/upgrade-node-sk5.sh && echo "e3361e5211c7a5e72067631b34ac9ff44723d80b79555869b83dc3ce4606ef00  $f" | sha256sum -c - && bash "$f")
 ```
 
 ### 管理端单实例手动换址
