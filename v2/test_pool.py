@@ -1400,7 +1400,50 @@ def carriers():
     db.close()
     print('PASS: carrier quotas, default reuse, replacement, repair and drain')
 
+def sk5_failover():
+    import sqlite3
+    db=sqlite3.connect(':memory:')
+    db.row_factory=sqlite3.Row
+    db.execute("""CREATE TABLE nodes(id INTEGER PRIMARY KEY,ip,phase,ny,seen,net,cloud_drain,
+        cycle,reached_at,used,exit_gb)""")
+    now=1800000000
+    cycle=d.month(now)
+    def add(i,used=0,ny='running',seen=now,phase='live',drain=0,node_cycle=cycle):
+        db.execute("INSERT INTO nodes VALUES(?,?,?,?,?,'ok',?,?,NULL,?,195)",
+                   (i,f'192.0.2.{i}',phase,ny,seen,drain,node_cycle,used*d.GB))
+    add(1,20)
+    add(2,50)
+    add(3,1,ny='ready')
+    add(4,2,seen=now-180)
+    add(5,3,phase='retired')
+    add(6,195)
+    add(7,4,drain=1)
+    add(8,5)  # Has not polled the SK5 endpoint.
+    add(9,6,node_cycle='2020-01')
+    polls={(i,f'192.0.2.{i}'):100 for i in (1,2,3,4,5,6,7,9)}
+    choose=hub.sk5_next_target
+    initial=dict(enabled=True,auto=True,node=0,ip='',rev='initial')
+    assert choose(db,initial,polls,now,100,0,False)==initial
+    assert choose(db,initial,polls,now,145,0,True)==initial
+    assert choose(db,dict(initial,auto=False),polls,now,100,0,True)['node']==0
+    active=choose(db,initial,polls,now,100,0,True)
+    assert active['node']==1
+    assert choose(db,active,{},now,100,80,True)==active
+    db.execute('UPDATE nodes SET used=0 WHERE id=2')
+    assert choose(db,active,polls,now,101,0,True)==active
+    db.execute("UPDATE nodes SET ny='ready' WHERE id=1")
+    paused=choose(db,active,polls,now,101,0,True)
+    assert paused['node']==0 and paused['until']==now+60 and paused['rev']!=active['rev']
+    polls[(2,'192.0.2.2')]=161
+    assert choose(db,paused,polls,now+59,160,0,True)==paused
+    replacement=choose(db,paused,polls,now+60,161,0,True)
+    assert replacement['node']==2 and replacement['rev']!=paused['rev']
+    assert choose(db,replacement,polls,now+61,162,0,False)['node']==0
+    db.close()
+    print('PASS: SK5 read-only NY selection, ineligible peers, sticky target and delayed failover')
+
 if __name__=='__main__':
+    sk5_failover()
     legacy_lines()
     carriers()
     with tempfile.TemporaryDirectory() as tmp:

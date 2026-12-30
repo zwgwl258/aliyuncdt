@@ -368,12 +368,13 @@
 <form id="search" class="line tools"><input id="q" placeholder="搜索 IP 或节点编号" maxlength="45"><select id="tab"><option value="">全部节点</option><option value="active">解析调度中</option><option value="waiting">在线候补</option><option value="online">在线</option><option value="offline">失联</option><option value="errors">同步异常</option></select><button>查询</button><button type="button" id="sk5Open">SK5 代理</button><div id="carrierUsage" hidden title="最近 60 分钟按心跳上报时间累计已解析节点出网增量，含复用的默认流量。升级前无记录，失联 180 秒以上的间隔不补计。"></div><button class="alt right" type="button" id="refresh">刷新</button></form>
 <dialog id="sk5Box" aria-labelledby="sk5Title">
 <div class="line"><h2 id="sk5Title">SK5 代理设置</h2><button type="button" class="alt" id="sk5Close">关闭</button></div>
-<p class="note">只允许填写的公网 IPv4 访问。固定单节点，不跟随解析。需单独安装 Debian 服务。SOCKS5 认证不加密，请使用独立密码和可信网络。</p>
+<p class="note">只允许指定公网 IPv4 访问。自动模式只选择已安装 SK5、在线且 NY 正在运行的节点；撤销旧节点授权后至少等待 60 秒再切换。不修改 NY、DNS 或 API 出口代理设置。SOCKS5 认证不加密。</p>
 <div class="line"><strong>服务状态</strong><span class="pill">{{sk5.state}}</span></div>
-{% if request_sk5_saved %}<p role="status">设置已保存，节点同步需要约 15 秒。刷新页面查看状态。</p>{% endif %}
+{% if sk5.enabled and sk5.node %}<small>当前节点：#{{sk5.node}} · {{sk5.ip}}:{{sk5.port}}</small>{% endif %}
+{% if request_sk5_saved %}<p role="status">设置已保存，刷新页面查看当前节点及服务状态。</p>{% endif %}
 <form method="post" action="/sk5" class="fields" autocomplete="off">
 <input type="hidden" name="csrf" value="{{csrf}}">
-<label>固定节点<select name="node" required><option value="">请选择一台节点</option>{% for n in sk5_nodes %}<option value="{{n.id}}" {% if n.id==sk5.node %}selected{% endif %}>#{{n.id}} · {{n.ip}} · {{'在线' if n.online else '离线'}} · {{n.phase}}{% if n.net_bad %} · 网络异常{% endif %}{% if n.used is not none %} · 已用 {{'%.2f'|format(n.used)}} GB / 距退解析线 {{'%.2f'|format(n.left)}} GB{% else %} · 本月用量未上报{% endif %}</option>{% endfor %}</select></label>
+<label>节点选择<select name="node" required><option value="">请选择运行方式</option><option value="auto" {% if sk5.auto %}selected{% endif %}>自动选择 · NY 停止时切换</option>{% for n in sk5_nodes %}<option value="{{n.id}}" {% if not sk5.auto and n.id==sk5.node %}selected{% endif %}>#{{n.id}} · {{n.ip}} · {{'在线' if n.online else '离线'}} · {{n.phase}} · NY {{n.ny}}{% if n.net_bad %} · 网络异常{% endif %}{% if n.used is not none %} · 已用 {{'%.2f'|format(n.used)}} GB / 距退解析线 {{'%.2f'|format(n.left)}} GB{% else %} · 本月用量未上报{% endif %}</option>{% endfor %}</select></label>
 <label>允许访问的公网 IPv4<input name="source" required maxlength="15" placeholder="手动填写当前上网出口 IPv4" value="{{sk5.source|default('')}}"></label>
 <label>端口<input name="port" type="number" min="1024" max="65535" value="{{sk5.port|default(1080)}}" required></label>
 <label>账号<input name="username" maxlength="64" value="{{sk5.username|default('')}}" required></label>

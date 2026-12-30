@@ -1058,6 +1058,32 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
         if len({r[0] for r in rows})!=result['TotalCount']:raise ValueError()
         return str(who['AccountId']),rows
 
+def sk5_next_target(db,cfg,seen,now,tick,boot,ny_enabled):
+    """Choose a single target from nodes already polling for SK5 settings."""
+    if not cfg.get('enabled') or not cfg.get('auto'):
+        return cfg
+    current=cfg.get('node',0)
+    eligible="""phase!='retired' AND ny='running' AND seen>? AND net!='bad'
+        AND cloud_drain=0 AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000"""
+    args=(now-180,d.month(now))
+    def polling(row):
+        stamp=seen.get((row['id'],row['ip']))
+        return stamp is not None and tick-stamp<45
+
+    if current:
+        row=db.execute('SELECT id,ip FROM nodes WHERE '+eligible+' AND id=?',(*args,current)).fetchone() if ny_enabled else None
+        if row and row['ip']==cfg['ip'] and (polling(row) or tick-boot<45):
+            return cfg
+        # Stop offering the old target before any replacement is authorized.
+        return dict(cfg,node=0,ip='',until=now+60,rev=secrets.token_hex(16))
+    if not ny_enabled or now<cfg.get('until',0):
+        return cfg
+    for row in db.execute('SELECT id,ip FROM nodes WHERE '+eligible+' ORDER BY exit_gb*1000000000-used DESC,id',args):
+        if polling(row):
+            return dict(cfg,node=row['id'],ip=row['ip'],until=0,rev=secrets.token_hex(16))
+    return cfg
+
+
 def make_app(root,auth,pin):
     path=root/'pool.sqlite'
     db=d.connect(path)
@@ -1672,10 +1698,14 @@ def make_app(root,auth,pin):
         if not session(req):raise web.HTTPUnauthorized()
         return web.json_response(snapshot(req))
     sk5_status={}
+    sk5_seen=collections.OrderedDict()
+    sk5_boot=time.monotonic()
     def sk5_view():
         cfg=get(34,{})
         state='已关闭'
-        if cfg.get('enabled'):
+        if cfg.get('enabled') and cfg.get('auto') and not cfg.get('node'):
+            state='切换等待停用' if time.time()<cfg.get('until',0) else '等待 NY 运行节点'
+        elif cfg.get('enabled'):
             state='等待节点连接'
             if sk5_status.get('rev')==cfg['rev']:
                 state=sk5_status['state'] if time.monotonic()-sk5_status['at']<35 else '节点未响应'
@@ -1685,10 +1715,10 @@ def make_app(root,auth,pin):
         now=int(time.time())
         cycle=d.month(now)
         return [dict(id=r['id'],ip=r['ip'],online=r['seen']>now-180,
-                     phase=PHASE.get(r['phase'],'未知'),net_bad=r['net']=='bad',
+                     phase=PHASE.get(r['phase'],'未知'),ny=NY_LABEL.get(r['ny'],'未知'),net_bad=r['net']=='bad',
                      used=r['used']/d.GB if r['cycle']==cycle else None,
                      left=max(0,r['exit_gb']-r['used']/d.GB) if r['cycle']==cycle else None)
-                for r in db.execute("SELECT id,ip,seen,phase,net,cycle,used,exit_gb FROM nodes WHERE phase!='retired' ORDER BY seen>? DESC,id",(now-180,))]
+                for r in db.execute("SELECT id,ip,seen,phase,net,cycle,used,exit_gb,ny FROM nodes WHERE phase!='retired' ORDER BY seen>? DESC,id",(now-180,))]
 
     async def sk5_config(req):
         throttle('sk5:'+req.remote,12)
@@ -1698,6 +1728,15 @@ def make_app(root,auth,pin):
         row=db.execute("SELECT id,ip FROM nodes WHERE token=? AND phase!='retired'",(hashlib.sha256(token.encode()).hexdigest(),)).fetchone()
         if not row or req.remote!=row['ip']:raise web.HTTPForbidden()
         cfg=get(34,{})
+        tick=time.monotonic()
+        key=(row['id'],row['ip'])
+        sk5_seen[key]=tick
+        sk5_seen.move_to_end(key)
+        while sk5_seen and tick-next(iter(sk5_seen.values()))>=45:sk5_seen.popitem(last=False)
+        next_cfg=sk5_next_target(db,cfg,sk5_seen,int(time.time()),tick,sk5_boot,get(3,{}).get('enabled'))
+        if next_cfg!=cfg:
+            put(34,next_cfg)
+            cfg=next_cfg
         if not cfg.get('enabled') or cfg['node']!=row['id'] or cfg['ip']!=row['ip']:
             return web.json_response({'enabled':False})
         if obj.get('rev')==cfg['rev'] and obj.get('state') in ('ready','error'):
@@ -2065,15 +2104,22 @@ def make_app(root,auth,pin):
                     old.update(enabled=False,until=int(time.time())+60)
                     put(34,old)
                 return web.HTTPSeeOther('/?view=pool&sk5_saved=1')
+            auto=form.get('node')=='auto'
+            until=old.get('until',0)
             try:
                 source=ipv4(form.get('source','').strip())
-                nid=int(form.get('node',''))
-                if not 0<nid<2**63:raise ValueError()
-            except ValueError:raise web.HTTPBadRequest(text='请选择一台节点并填写单个公网 IPv4')
-            row=db.execute("SELECT ip FROM nodes WHERE id=? AND phase!='retired'",(nid,)).fetchone()
-            if not row:raise web.HTTPBadRequest(text='节点不存在或已退役')
-            if old.get('node')!=nid and (old.get('enabled') or time.time()<old.get('until',0)):
-                raise web.HTTPConflict(text='请先停用旧节点，等待 60 秒后再切换')
+                nid=old.get('node',0) if auto and old.get('enabled') else 0 if auto else int(form.get('node',''))
+                if not auto and not 0<nid<2**63:raise ValueError()
+            except ValueError:raise web.HTTPBadRequest(text='请选择自动或一台固定节点，并填写单个公网 IPv4')
+            if auto:
+                ip=old.get('ip','') if nid else ''
+            else:
+                row=db.execute("SELECT ip FROM nodes WHERE id=? AND phase!='retired'",(nid,)).fetchone()
+                if not row:raise web.HTTPBadRequest(text='节点不存在或已退役')
+                ip=row['ip']
+                if (old.get('node'),old.get('ip'))!=(nid,ip) and (old.get('enabled') or time.time()<until):
+                    raise web.HTTPConflict(text='请先停用旧节点，等待 60 秒后再切换')
+                until=0
             if not proxy_password and not old.get('verifier'):raise web.HTTPBadRequest(text='首次启用请重新设置独立密码')
             verifier=old.get('verifier')
             if proxy_password:
@@ -2083,7 +2129,7 @@ def make_app(root,auth,pin):
                 verifier=out.decode().strip()
                 if proc.returncode or not verifier.startswith('$6$'):raise web.HTTPInternalServerError()
             if get(34,{})!=old:raise web.HTTPConflict(text='配置已变化，请刷新后重试')
-            put(34,dict(enabled=True,node=nid,ip=row['ip'],port=int(port),username=user,
+            put(34,dict(enabled=True,auto=auto,node=nid,ip=ip,until=until,port=int(port),username=user,
                         source=source,verifier=verifier,rev=secrets.token_hex(16)))
             return web.HTTPSeeOther('/?view=pool&sk5_saved=1')
         if req.path=='/ny':
