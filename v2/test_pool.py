@@ -1616,7 +1616,7 @@ async def native_release_test():
     calls=[]
     async def fake(client,method,url,**kwargs):
         action=kwargs['headers']['x-acs-action']
-        if action=='GetCallerIdentity':return httpx.Response(200,json=dict(IdentityType='RAMUser',AccountId='123'))
+        if action=='GetCallerIdentity':return httpx.Response(200,json=dict(IdentityType='Account',AccountId='123'))
         if action=='DescribeImages':return httpx.Response(200,json=dict(Images=dict(Image=[dict(ImageId='m-test',Status='Available',Size=2)])))
         assert action=='RunInstances',action
         query=parse_qs(urlsplit(url).query)
@@ -1628,7 +1628,18 @@ async def native_release_test():
         await hub.aliyun_inventory('mock-key','mock-secret',('123','RunInstances',dict(params,DryRun='false')))
     assert [c['DryRun'][0] for c in calls]==['true','true','false']
     assert all(c['AutoReleaseTime']==[utc] for c in calls)
-    print('PASS: optional native ECS release, Beijing-to-UTC, range checks, DryRun and real-request payloads')
+    for kind,account,error in [
+        ('AssumedRoleUser','123',hub.web.HTTPBadRequest),
+        ('Account','456',hub.web.HTTPForbidden),
+        ('Account',None,hub.web.HTTPBadGateway),
+    ]:
+        with patch.object(httpx.AsyncClient,'request',return_value=httpx.Response(200,json=dict(IdentityType=kind,AccountId=account))) as request:
+            try:await hub.aliyun_inventory('mock-key','mock-secret',('123','RunInstances',dict(params,DryRun='false')))
+            except error:pass
+            else:assert False,kind
+            request.assert_awaited_once()
+            assert request.call_args.kwargs['headers']['x-acs-action']=='GetCallerIdentity'
+    print('PASS: main account ECS release; correct UTC, UID mismatch and role rejection before mutation')
 
 
 if __name__=='__main__':

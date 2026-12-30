@@ -574,7 +574,7 @@
 {% endfor %}
 <p class="note">仅管理本功能创建并完成接入的实例。两种释放取较早时间，提前 15 分钟退解析。保存将重算在管任务，可能立即删除实例、系统盘及配套 EIP。管理端离线会延迟，异常请在云端核对。</p>
 <button name="action" value="policy">保存调度设置</button></form></dialog>
-<dialog id="cloudAdd" aria-label="添加阿里云账号"><div class="line"><h2>添加阿里云账号</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small><p class="note">请使用具有 ecs:DescribeInstances 权限的专用 RAM 用户。仅加密保存，不请求云端。请填写主账号 UID 和专用 RAM 用户密钥，创建前或手动同步时核实。</p>
+<dialog id="cloudAdd" aria-label="添加阿里云账号"><div class="line"><h2>添加阿里云账号</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small><p class="note">填写主账号 UID 和对应的 AccessKey，支持主账号密钥，也兼容同账号的 RAM 用户密钥。保存时加密，首次同步或提交云操作时会核对身份。主账号密钥拥有完整权限，请仅在可信管理端使用。</p>
 <form class="fields" method="post" action="/aliyun" autocomplete="off">
 <input type="hidden" name="csrf" value="{{csrf}}">
 <label>账号备注<input name="label" maxlength="40" required></label>

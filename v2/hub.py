@@ -1026,10 +1026,14 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
                 raise web.HTTPBadGateway(text=f'{action} · HTTP {resp.status_code} · {code} · RequestId {rid}')
             return resp.json()
         who=await rpc('sts','2015-04-01','GetCallerIdentity')
-        if who.get('IdentityType')!='RAMUser':raise web.HTTPBadRequest(text='请使用专用 RAM 用户，不接受主账号密钥')
+        if who.get('IdentityType') not in ('Account','RAMUser'):
+            raise web.HTTPBadRequest(text='请使用主账号或 RAM 用户的 AccessKey，不支持 RAM 角色临时凭据')
+        account_id=str(who.get('AccountId',''))
+        if not re.fullmatch('[1-9][0-9]{0,19}',account_id):
+            raise web.HTTPBadGateway(text='STS 未返回可核实的主账号 UID')
         if operation:
             uid,action,params=operation
-            if str(who['AccountId'])!=uid:raise web.HTTPForbidden()
+            if account_id!=uid:raise web.HTTPForbidden(text='凭据所属主账号 UID 不符，请核对')
             if action=='health':return await cdt_instances(rpc)
             if action=='bill':
                 report=dict(states=[],rows=[],public=False,eip=False,total=None,received=0,matched=0,
@@ -1084,7 +1088,7 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
             if not batch:raise ValueError()
             page+=1
         if len({r[0] for r in rows})!=result['TotalCount']:raise ValueError()
-        return str(who['AccountId']),rows
+        return account_id,rows
 
 SK5_NY_ELIGIBLE="""phase!='retired' AND ny='running' AND seen>? AND net!='bad'
     AND cloud_drain=0 AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000"""
