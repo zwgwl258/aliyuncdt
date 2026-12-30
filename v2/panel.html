@@ -336,7 +336,7 @@
 #cloud.fleet #jobsBox .toolbar{padding:12px 0}
 #jobsBox>.line,#jobsBox>.tools{flex-shrink:0}
 #jobsError:not(:empty){padding:8px;margin-bottom:10px}
-</style><script src="/panel-script?v=63" defer></script></head><body>
+</style><script src="/panel-script?v=66" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}

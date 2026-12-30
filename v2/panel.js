@@ -634,7 +634,7 @@ if(el('cloudTabs')){
     for(const b of proxyForm.querySelectorAll('button'))b.disabled=true;
     proxyStatus.textContent=action==='test'?'正在测试…':'正在保存…';
     try{
-      const res=await fetch(proxyForm.action,{method:'POST',body});
+      const res=await fetch(proxyForm.getAttribute('action'),{method:'POST',body});
       proxyStatus.textContent=(await res.json()).message;
       if(res.ok&&action!=='test')location.reload();
     }catch{proxyStatus.textContent='操作失败，请检查网络或重新登录。';}
