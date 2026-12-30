@@ -626,11 +626,21 @@ if(el('cloudTabs')){
   });
   root.querySelectorAll('dialog').forEach(box=>box.onclose=()=>box.querySelector('form')?.reset());
   const proxyForm=el('cloudProxy').querySelector('form'),proxyStatus=el('cloudProxyStatus');
+  const proxyMode=proxyForm.elements.namedItem('mode');
+  const renderProxyMode=()=>{
+    const follow=proxyMode.value==='follow';
+    el('cloudProxyManual').hidden=el('cloudProxyManual').disabled=follow;
+    el('cloudProxyFollow').hidden=el('cloudProxyFollow').disabled=!follow;
+  };
+  proxyMode.onchange=()=>{proxyStatus.textContent='';renderProxyMode();};
+  proxyForm.addEventListener('reset',()=>queueMicrotask(renderProxyMode));
+  renderProxyMode();
   el('cloudProxy').addEventListener('close',()=>{proxyStatus.textContent='';});
   proxyForm.onsubmit=async e=>{
     e.preventDefault();
     const action=e.submitter.value,body=new URLSearchParams(new FormData(proxyForm));
     body.set('action',action);
+    proxyMode.disabled=true;
     for(const b of proxyForm.querySelectorAll('button'))b.disabled=true;
     proxyStatus.textContent=action==='test'?'正在测试…':'正在保存…';
     try{
@@ -647,7 +657,7 @@ if(el('cloudTabs')){
         if(action!=='test')location.reload();
       }
     }catch{proxyStatus.textContent='未收到管理端响应，请检查网络或浏览器控制台。';}
-    finally{for(const b of proxyForm.querySelectorAll('button'))b.disabled=false;}
+    finally{proxyMode.disabled=false;for(const b of proxyForm.querySelectorAll('button'))b.disabled=false;}
   };
   const releases=root.querySelectorAll('[data-release]');
   const updateRelease=()=>releases.forEach(t=>{

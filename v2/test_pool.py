@@ -1442,6 +1442,96 @@ def sk5_failover():
     db.close()
     print('PASS: SK5 read-only NY selection, ineligible peers, sticky target and delayed failover')
 
+async def sk5_api_follow(root):
+    import hashlib,json,httpx
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    root.mkdir()
+    auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
+    headers={'Host':'1.1.1.1:8787','Origin':'https://1.1.1.1:8787'}
+    app=hub.make_app(root,auth,'a'*64)
+    db=d.connect(root/'pool.sqlite')
+    def setcfg(key,cfg):
+        db.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',(key,json.dumps(cfg)))
+    def getcfg(key):
+        return json.loads(db.execute('SELECT data FROM settings WHERE id=?',(key,)).fetchone()[0])
+    now=int(time.time())
+    def seed(id,ip,token,used):
+        db.execute("""INSERT INTO nodes(id,ip,token,used,cycle,seen,ny,phase,net)
+                      VALUES(?,?,?,?,?,?,'running','live','ok')""",
+                   (id,ip,hashlib.sha256(token.encode()).hexdigest(),used*d.GB,d.month(now),now))
+    seed(1,'8.8.8.8','a'*64,1)
+    seed(2,'9.9.9.9','b'*64,2)
+    setcfg(3,dict(enabled=True))
+    setcfg(34,dict(enabled=True,auto=True,node=1,ip='8.8.8.8',port=1080,username='testuser',
+                   source='1.1.1.1',verifier='$6$initial',rev='initial'))
+    setcfg(35,dict(enabled=True,host='8.8.4.4',port=8888,username=''))
+    endpoint=next(r.handler for r in app.router.routes() if r.resource.canonical=='/api/sk5')
+    async def poll(ip,token,rev=None):
+        async def body():return dict(token=token,rev=rev,state='ready')
+        return json.loads((await endpoint(SimpleNamespace(remote=ip,json=body))).text)
+
+    probes=[]
+    calls=[]
+    class Probe:
+        def __init__(self,proxy,**kwargs):
+            probes.append(str(proxy.url))
+        async def __aenter__(self):return self
+        async def __aexit__(self,*exc):pass
+        @asynccontextmanager
+        async def stream(self,method,url):
+            assert method=='GET' and url=='https://ecs.cn-hongkong.aliyuncs.com/'
+            yield httpx.Response(400)
+    async def inventory(ak,secret,operation=None,proxy=None):
+        calls.append(str(proxy.url) if proxy else None)
+        return ('123',[]) if not operation else []
+
+    async with TestClient(TestServer(app)) as client:
+        r=await client.post('/login',headers=headers,data=dict(username='admin',password='testing'),allow_redirects=False)
+        assert r.status==303
+        user=dict(headers,Cookie='cdt='+r.cookies['cdt'].value)
+        page=await (await client.get('/?view=aliyun',headers=user)).text()
+        assert '跟随当前 SK5 节点' in page
+        csrf=re.search('name="csrf" value="([0-9a-f]+)"',page)[1]
+        async def post(path,**kwargs):
+            return await client.post(path,headers=user,data=dict(csrf=csrf,**kwargs),allow_redirects=False)
+        assert (await post('/aliyun',action='add',uid='123',label='Test',ak='TESTKEY123',secret='cloudsecret123')).status==303
+        assert not (await poll('9.9.9.9','b'*64))['enabled']
+        assert (await poll('8.8.8.8','a'*64,'initial'))['enabled']
+        with patch.object(httpx,'AsyncClient',Probe),patch.object(hub,'aliyun_inventory',inventory):
+            assert (await post('/api-egress',action='test',mode='follow')).status==400
+            assert (await post('/api-egress',action='test',mode='follow',follow_password='private-example')).status==200
+            assert 'follow_secret' not in getcfg(35)
+            assert (await post('/api-egress',action='save',mode='follow',follow_password='private-example')).status==200
+            stored=getcfg(35)
+            assert stored['host']=='8.8.4.4' and stored['port']==8888 and 'private-example' not in json.dumps(stored)
+            assert probes==['socks5://8.8.8.8:1080']*2
+            assert (await post('/aliyun',action='sync',uid='123')).status==303
+            assert calls==['socks5://8.8.8.8:1080']*2
+            db.execute("UPDATE nodes SET ny='ready' WHERE id=1")
+            assert not (await poll('8.8.8.8','a'*64))['enabled']
+            calls.clear()
+            assert (await post('/aliyun',action='sync',uid='123')).status==503 and calls==[]
+            paused=getcfg(34)
+            setcfg(34,dict(paused,until=0))
+            replacement=await poll('9.9.9.9','b'*64)
+            assert replacement['enabled']
+            assert (await post('/aliyun',action='sync',uid='123')).status==503 and calls==[]
+            await poll('9.9.9.9','b'*64,replacement['rev'])
+            assert (await post('/aliyun',action='sync',uid='123')).status==303
+            assert calls==['socks5://9.9.9.9:1080']*2 and getcfg(35)==stored
+            setcfg(34,dict(getcfg(34),verifier='$6$changed',rev='changed'))
+            await poll('9.9.9.9','b'*64,'changed')
+            calls.clear()
+            assert (await post('/aliyun',action='sync',uid='123')).status==503 and calls==[]
+            assert (await post('/api-egress',action='save',mode='manual',host='8.8.4.4',port='8888')).status==200
+            assert (await post('/aliyun',action='sync',uid='123')).status==303
+            assert calls==['socks5://8.8.4.4:8888']*2
+    db.close()
+    print('PASS: API follows ready SK5 after failover, blocks while waiting, retains manual config, no plaintext or direct fallback')
+
+
 if __name__=='__main__':
     sk5_failover()
     legacy_lines()
@@ -1464,4 +1554,5 @@ if __name__=='__main__':
         asyncio.run(change_test())
         asyncio.run(inventory_http())
         asyncio.run(relink_test(Path(tmp)/'relink'))
+        asyncio.run(sk5_api_follow(Path(tmp)/'sk5-api'))
         asyncio.run(panel(Path(tmp)))

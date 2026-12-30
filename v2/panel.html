@@ -284,6 +284,9 @@
 #cloud dialog{width:min(610px,94vw);border:0;border-radius:14px;padding:22px;color:inherit;max-height:90vh}
 #cloud dialog::backdrop{background:#102e4052}
 #cloud dialog .fields{grid-template-columns:1fr;margin-top:12px;gap:12px}
+#cloudProxy fieldset{min-width:0;border:0;margin:0;padding:0;display:grid;gap:12px}
+#cloudProxy fieldset[hidden]{display:none}
+#cloudProxy select{display:block;width:100%;margin-top:5px}
 #cloud dialog label{display:block;margin:0}
 #cloud dialog .danger{display:block;margin-top:16px}
 #cloud dialog small{display:block;margin:6px 0 12px}
@@ -336,7 +339,7 @@
 #cloud.fleet #jobsBox .toolbar{padding:12px 0}
 #jobsBox>.line,#jobsBox>.tools{flex-shrink:0}
 #jobsError:not(:empty){padding:8px;margin-bottom:10px}
-</style><script src="/panel-script?v=68" defer></script></head><body>
+</style><script src="/panel-script?v=71" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -492,10 +495,17 @@
 <p class="note">仅代理阿里云 API 请求。测试不保存、不提交云操作；启用后连接失败不会改走直连。</p>
 <form action="/api-egress" method="post" class="fields" autocomplete="off">
 <input type="hidden" name="csrf" value="{{csrf}}">
+<label>出口方式<select name="mode"><option value="manual" {% if api_proxy.mode=='manual' %}selected{% endif %}>手动填写</option><option value="follow" {% if api_proxy.mode=='follow' %}selected{% endif %}>跟随当前 SK5 节点</option></select></label>
+<fieldset id="cloudProxyManual" {% if api_proxy.mode=='follow' %}hidden disabled{% endif %}>
 <label>SOCKS5 公网 IPv4<input name="host" value="{{api_proxy.host}}" maxlength="15" required></label>
 <label>端口<input name="port" type="number" min="1" max="65535" value="{{api_proxy.port}}" required></label>
 <label>账号<input name="username" value="{{api_proxy.username}}" maxlength="255"></label>
 <label>密码<input name="password" type="password" autocomplete="new-password" placeholder="{{'原地址与账号不变可留空' if api_proxy.has_secret else '无认证可留空'}}"></label>
+</fieldset>
+<fieldset id="cloudProxyFollow" {% if api_proxy.mode!='follow' %}hidden disabled{% endif %}>
+<p class="note">SK5 状态：{{api_proxy.sk5_state}}{% if api_proxy.sk5_node %} · #{{api_proxy.sk5_node}} · {{api_proxy.sk5_ip}}:{{api_proxy.sk5_port}}{% endif %}。切换期间等待新节点就绪，不走直连。</p>
+<label>当前 SK5 密码<input name="follow_password" type="password" autocomplete="new-password" placeholder="{{'SK5 密码未更改可留空' if api_proxy.follow_saved else '首次设置需要填写'}}"></label>
+</fieldset>
 <p role="status" id="cloudProxyStatus"></p>
 <div class="line"><button class="alt" name="action" value="test">测试连接</button><button class="alt" name="action" value="disable" formnovalidate>关闭代理</button><button name="action" value="save">保存并启用</button></div>
 </form></dialog>

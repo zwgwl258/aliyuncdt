@@ -1098,10 +1098,20 @@ def make_app(root,auth,pin):
     def put(key,data):
         db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',(key,json.dumps(data)))
     proxy_key=root/'aliyun-proxy.key'
+    def follow_target():
+        sk5=sk5_view()
+        if not sk5.get('node') or sk5['state']!='运行中':
+            raise web.HTTPServiceUnavailable(text='SK5 当前没有就绪节点，阿里云 API 不会回退直连。')
+        key=hashlib.sha256(sk5['verifier'].encode()).hexdigest()
+        return dict(host=sk5['ip'],port=sk5['port'],username=sk5['username'],key=key)
+
     def proxy_view():
         cfg=get(35,{})
+        sk5=sk5_view()
         return dict(host=cfg.get('host',''),port=cfg.get('port',1080),username=cfg.get('username',''),
-                    enabled=cfg.get('enabled',False),has_secret=bool(cfg.get('secret')))
+                    enabled=cfg.get('enabled',False),has_secret=bool(cfg.get('secret')),
+                    mode=cfg.get('mode','manual'),follow_saved=bool(cfg.get('follow_secret')),
+                    sk5_state=sk5['state'],sk5_node=sk5.get('node'),sk5_ip=sk5.get('ip'),sk5_port=sk5.get('port'))
 
     async def probe_proxy(client):
         async with client.stream('GET','https://ecs.cn-hongkong.aliyuncs.com/') as resp:
@@ -1117,6 +1127,11 @@ def make_app(root,auth,pin):
     async def cloud_inventory(*args):
         cfg=get(35,{})
         if cfg.get('enabled'):
+            if cfg.get('mode')=='follow':
+                target=follow_target()
+                if not cfg.get('follow_secret') or cfg.get('follow_key')!=target['key']:
+                    raise web.HTTPServiceUnavailable(text='SK5 密码已变更，请在 API 出口代理中重新填写。')
+                cfg=dict(target,secret=cfg['follow_secret'])
             return await aliyun_inventory(*args,proxy=proxy_config(cfg))
         return await aliyun_inventory(*args)
 
@@ -1757,24 +1772,42 @@ def make_app(root,auth,pin):
             if action=='disable':
                 put(35,dict(old,enabled=False))
                 return web.json_response(dict(message='已关闭，阿里云 API 恢复直连。'))
+            mode=form.get('mode','manual')
+            if mode not in ('manual','follow'):raise web.HTTPBadRequest()
+            following=mode=='follow'
+            target=None
             try:
-                host=ipv4(form.get('host','').strip())
-                port=int(form.get('port',''))
-                user=form.get('username','').strip()
-                proxy_password=form.get('password','')
+                if following:
+                    target=follow_target()
+                    host,port,user=(target[k] for k in ('host','port','username'))
+                    proxy_password=form.get('follow_password','')
+                    saved=old.get('follow_secret') if old.get('follow_key')==target['key'] else None
+                else:
+                    host=ipv4(form.get('host','').strip())
+                    port=int(form.get('port',''))
+                    user=form.get('username','').strip()
+                    proxy_password=form.get('password','')
+                    saved=old.get('secret') if user and (host,port,user)==(old.get('host'),old.get('port'),old.get('username')) else None
                 if not 1<=port<=65535 or len(user.encode())>255 or len(proxy_password.encode())>255 or (proxy_password and not user):raise ValueError()
-                saved=old.get('secret') if user and user==old.get('username') and host==old.get('host') and port==old.get('port') else None
                 if user and not (proxy_password or saved):raise ValueError()
+            except web.HTTPServiceUnavailable as exc:
+                return web.json_response(dict(message=exc.text),status=503)
             except ValueError:
-                return web.json_response(dict(message='填写公网 IPv4 和有效端口；使用账号时请填写密码。'),status=400)
-            cfg=dict(host=host,port=port,username=user,secret=saved,enabled=True)
-            if action=='test':
+                message='首次跟随或修改 SK5 密码后，请填写当前 SK5 密码。' if following else '填写公网 IPv4 和有效端口；使用账号时请填写密码。'
+                return web.json_response(dict(message=message),status=400)
+            cfg=dict(host=host,port=port,username=user,secret=saved)
+            if action=='test' or following:
                 throttle('aliyun-proxy:'+req.remote,6)
                 try:
                     proxy=httpx.Proxy(f'socks5://{host}:{port}',auth=(user,proxy_password) if proxy_password else None) if proxy_password else proxy_config(cfg)
                     async with httpx.AsyncClient(proxy=proxy,trust_env=False,timeout=8) as client:
                         status=await asyncio.wait_for(probe_proxy(client),10)
-                    return web.json_response(dict(message=f'连接成功：已通过 SOCKS5 到达阿里云 HTTPS（HTTP {status}）。'))
+                    if action=='test':
+                        return web.json_response(dict(message=f'连接成功：已通过 SOCKS5 到达阿里云 HTTPS（HTTP {status}）。'))
+                    if get(35,{})!=old or follow_target()!=target:
+                        return web.json_response(dict(message='出口已变化，请重新测试。'),status=409)
+                except web.HTTPServiceUnavailable as exc:
+                    return web.json_response(dict(message=exc.text),status=503)
                 except (httpx.TimeoutException,asyncio.TimeoutError):
                     return web.json_response(dict(message='SOCKS5 至阿里云 HTTPS 测试超时。'),status=504)
                 except httpx.ProxyError:
@@ -1785,7 +1818,10 @@ def make_app(root,auth,pin):
                 except (httpx.HTTPError,ValueError):
                     return web.json_response(dict(message='经 SOCKS5 连接阿里云 HTTPS 失败，请检查管理端到代理的连接。'),status=502)
             if proxy_password:cfg['secret']=reseller.credentials(proxy_key,values=[proxy_password])
-            put(35,cfg)
+            if following:
+                put(35,dict(old,enabled=True,mode='follow',follow_secret=cfg['secret'],follow_key=target['key']))
+            else:
+                put(35,dict(old,mode='manual',enabled=True,**cfg))
             return web.json_response(dict(message='已启用，后续阿里云 API 请求将通过代理。'))
         if req.path=='/aliyun':
             uid=form.get('uid','')
