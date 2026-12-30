@@ -826,6 +826,7 @@ async def network_test():
     async def fake(service,version,action,**kw):
         calls.append(action)
         if action=='DescribeAvailableResource':
+            assert kw['InstanceChargeType']=='PostPaid' and kw['SpotStrategy']=='NoSpot'
             item=dict(Value='test',Status='Available')
             zone=dict(ZoneId='cn-hongkong-b',Status='Available',AvailableResources=dict(AvailableResource=[
                 dict(Type='InstanceType',SupportedResources=dict(SupportedResource=[item]))]))
@@ -988,6 +989,10 @@ async def relink_test(root):
     await hub.recycle(fake_rpc,r,lambda _:False)
     assert not calls
     await hub.recycle(fake_rpc,r,lambda _:True)
+    assert calls==['DeleteInstance']
+    calls.clear()
+    machines[0]['SpotStrategy']='NoSpot'
+    assert await hub.recycle(fake_rpc,r,lambda _:True)=='已停止'
     machines.clear()
     r['deleting']=1
     address.update(Status='Available',InstanceId='')
@@ -1082,6 +1087,8 @@ async def relink_test(root):
                         params=api.call_args.args[2][2]
                         assert params['ImageId']==image and params['DryRun']=='true'
                         assert params['SystemDisk.Size']==2 and params['PasswordInherit']=='true'
+                        assert '确认创建 1 台普通按量付费 ECS' in preview
+                        assert params['InstanceChargeType']=='PostPaid' and params['SpotStrategy']=='NoSpot'
                         ticket=re.search('name="ticket" value="([a-f0-9]+)"',preview)[1]
                         if image=='m-other':stale=ticket
                     assert (await cloud(action='execute',ticket=stale,uid='123',confirm='yes')).status==409
@@ -1196,6 +1203,21 @@ async def cloud_create_guard_test(root):
             assert (await cloud('save_image',image='m-test')).status==303
             db=d.connect(root/'pool.sqlite')
             try:
+                import json
+                old_policy=dict(create=True,monthly=True,timer=True,traffic=True,daily=3,hours=24,delay=30)
+                db.execute('INSERT OR REPLACE INTO settings VALUES(32,?)',(json.dumps(old_policy),))
+                assert not hub.auto_create_enabled(old_policy)
+                before=await page()
+                assert not re.search('name="create"[^>]*checked',before)
+                assert re.search('name="timer"[^>]*checked',before)
+                policy=dict(create='yes',timer='yes',traffic='yes',daily='3',hours='24',delay='30')
+                assert (await cloud('policy',**policy)).status==400
+                assert (await cloud('policy',**policy,payg_confirmed='yes')).status==303
+                assert hub.auto_create_enabled(json.loads(db.execute('SELECT data FROM settings WHERE id=32').fetchone()[0]))
+                assert re.search('name="create"[^>]*checked',await page())
+                policy.update(create='no')
+                assert (await cloud('policy',**policy)).status==303
+                assert not hub.auto_create_enabled(json.loads(db.execute('SELECT data FROM settings WHERE id=32').fetchone()[0]))
                 def state(ticket):
                     return db.execute('SELECT state FROM cloud_create_guard WHERE ticket=?',(ticket,)).fetchone()[0]
                 now=int(time.time())
@@ -1703,7 +1725,9 @@ async def native_release_test():
         else:assert False,bad
     _,params=hub.cloud_plan(dict(form,release_enabled='yes'),'m-test')
     utc=chosen.astimezone(d.dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:00Z')
-    assert params['AutoReleaseTime']==utc and params['SpotDuration']==0
+    assert params['AutoReleaseTime']==utc
+    assert params['InstanceChargeType']=='PostPaid' and params['SpotStrategy']=='NoSpot'
+    assert not {'SpotDuration','SpotInterruptionBehavior','SpotPriceLimit'}.intersection(params)
     calls=[]
     async def fake(client,method,url,**kwargs):
         action=kwargs['headers']['x-acs-action']
@@ -1724,6 +1748,8 @@ async def native_release_test():
     assert markers==[2]
     assert [c['DryRun'][0] for c in calls]==['true','true','false']
     assert all(c['AutoReleaseTime']==[utc] for c in calls)
+    assert all(c['InstanceChargeType']==['PostPaid'] and c['SpotStrategy']==['NoSpot'] for c in calls)
+    assert all(not {'SpotDuration','SpotInterruptionBehavior','SpotPriceLimit'}.intersection(c) for c in calls)
     for kind,account,error in [
         ('AssumedRoleUser','123',hub.web.HTTPBadRequest),
         ('Account','456',hub.web.HTTPForbidden),
@@ -1735,7 +1761,7 @@ async def native_release_test():
             else:assert False,kind
             request.assert_awaited_once()
             assert request.call_args.kwargs['headers']['x-acs-action']=='GetCallerIdentity'
-    print('PASS: main account ECS release; correct UTC, UID mismatch and role rejection before mutation')
+    print('PASS: ECS on-demand wire payload in preflight and submit; native release UTC and identity checks')
 
 
 if __name__=='__main__':

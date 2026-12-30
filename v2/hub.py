@@ -675,12 +675,12 @@ async def cloud_network(rpc,kind,ticket,create,progress,rules=()):
         service,version=('ecs','2014-05-26') if action in ('AuthorizeSecurityGroup','DescribeSecurityGroupAttribute','DescribeAvailableResource','DescribeSecurityGroups','CreateSecurityGroup') else ('vpc','2016-04-28')
         return await rpc(service,version,action,RegionId='cn-hongkong',**kw)
     stock=await call('DescribeAvailableResource',DestinationResource='InstanceType',ResourceType='instance',
-        InstanceType=kind,IoOptimized='optimized',InstanceChargeType='PostPaid',SpotStrategy='SpotAsPriceGo')
+        InstanceType=kind,IoOptimized='optimized',InstanceChargeType='PostPaid',SpotStrategy='NoSpot')
     zones=sorted(z['ZoneId'] for z in stock['AvailableZones']['AvailableZone'] if z['Status']=='Available'
         and any(item['Value']==kind and item['Status']=='Available'
                 for res in z['AvailableResources']['AvailableResource'] if res['Type']=='InstanceType'
                 for item in res['SupportedResources']['SupportedResource']))
-    if not zones:raise web.HTTPConflict(text='香港暂无该抢占式规格库存')
+    if not zones:raise web.HTTPConflict(text='香港暂无该规格的普通按量实例库存')
     zone=zones[0]
     name='cdt-managed-'+zone
     async def find(action,plural,singular,**filters):
@@ -754,7 +754,7 @@ def cloud_plan(form,image):
             not (re.fullmatch('vsw-[A-Za-z0-9]{1,80}',vsw) and re.fullmatch('sg-[A-Za-z0-9]{1,80}',sg)))):
         raise web.HTTPBadRequest(text='请检查镜像、交换机和安全组 ID')
     params=dict(ImageId=image,VSwitchId=vsw,SecurityGroupId=sg,InstanceType='ecs.e-c4m1.large',
-        InstanceChargeType='PostPaid',SpotStrategy='SpotAsPriceGo',SpotDuration=0,SpotInterruptionBehavior='Stop',
+        InstanceChargeType='PostPaid',SpotStrategy='NoSpot',
         PasswordInherit='true',Amount=1,InternetMaxBandwidthOut=0,
         **{'SystemDisk.Category':'cloud_essd','SystemDisk.PerformanceLevel':'PL0','SystemDisk.Size':2})
     if form.get('release_enabled')=='yes':
@@ -882,6 +882,10 @@ async def check_loss(db,cloud_key,bindings,submitting,now,inventory=None):
         finally:submitting.discard(uid)
         break
 
+def auto_create_enabled(c):
+    return c.get('monthly') and c.get('create') and c.get('payg_confirmed') is True
+
+
 def auto_due(r,c):
     times=[]
     if c.get('timer'):times.append(r['born']+3600*c['hours'])
@@ -986,7 +990,7 @@ async def recycle(rpc,r,allowed):
     ip=ips[0]
     if machines:
         m=machines[0]
-        if (m['InstanceId']!=ecs or m.get('InstanceChargeType')!='PostPaid' or m.get('SpotStrategy')!='SpotAsPriceGo'
+        if (m['InstanceId']!=ecs or m.get('InstanceChargeType')!='PostPaid' or m.get('SpotStrategy') not in ('NoSpot','SpotAsPriceGo')
                 or ip.get('InstanceId')!=ecs or ip['Status']!='InUse'):return '资源绑定不符'
         if m['Status']=='Running':
             if r['stopped']:return '运行中，核对关机'
@@ -1620,7 +1624,7 @@ def make_app(root,auth,pin):
                     finally:submitting.discard(r['uid'])
                 now=int(time.time())
                 await check_loss(db,cloud_key,bindings,submitting,now,cloud_inventory)
-                if get(32,defaults)!=c or not c.get('monthly') or not c['create'] or not shortage(now):
+                if get(32,defaults)!=c or not auto_create_enabled(c) or not shortage(now):
                     since=0
                     continue
                 since=since or now
@@ -1827,7 +1831,7 @@ def make_app(root,auth,pin):
                 if ip in seen:meters.pop(ip,None)
                 seen.add(ip)
             policy=get(32,defaults)
-            if not policy.get('monthly'):policy['create']=False
+            policy=dict(policy,create=auto_create_enabled(policy))
             health_map=dict(db.execute('SELECT uid,state FROM cloud_health'))
             used_uids={a['uid'] for a in accounts if occupied(a['uid'],time.time()) or (a['usage'] or 0)>=195*d.GB}
             autos={}
@@ -2078,7 +2082,11 @@ def make_app(root,auth,pin):
                         c[k]=int(form[k])
                         if not 1<=c[k]<=maximum:raise ValueError()
                 except (ValueError,KeyError):raise web.HTTPBadRequest(text='时间或数量超出范围')
-                if c['create']:cloud_plan({},get(31,''))
+                if c['create']:
+                    if form.get('payg_confirmed')!='yes':
+                        raise web.HTTPBadRequest(text='请确认自动创建将按普通按量价格计费')
+                    cloud_plan({},get(31,''))
+                    c['payg_confirmed']=True
                 c['monthly']=True
                 put(32,c)
                 raise web.HTTPSeeOther('/?view=aliyun')
