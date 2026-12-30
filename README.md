@@ -31,7 +31,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/bd31aa193b9c9b8df9b45a1b6345d5a25b6ddd8c/v2/upgrade-ny.sh && echo "8033d762e7f7c5f089040e05d987849f89dba9a5ab5d2075934d02c2caad2f7f  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/ae8beb56a636e4af883316085cbc3d400e9bd55e/v2/upgrade-ny.sh && echo "ab43f97a333c6f3dc4f2937d5e10f7403218c8d883a53975bf26669c94837212  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
@@ -58,7 +58,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/bd31aa193b9c9b8df9b45a1b6345d5a25b6ddd8c/v2/manager.sh && echo "57a71717c79b9799707fd48f1bb7650e7716d837d7c850c4d9f85bf6f8558e37  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/ae8beb56a636e4af883316085cbc3d400e9bd55e/v2/manager.sh && echo "67ed8d18570dc26066fa76da426862709c9b13393e52bf0c7e0c2a2910e69310  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
@@ -193,7 +193,7 @@ systemctl disable --now cdt-node
 
 旧节点需手动升级一次。cdt-update.timer 每 30 分钟加 0～5 分钟随机延迟检查。仅在候补、未解析、NY 未运行、未进入保护时更新。下载固定仓库 main/v2/node.sh，匹配管理端固定摘要且 NODE_BUILD 递增时仅替换内嵌 Python 主程序，不执行下载的安装脚本。启动检查失败尝试恢复 /usr/local/sbin/.cdt-node.previous。发布新节点程序必须递增 NODE_BUILD、更新安装器哈希及管理端固定摘要。系统服务文件或依赖变化仍需手动升级。查看日志：journalctl -u cdt-update；暂停：systemctl disable --now cdt-update.timer。
 
-新节点：接入页复制命令和阿里云创建实例的云助手自动对接，共用校验过的接入包。先接入探针，再预装 SK5；代理是否启用由 SK5 面板控制，预装不会添加安全组入站规则。如预装失败，已接入的探针不会重新注册。
+新节点：接入页复制命令和阿里云创建实例的云助手自动对接，共用校验过的接入包。先接入探针，再预装 SK5；代理是否启用由 SK5 面板控制，预装不会添加安全组入站规则。如预装失败，已接入的探针不会重新注册。Debian 13 amd64 的 Dante 由[项目 Release](https://github.com/zwgwl258/aliyuncdt/releases/tag/dante-1.4.4-debian13-amd64-v1) 提供，按固定 SHA-256 校验，只提取代理程序；系统依赖仍使用节点现有的 APT 源。
 
 阿里云账号支持主账号 AccessKey 和同账号 RAM 用户 AccessKey；保留加密存储和 STS UID 校验，不支持角色临时凭据。主账号密钥权限较大，请仅在可信管理端保存。
 
@@ -204,7 +204,7 @@ systemctl disable --now cdt-node
 在已接入的 Debian V2 节点以 root 执行；可从有权限的云助手或批量 SSH 一次下发同一行。已经是当前版本的组件不动；只更新本月候补且 NY/SK5 均停止的节点。不重新注册，不修改 NY 和 DNS 调度或安全组。不支持的探针版本由原升级器拒绝覆盖。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/45562d13684d9b33607c8b28037c3ba2af5713f5/v2/upgrade-node-sk5.sh && echo "e3361e5211c7a5e72067631b34ac9ff44723d80b79555869b83dc3ce4606ef00  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/64184c539ed5b725c42284415380a93fcffe2437/v2/upgrade-node-sk5.sh && echo "0411f36a7e6b264afe35a51735bae4f4df92cb908cb61bec5caddbae9b15ec14  $f" | sha256sum -c - && bash "$f")
 ```
 
 ### 管理端单实例手动换址
