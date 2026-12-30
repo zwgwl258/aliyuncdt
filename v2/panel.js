@@ -604,4 +604,21 @@ if(el('cloudTabs')){
   select(location.hash==='#jobs'?'jobs':'accounts');
 }
 
-if(el('sk5Open')){el('sk5Open').onclick=()=>el('sk5Box').showModal();el('sk5Close').onclick=()=>el('sk5Box').close();}
+if(el('sk5Open')){
+  const box=el('sk5Box'),form=box.querySelector('form'),password=form.elements.password;
+  const random=n=>Array.from(crypto.getRandomValues(new Uint8Array(n)),b=>
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-'[b&63]).join('');
+  function reveal(show){
+    password.type=show?'text':'password';
+    el('showDraft').textContent=show?'隐藏密码':'显示密码';
+  }
+  el('sk5Open').onclick=()=>box.showModal();
+  el('sk5Close').onclick=()=>box.close();
+  box.onclose=()=>{form.reset();reveal(false);};
+  el('randomPair').onclick=()=>{
+    form.elements.username.value=random(12);
+    password.value=random(24);
+    reveal(false);
+  };
+  el('showDraft').onclick=()=>reveal(password.type==='password');
+}
