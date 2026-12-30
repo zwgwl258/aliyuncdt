@@ -843,15 +843,41 @@ async def network_test():
     assert hub.NODE_JOIN in script and hub.NODE_JOIN_DIGEST in script
     assert hub.NODE not in script and '12.000000034' in script
     allowed=[]
+    reads=0
+    wanted=hub.inbound_rules('UDP 8000-8100 192.0.2.0/24')
     async def group(service,version,action,**kw):
+        nonlocal reads
         if action=='AuthorizeSecurityGroup':
             allowed.append(kw)
             return {}
         if action=='DescribeSecurityGroupAttribute':
-            return dict(Permissions=dict(Permission=[dict(allowed[0],Direction='ingress')]))
+            reads+=1
+            entries=[dict(allowed[0],Direction='ingress',IpProtocol='UDP',Policy='Accept')] if reads>1 else []
+            return dict(Permissions=dict(Permission=entries))
         return await fake(service,version,action,**kw)
-    await hub.cloud_network(group,'test','ticket',True,lambda *a:None,hub.inbound_rules('UDP 8000-8100 192.0.2.0/24'))
-    assert len(allowed)==1 and allowed[0]['PortRange']=='8000/8100' and allowed[0]['SourceCidrIp']=='192.0.2.0/24'
+    with patch.object(asyncio,'sleep',new_callable=AsyncMock) as pause:
+        await hub.cloud_network(group,'test','ticket',True,lambda *a:None,wanted)
+        pause.assert_awaited_once_with(2)
+    assert reads==2 and len(allowed)==1
+    assert allowed[0]['PortRange']=='8000/8100' and allowed[0]['SourceCidrIp']=='192.0.2.0/24'
+    async def incomplete(service,version,action,**kw):
+        assert action!='AuthorizeSecurityGroup','reuse must not broaden existing rules'
+        if action=='DescribeSecurityGroups':
+            return dict(SecurityGroups=dict(SecurityGroup=[dict(SecurityGroupId='sg-existing')]),TotalCount=1)
+        if action=='DescribeSecurityGroupAttribute':
+            return dict(Permissions=dict(Permission=[
+                dict(allowed[0],Direction='ingress',Policy='Drop'),
+                dict(allowed[0],Direction='egress',Policy='Accept'),
+                dict(allowed[0],Direction='ingress',Policy='Accept',SourceCidrIp='0.0.0.0/0'),
+            ]))
+        return await fake(service,version,action,**kw)
+    with patch.object(asyncio,'sleep',new_callable=AsyncMock) as pause:
+        try:await hub.cloud_network(incomplete,'test','ticket',True,lambda *a:None,wanted)
+        except hub.web.HTTPConflict as exc:
+            assert 'sg-existing' in exc.text and 'UDP 8000-8100 192.0.2.0/24' in exc.text and '未提交创建 ECS' in exc.text
+        else:assert False
+        assert pause.await_count==3
+    print('PASS: ECS ingress API casing and read-after-write; reject wrong CIDR, direction or deny; no changes to reused groups')
     assert hub.inbound_rules('TCP 443 192.0.2.0/24')==[['tcp','443/443','192.0.2.0/24']]
     for bad in ['TCP 0 0.0.0.0/0','UDP 99-2 192.0.2.1','TCP 443 bad']:
         try:hub.inbound_rules(bad)

@@ -721,10 +721,19 @@ async def cloud_network(rpc,kind,ticket,create,progress,rules=()):
                 await call('AuthorizeSecurityGroup',SecurityGroupId=sg['SecurityGroupId'],IpProtocol=proto,
                            PortRange=ports,SourceCidrIp=cidr,Policy='accept',Description='CDT managed')
     if rules and create:
-        info=await call('DescribeSecurityGroupAttribute',SecurityGroupId=sg['SecurityGroupId'],Direction='ingress')
-        actual={(p['IpProtocol'].lower(),p['PortRange'],p.get('SourceCidrIp')) for p in info['Permissions']['Permission']
-                if p.get('Policy')=='accept' and p.get('Direction')=='ingress'}
-        if not all(tuple(rule) in actual for rule in rules):raise web.HTTPConflict(text='专用安全组规则不完整，请在云端核对')
+        progress('核对专用安全组入站')
+        expected=set(map(tuple,rules))
+        for attempt in range(4):
+            info=await call('DescribeSecurityGroupAttribute',SecurityGroupId=sg['SecurityGroupId'],Direction='ingress')
+            actual={(p['IpProtocol'].lower(),p['PortRange'],p.get('SourceCidrIp')) for p in info['Permissions']['Permission']
+                    if str(p.get('Policy','')).lower()=='accept' and str(p.get('Direction','')).lower()=='ingress'}
+            missing=expected-actual
+            if not missing:break
+            if attempt<3:await asyncio.sleep(2)
+        else:
+            detail='；'.join(f"{proto.upper()} {ports.replace('/', '-')} {cidr}" for proto,ports,cidr in sorted(missing)[:3])
+            if len(missing)>3:detail+=f' 等 {len(missing)} 条'
+            raise web.HTTPConflict(text=f"{sg['SecurityGroupId']} 缺少入站：{detail}；未提交创建 ECS")
     progress('核对网络',sg['SecurityGroupId'])
     return dict(VSwitchId=sid,SecurityGroupId=sg['SecurityGroupId'])
 
