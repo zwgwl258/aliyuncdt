@@ -647,6 +647,7 @@ if(el('sk5Open')){
     el('showDraft').textContent=show?'隐藏密码':'显示密码';
   }
   el('sk5Open').onclick=()=>box.showModal();
+  if(new URLSearchParams(location.search).has('sk5_saved'))box.showModal();
   el('sk5Close').onclick=()=>box.close();
   box.onclose=()=>{form.reset();reveal(false);};
   el('randomPair').onclick=()=>{

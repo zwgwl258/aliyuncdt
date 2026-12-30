@@ -86,6 +86,7 @@
 #monthBox::backdrop,#ipBox::backdrop,#sk5Box::backdrop,#accountBox::backdrop{background:#102b3e66}
 #sk5Box{max-height:90dvh;box-shadow:0 24px 70px #081e3833}
 #sk5Box .note{margin:12px 0 16px;padding:0;line-height:1.65}
+#sk5Box .fields :is(input,select){width:100%;margin-top:5px}#sk5Box .fields .line{flex-wrap:wrap;gap:8px}
 #sk5Box .fields{display:grid;gap:14px}
 #sk5Box .fields button{justify-self:end;margin-top:4px}
 #sk5Box h2,#accountBox h2,.agentTop h1{margin:0}
@@ -335,7 +336,7 @@
 #cloud.fleet #jobsBox .toolbar{padding:12px 0}
 #jobsBox>.line,#jobsBox>.tools{flex-shrink:0}
 #jobsError:not(:empty){padding:8px;margin-bottom:10px}
-</style><script src="/panel-script?v=57" defer></script></head><body>
+</style><script src="/panel-script?v=58" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -367,14 +368,17 @@
 <form id="search" class="line tools"><input id="q" placeholder="搜索 IP 或节点编号" maxlength="45"><select id="tab"><option value="">全部节点</option><option value="active">解析调度中</option><option value="waiting">在线候补</option><option value="online">在线</option><option value="offline">失联</option><option value="errors">同步异常</option></select><button>查询</button><button type="button" id="sk5Open">SK5 代理</button><div id="carrierUsage" hidden title="最近 60 分钟按心跳上报时间累计已解析节点出网增量，含复用的默认流量。升级前无记录，失联 180 秒以上的间隔不补计。"></div><button class="alt right" type="button" id="refresh">刷新</button></form>
 <dialog id="sk5Box" aria-labelledby="sk5Title">
 <div class="line"><h2 id="sk5Title">SK5 代理设置</h2><button type="button" class="alt" id="sk5Close">关闭</button></div>
-<p class="note">仅保存配置，不会安装、启动代理或改变节点调度。</p>
-{% if request_sk5_saved %}<p class="green">设置已保存</p>{% endif %}
+<p class="note">只允许填写的公网 IPv4 访问。固定单节点，不跟随解析。需单独安装 Debian 服务。SOCKS5 认证不加密，请使用独立密码和可信网络。</p>
+<div class="line"><strong>服务状态</strong><span class="pill">{{sk5.state}}</span></div>
+{% if request_sk5_saved %}<p role="status">设置已保存，节点同步需要约 15 秒。刷新页面查看状态。</p>{% endif %}
 <form method="post" action="/sk5" class="fields" autocomplete="off">
 <input type="hidden" name="csrf" value="{{csrf}}">
-<label>端口<input name="port" type="number" min="1" max="65535" value="{{sk5.port|default(1080)}}" required></label>
+<label>固定节点<select name="node" required><option value="">请选择一台节点</option>{% for n in sk5_nodes %}<option value="{{n.id}}" {% if n.id==sk5.node %}selected{% endif %}>#{{n.id}} · {{n.ip}}</option>{% endfor %}</select></label>
+<label>允许访问的公网 IPv4<input name="source" required maxlength="15" placeholder="手动填写当前上网出口 IPv4" value="{{sk5.source|default('')}}"></label>
+<label>端口<input name="port" type="number" min="1024" max="65535" value="{{sk5.port|default(1080)}}" required></label>
 <label>账号<input name="username" maxlength="64" value="{{sk5.username|default('')}}" required></label>
-<label>密码<input name="password" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="{{'留空则保持原密码' if sk5.secret else '8～128 位'}}"></label>
-<div class="line"><div class="line"><button type="button" class="alt" id="randomPair">随机账号和密码</button><button type="button" class="alt" id="showDraft">显示密码</button></div><button type="submit">保存设置</button></div>
+<label>密码<input name="password" type="password" minlength="8" maxlength="128" autocomplete="new-password" placeholder="{{'留空则保持原密码' if sk5.verifier else '8～128 位'}}"></label>
+<div class="line"><div class="line"><button type="button" class="alt" id="randomPair">随机账号和密码</button><button type="button" class="alt" id="showDraft">显示密码</button></div><div class="line">{% if sk5.enabled %}<button class="danger" name="action" value="stop" formnovalidate>停用</button>{% endif %}<button type="submit">保存并启用</button></div></div>
 </form></dialog>
 <div class="dnsRibbon"><div id="dnsTabs" aria-label="按域名筛选"></div><button type="button" id="dnsLogOpen" aria-haspopup="dialog">解析日志</button></div>
 <dialog id="dnsHistory" aria-labelledby="dnsTitle">

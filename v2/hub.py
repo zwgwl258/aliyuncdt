@@ -1610,7 +1610,7 @@ def make_app(root,auth,pin):
         if view=='join':
             cmd=install_command(get(1,None),0)
         return html(view=view,csrf=sess[1],domain=get(4,''),cmd=cmd,groups=group_view(cfg,view=='setup'),cfg={k:cfg[k] for k in ('zone','sub','limit','ttl','lines') if k in cfg},
-                    sk5=get(34,{}),request_sk5_saved=req.query.get('sk5_saved')=='1',ok=req.query.get('ok')=='1')
+                    sk5=sk5_view(),sk5_nodes=db.execute("SELECT id,ip FROM nodes WHERE phase!='retired' ORDER BY id") if view=='pool' else [],request_sk5_saved=req.query.get('sk5_saved')=='1',ok=req.query.get('ok')=='1')
     async def inventory(req):
         if not session(req):raise web.HTTPUnauthorized()
         cutoff=int(time.time())-180
@@ -1641,6 +1641,30 @@ def make_app(root,auth,pin):
     async def data(req):
         if not session(req):raise web.HTTPUnauthorized()
         return web.json_response(snapshot(req))
+    sk5_status={}
+    def sk5_view():
+        cfg=get(34,{})
+        state='已关闭'
+        if cfg.get('enabled'):
+            state='等待节点连接'
+            if sk5_status.get('rev')==cfg['rev']:
+                state=sk5_status['state'] if time.monotonic()-sk5_status['at']<35 else '节点未响应'
+        return dict(cfg,state=state)
+
+    async def sk5_config(req):
+        throttle('sk5:'+req.remote,12)
+        obj=await req.json()
+        token=obj.get('token','') if isinstance(obj,dict) else ''
+        if not isinstance(token,str) or not re.fullmatch('[0-9a-f]{64}',token):raise web.HTTPForbidden()
+        row=db.execute("SELECT id,ip FROM nodes WHERE token=? AND phase!='retired'",(hashlib.sha256(token.encode()).hexdigest(),)).fetchone()
+        if not row or req.remote!=row['ip']:raise web.HTTPForbidden()
+        cfg=get(34,{})
+        if not cfg.get('enabled') or cfg['node']!=row['id'] or cfg['ip']!=row['ip']:
+            return web.json_response({'enabled':False})
+        if obj.get('rev')==cfg['rev'] and obj.get('state') in ('ready','error'):
+            sk5_status.update(rev=cfg['rev'],at=time.monotonic(),state='运行中' if obj['state']=='ready' else '启动异常')
+        return web.json_response({k:cfg[k] for k in ('enabled','rev','port','username','source','verifier')})
+
     async def setting(req):
         sess=session(req)
         if not sess:raise web.HTTPUnauthorized()
@@ -1954,14 +1978,36 @@ def make_app(root,auth,pin):
             port=form.get('port','').strip()
             user=form.get('username','').strip()
             proxy_password=form.get('password','')
-            if not port.isdecimal() or not 1<=int(port)<=65535 or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}',user):
+            if form.get('action')!='stop' and (not re.fullmatch('[0-9]{1,5}',port) or not 1024<=int(port)<=65535 or int(port)==8787 or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}',user)):
                 raise web.HTTPBadRequest(text='请填写有效端口及账号')
-            if proxy_password and (not 8<=len(proxy_password)<=128 or any(ord(c)<33 or ord(c)>126 for c in proxy_password)):
+            if form.get('action')!='stop' and proxy_password and (not 8<=len(proxy_password)<=128 or any(ord(c)<33 or ord(c)>126 for c in proxy_password)):
                 raise web.HTTPBadRequest(text='密码须为 8～128 位可见字符')
             old=get(34,{})
-            if not proxy_password and not old.get('secret'):raise web.HTTPBadRequest(text='首次保存必须设置密码')
-            secret=reseller.credentials(keyfile,values=[proxy_password]) if proxy_password else old['secret']
-            put(34,dict(port=int(port),username=user,secret=secret))
+            if form.get('action')=='stop':
+                if old.get('enabled'):
+                    old.update(enabled=False,until=int(time.time())+60)
+                    put(34,old)
+                return web.HTTPSeeOther('/?view=pool&sk5_saved=1')
+            try:
+                source=ipv4(form.get('source','').strip())
+                nid=int(form.get('node',''))
+                if not 0<nid<2**63:raise ValueError()
+            except ValueError:raise web.HTTPBadRequest(text='请选择一台节点并填写单个公网 IPv4')
+            row=db.execute("SELECT ip FROM nodes WHERE id=? AND phase!='retired'",(nid,)).fetchone()
+            if not row:raise web.HTTPBadRequest(text='节点不存在或已退役')
+            if old.get('node')!=nid and (old.get('enabled') or time.time()<old.get('until',0)):
+                raise web.HTTPConflict(text='请先停用旧节点，等待 60 秒后再切换')
+            if not proxy_password and not old.get('verifier'):raise web.HTTPBadRequest(text='首次启用请重新设置独立密码')
+            verifier=old.get('verifier')
+            if proxy_password:
+                proc=await asyncio.create_subprocess_exec('/usr/bin/openssl','passwd','-6','-stdin',
+                    stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE)
+                out,_=await proc.communicate((proxy_password+'\n').encode())
+                verifier=out.decode().strip()
+                if proc.returncode or not verifier.startswith('$6$'):raise web.HTTPInternalServerError()
+            if get(34,{})!=old:raise web.HTTPConflict(text='配置已变化，请刷新后重试')
+            put(34,dict(enabled=True,node=nid,ip=row['ip'],port=int(port),username=user,
+                        source=source,verifier=verifier,rev=secrets.token_hex(16)))
             return web.HTTPSeeOther('/?view=pool&sk5_saved=1')
         if req.path=='/ny':
             cfg=get(3,{})
@@ -2282,7 +2328,7 @@ def make_app(root,auth,pin):
     app.cleanup_ctx.append(lifecycle)
     app.add_routes([web.get('/',home),web.get('/panel.js',script),web.get('/panel-script',script),web.get('/data',data),web.get('/dns-log',dns_log),web.get('/inventory',inventory),web.post('/login',login),
         web.post('/aliyun',setting),web.post('/reseller',setting),web.post('/shutdown-time',setting),web.post('/access',setting),web.post('/ny',setting),web.post('/sk5',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
-        web.post('/api/join',node),web.post('/api/beat',node),web.post('/api/update',node)])
+        web.post('/api/sk5',sk5_config),web.post('/api/join',node),web.post('/api/beat',node),web.post('/api/update',node)])
     return app
 
 if __name__=='__main__':
