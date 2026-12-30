@@ -176,6 +176,10 @@ def update_expiries(db,inventory):
     db.executemany('UPDATE nodes SET synced_until=? WHERE id=?',changes)
     return dates
 
+def archive_released(db,node,ip):
+    db.execute("""UPDATE nodes SET phase='retired',archived_at=?,cloud_drain=0
+        WHERE id=? AND ip=? AND phase='waiting'""",(int(time.time()),node,ip))
+
 def archive_expired(db,cfg,now):
     candidates=db.execute("""SELECT id,ip,seen,joined,synced_until FROM nodes
         WHERE phase='waiting' AND rid IS NULL AND old_ip IS NULL AND joined>0
@@ -1235,7 +1239,7 @@ def make_app(root,auth,pin):
                 db.execute("UPDATE cloud_auto SET alloc=?,ip=? WHERE uid=? AND ecs=? AND ip=?",(key,new,uid,instance,ip))
             else:
                 db.execute("UPDATE cloud_auto SET ticket='',enabled=0,note='已手动释放' WHERE uid=? AND ecs=? AND ip=?",(uid,instance,ip))
-                if node:db.execute("UPDATE nodes SET phase='retired' WHERE id=? AND ip=? AND phase='waiting'",(node,ip))
+                if node:archive_released(db,node,ip)
             rows=json.loads(db.execute('SELECT inventory FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone()[0])
             if new:
                 for row in rows:
@@ -1296,7 +1300,7 @@ def make_app(root,auth,pin):
             db.execute('UPDATE cloud_auto SET stopped=? WHERE uid=?',(int(time.time()),uid))
         if msg=='已释放':
             db.execute("UPDATE cloud_auto SET ticket='',enabled=0 WHERE uid=?",(uid,))
-            db.execute("UPDATE nodes SET phase='retired' WHERE id=? AND ip=? AND phase='waiting'",(r['node'],r['ip']))
+            archive_released(db,r['node'],r['ip'])
             db.execute("INSERT INTO cloud_jobs VALUES(?,?,?,?,?)",(secrets.token_hex(16),uid,'AutoRelease',now,r['ecs']+' / '+r['alloc']+' 已释放'))
         db.execute('UPDATE cloud_auto SET note=? WHERE uid=?',('等待退解析' if drain and not clear and now>=due else msg,uid))
     async def auto_loop():

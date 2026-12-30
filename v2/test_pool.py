@@ -403,6 +403,14 @@ def archive(root):
         hub.archive_expired(db,{},now)
     assert [r['id'] for r in db.execute("SELECT * FROM nodes WHERE phase='retired'")]==[1]
     assert db.execute('SELECT sum(used) FROM nodes WHERE archived_at IS NOT NULL').fetchone()[0]==182*d.GB
+    ip='192.0.2.88'
+    node=db.execute("INSERT INTO nodes(ip,token,used,cycle,phase,cloud_drain) VALUES (?,?,?,?,'waiting',1)",(ip,'released',8*d.GB,d.month(now))).lastrowid
+    hub.archive_released(db,node,'192.0.2.89')
+    assert db.execute("SELECT phase FROM nodes WHERE id=?",(node,)).fetchone()[0]=='waiting'
+    hub.archive_released(db,node,ip)
+    hub.archive_released(db,node,ip)
+    assert db.execute("SELECT sum(used) FROM nodes WHERE archived_at IS NOT NULL").fetchone()[0]==190*d.GB
+    assert db.execute("SELECT count(*) FROM nodes WHERE id=? AND phase='retired' AND archived_at IS NOT NULL AND cloud_drain=0",(node,)).fetchone()[0]==1
     db.close()
     print('PASS: month-end, exact 24h, DNS ownership, heartbeat race, archive retention')
 
