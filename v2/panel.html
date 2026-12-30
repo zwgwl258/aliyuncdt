@@ -312,7 +312,7 @@
 <p>按北京时间上报小时累计。近 56 天优先取同星期、同小时均值；样本不足时用工作日或周末，再用全部同小时。缺测不计作零。</p>
 <p>先用早到期额度，次月假设跨月节点恢复可用。预测日均为本月剩余时段折算值，缺口按当前可用余额估算。点击日期查看各小时用量。</p><div id="historyDays"></div></div></details>
 <div class="box panel">
-<form id="search" class="line tools"><input id="q" placeholder="搜索 IP 或节点编号" maxlength="45"><select id="tab"><option value="">全部节点</option><option value="active">解析调度中</option><option value="waiting">在线候补</option><option value="online">在线</option><option value="offline">失联</option><option value="errors">同步异常</option></select><button>查询</button><div id="carrierUsage" hidden title="最近 60 分钟按心跳上报时间累计已解析节点出网增量，含复用的默认流量。升级前无记录，失联 180 秒以上的间隔不补计。"></div><button class="alt right" type="button" id="refresh">刷新</button></form>
+<form id="search" class="line tools"><input id="q" placeholder="搜索 IP 或节点编号" maxlength="45"><select id="tab"><option value="">全部节点</option><option value="active">解析调度中</option><option value="waiting">在线候补</option><option value="online">在线</option><option value="offline">失联</option><option value="errors">同步异常</option></select><button>查询</button><button type="button" class="alt" disabled title="未启用" aria-label="SK5 代理，未启用">SK5 代理</button><div id="carrierUsage" hidden title="最近 60 分钟按心跳上报时间累计已解析节点出网增量，含复用的默认流量。升级前无记录，失联 180 秒以上的间隔不补计。"></div><button class="alt right" type="button" id="refresh">刷新</button></form>
 <div class="dnsRibbon"><div id="dnsTabs" aria-label="按域名筛选"></div><button type="button" id="dnsLogOpen" aria-haspopup="dialog">解析日志</button></div>
 <dialog id="dnsHistory" aria-labelledby="dnsTitle">
 <div class="line"><h2 id="dnsTitle">解析日志</h2><button type="button" id="dnsClose" class="alt">关闭</button></div>
