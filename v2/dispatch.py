@@ -5,7 +5,8 @@ import dnspod
 
 GB=10**9
 TZ=dt.timezone(dt.timedelta(hours=8))
-QUEUE_ORDER="date(coalesce(synced_until,expires(joined)),'unixepoch','+8 hours') ASC, used DESC, joined ASC, id ASC"
+DEADLINE_SQL="CASE WHEN cloud_kind='payg' THEN coalesce(cloud_due,253402214400) ELSE coalesce(synced_until,expires(joined)) END"
+QUEUE_ORDER=f"date({DEADLINE_SQL},'unixepoch','+8 hours') ASC, used DESC, joined ASC, id ASC"
 
 def expiry(joined):
     start=dt.datetime.fromtimestamp(joined,TZ)
@@ -32,6 +33,7 @@ def threshold(policy,now):
     return quiet if low else normal
 
 def deadline(row):
+    if row['cloud_kind']=='payg':return row['cloud_due'] or expires(0)
     return row['synced_until'] or expires(row['joined'])
 
 def month(now):
@@ -117,6 +119,8 @@ def init(db):
         ON CONFLICT(sub,minute) DO UPDATE SET amount=amount+excluded.amount;
     END;
     """)
+    for name,kind in [('cloud_kind','TEXT'),('cloud_due','INTEGER'),('cloud_missing','INTEGER'),('cloud_gone','INTEGER')]:
+        if name not in columns:db.execute(f'ALTER TABLE nodes ADD COLUMN {name} {kind}')
     if 'dns_reason' not in columns:
         db.execute("ALTER TABLE nodes ADD COLUMN dns_reason TEXT NOT NULL DEFAULT ''")
     db.executescript("""
@@ -174,10 +178,11 @@ def pool(db,sub=None):
 def fail(db,row,now,msg):
     db.execute("UPDATE nodes SET failures=failures+1,note=?,checked=? WHERE id=?",(msg[:120],now,row['id']))
 
-def candidates(db,now,cycle,ny,limit,sub=''):
-    return db.execute(f"""SELECT * FROM nodes WHERE phase='waiting' AND cloud_drain=0 AND (ny_until<=? OR dns_group=?) AND net='ok' AND failures<3 AND seen>?
-        AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000 AND (?=0 OR ny IN ('ready','running')) AND coalesce(synced_until,expires(joined))>?
-        ORDER BY {QUEUE_ORDER} LIMIT ?""",(now,sub,now-180,cycle,ny,now,limit)).fetchall()
+def candidates(db,now,cycle,ny,limit,sub='',prefer_cloud=False):
+    order=("CASE WHEN cloud_kind='payg' THEN 0 ELSE 1 END, " if prefer_cloud else '')+QUEUE_ORDER
+    return db.execute(f"""SELECT * FROM nodes WHERE phase='waiting' AND cloud_drain=0 AND cloud_gone IS NULL AND (ny_until<=? OR dns_group=?) AND net='ok' AND failures<3 AND seen>?
+        AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000 AND (?=0 OR ny IN ('ready','running')) AND ({DEADLINE_SQL})>?
+        ORDER BY {order} LIMIT ?""",(now,sub,now-180,cycle,ny,now,limit)).fetchall()
 
 CARRIERS=('电信','联通','移动')
 
@@ -273,7 +278,7 @@ def refresh_group(db,c,now):
     previous=month(now-300)
     recovering=c.get('recovering',False)
     eligible=[r for r in active if r['net']!='bad' and r['phase']!='removing' and not (r['old_ip'] and r['failures']>=3) and (now-r['seen']<180 or (recovering and r['phase']=='live'))
-              and deadline(r)>now and not r['cloud_drain'] and r['reached_at'] is None and r['used']<r['exit_gb']*GB
+              and deadline(r)>now and not r['cloud_drain'] and not r['cloud_gone'] and r['reached_at'] is None and r['used']<r['exit_gb']*GB
               and (r['cycle']==cycle or (settling and r['cycle']==previous and r['phase']=='live'))
               and (not ny or r['ny'] in ('ready','running'))]
     targets=c.get('lines') or {'默认':c['limit']}
@@ -295,8 +300,8 @@ def refresh_group(db,c,now):
                     and (not ny or r['ny']=='running') for r in active)):
         ips={r['ip'] for r in active}
         first=next((r for r in candidates(db,now,cycle,ny,len(ips)+1,c.get("sub","")) if r['ip'] not in ips),None)
-        last=eligible[-1]
-        if (first and first['joined'] and last['joined'] and last['net']=='ok'
+        last=next((r for r in reversed(eligible) if r['cloud_kind']!='payg'),None)
+        if (first and last and first['joined'] and last['joined'] and last['net']=='ok'
                 and (deadline(first)+28800)//86400<(deadline(last)+28800)//86400):
             keep.remove(last['id'])
             rotation=last['id']
@@ -312,6 +317,7 @@ def refresh_group(db,c,now):
             scheduled=i in shrink or (row['phase']=='live' and deadline(row)<=now)
             pending=-1 if scheduled and not row['ny_until'] else row['ny_until']
             if row['phase']=='removing' and row['dns_reason']:reason=row['dns_reason']
+            elif row['cloud_gone']:reason='阿里云已释放'
             elif row['cloud_drain']:reason='定时释放'
             elif row['reached_at'] is not None or row['used']>=row['exit_gb']*GB:reason=f"流量达标 · {row['used']/GB:.2f} GB"
             elif row['net']=='bad':reason='IP 异常'
@@ -386,13 +392,14 @@ def refresh_group(db,c,now):
         if r['rid'] not in records:slots[r['carrier']]-=1
     vacancies=[line for i in range(max(slots.values())) for line in slots if slots[line]>i]
     ips={v['Value'] for v in records.values()} | {ip for r in pool(db) for ip in (r['ip'],r['old_ip']) if ip}
-    queue=candidates(db,now,cycle,ny,len(vacancies)+len(ips),c.get('sub','')) if vacancies else []
+    queue=candidates(db,now,cycle,ny,len(vacancies)+len(ips),c.get('sub',''),prefer_cloud=True) if vacancies else []
     for row in queue:
         if not vacancies:break
         if row['ip'] in ips:continue
         ips.add(row['ip'])
         line=vacancies.pop(0)
-        db.execute("UPDATE nodes SET phase='adding',dns_reason='候补补位 · 线路有空位',carrier=?,dns_group=? WHERE id=? AND phase='waiting'",(line,c.get('sub',''),row['id']))
+        reason='按量节点优先补位' if row['cloud_kind']=='payg' else '候补补位 · 线路有空位'
+        db.execute("UPDATE nodes SET phase='adding',dns_reason=?,carrier=?,dns_group=? WHERE id=? AND phase='waiting'",(reason,line,c.get('sub',''),row['id']))
         try:
             create(db,c,row,now)
         except Exception as exc:
@@ -403,7 +410,7 @@ def refresh_group(db,c,now):
 def create(db,c,row,now):
     i=row['id']
     fresh=db.execute('SELECT * FROM nodes WHERE id=?',(i,)).fetchone()
-    if (fresh['cloud_drain'] or deadline(fresh)<=now or fresh['cycle']!=month(now) or fresh['net']!='ok' or fresh['reached_at'] is not None or fresh['used']>=fresh['exit_gb']*GB or now-fresh['seen']>=180 or
+    if (fresh['cloud_drain'] or fresh['cloud_gone'] or deadline(fresh)<=now or fresh['cycle']!=month(now) or fresh['net']!='ok' or fresh['reached_at'] is not None or fresh['used']>=fresh['exit_gb']*GB or now-fresh['seen']>=180 or
             (c.get('ny_enabled') and fresh['ny'] not in ('ready','running'))):
         db.execute("UPDATE nodes SET phase='waiting' WHERE id=?",(i,))
         return

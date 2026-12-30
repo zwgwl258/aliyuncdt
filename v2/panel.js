@@ -246,7 +246,11 @@ if(el('rows')){
         btn.onclick=()=>{if(folded.has(key))folded.delete(key);else folded.add(key);toggle()};
         for(const r of list){
         const tr=rows.insertRow();tr.dataset.node=r.id;children.push(tr);
-        cell(tr,'#'+r.id);cell(tr,r.ip);
+        const node=cell(tr,'#'+r.id);cell(tr,r.ip);
+        if(r.ecs){
+          const cloud=document.createElement('small');
+          cloud.className='dnsLabel';cloud.textContent='阿里云';cloud.title=r.ecs;node.append(cloud);
+        }
         const net=r.net==='bad'?'bad':r.online?r.net:'unknown';
         cell(tr,net==='bad'?'异常':net==='ok'?'正常':'未知',net==='bad'?'red':net==='ok'?'green':'orange');
         cell(tr,r.online?'在线':'失联',r.online?'green':'red');

@@ -414,6 +414,70 @@ def archive(root):
     db.close()
     print('PASS: month-end, exact 24h, DNS ownership, heartbeat race, archive retention')
 
+
+def cloud_node_test(root):
+    db=d.connect(root/'cloud-nodes.db')
+    d.init(db)
+    db.executescript("""CREATE TABLE cloud_probe(node PRIMARY KEY,digest,uid,ecs);
+        CREATE TABLE cloud_jobs(ticket PRIMARY KEY,uid,action,created,result);
+        CREATE TABLE cloud_create_guard(ticket PRIMARY KEY,state,ecs);
+        CREATE TABLE cloud_auto(uid,ecs,node,ticket,deleting,note);""")
+    now=int(d.dt.datetime(2026,5,10,12,tzinfo=d.TZ).timestamp())
+    cycle=d.month(now)
+    for i in (1,2,3):
+        db.execute("""INSERT INTO nodes(id,ip,token,joined,seen,used,cycle,net,ny) VALUES(?,?,?,?,?,0,?,'ok','ready')""",
+                   (i,f'192.0.2.{i}','key'+str(i),now-(50 if i==2 else 5)*86400,now,cycle))
+    db.executemany('INSERT INTO cloud_probe VALUES(?,?,?,?)',
+                   [(2,'key2','123','i-payg'),(3,'wrong-token','123','i-mismatch')])
+    def row(n=2):
+        return db.execute('SELECT * FROM nodes WHERE id=?',(n,)).fetchone()
+    # Match by instance ID and registration even if the public IP changed.
+    res=[['i-payg','192.0.2.99','Running','small','',True],['i-mismatch','192.0.2.3','Running','small','',True]]
+    hub.reconcile_cloud_nodes(db,'123',res,now)
+    assert row()['cloud_kind']=='payg' and row(3)['cloud_kind'] is None and d.deadline(row())>now
+    assert [r['id'] for r in d.candidates(db,now,cycle,True,3,prefer_cloud=True)]==[2,1,3]
+    assert d.candidates(db,now,cycle,True,1)[0]['id']==1
+    db.execute("UPDATE nodes SET ny='absent' WHERE id=2")
+    assert d.candidates(db,now,cycle,True,1,prefer_cloud=True)[0]['id']==1
+    db.execute("UPDATE nodes SET ny='ready' WHERE id=2")
+    cfg=dict(zone='example.com',sub='test',limit=1,ttl=60,recovering=False)
+    records={5:dict(Value=row(1)['ip'],Status='ENABLE')}
+    db.execute("UPDATE nodes SET phase='live',rid=5,dns_group='test' WHERE id=1")
+    def api(c,action,**kw):
+        if action=='DeleteRecord':records.pop(kw['RecordId'])
+        else:
+            assert action=='CreateRecord'
+            k=max(records,default=5)+1
+            records[k]=dict(Value=kw['Value'],Status='ENABLE')
+            return dict(RecordId=k)
+    with patch.object(dnspod,'records',side_effect=lambda c:dict(records)),patch.object(dnspod,'api',side_effect=api) as calls:
+        d.refresh(db,cfg,now)
+        calls.assert_not_called()  # no eviction for a waiting PAYG node
+        cfg['limit']=2
+        d.refresh(db,cfg,now)
+        assert set(r['Value'] for r in records.values())=={row(1)['ip'],row()['ip']}
+        d.refresh(db,cfg,now+1)
+        hub.reconcile_cloud_nodes(db,'123',[],now+1)
+        assert not row()['cloud_missing']  # a live heartbeat protects against incomplete/stale inventory
+        res[0][2]='Stopped'
+        hub.reconcile_cloud_nodes(db,'123',res,now+180)
+        assert not row()['cloud_missing'] and row()['phase']=='live'
+        hub.reconcile_cloud_nodes(db,'123',[],now+181)
+        assert row()['cloud_missing'] and not row()['cloud_gone']
+        hub.reconcile_cloud_nodes(db,'456',[],now+260)
+        assert not row()['cloud_gone']
+        hub.reconcile_cloud_nodes(db,'123',[],now+260)
+        assert row()['cloud_gone'] and row()['phase']=='live' and row()['rid']
+        hub.archive_cloud_nodes(db,now+260)
+        assert row()['phase']=='live'
+        db.execute('UPDATE nodes SET seen=? WHERE id IN (1,3)',(now+260,))
+        d.refresh(db,cfg,now+260)
+        hub.archive_cloud_nodes(db,now+260)
+        assert row()['phase']=='retired' and row()['note']=='阿里云已释放' and row()['rid'] is None
+        assert row(3)['phase']!='retired'
+    db.close()
+    print('PASS: exact ECS link, PAYG no estimated expiry, priority only for vacancies, verified release archives after DNS cleanup')
+
 async def proxy(root):
     root.mkdir()
     auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
@@ -1011,7 +1075,7 @@ async def relink_test(root):
             now=int(time.time())
             snap=dict(rows=[['i-test',ip,'运行中','','2099-01-01 00:00:00']],meters={'i-test':[179,200,True]},
                 cycle=d.month(now),stamp=d.dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S'))
-            for k,v in [(9,snap),(10,dict(paused=True)),(2,dict(limit=0))]:
+            for k,v in [(9,snap),(10,dict(paused=True)),(2,dict(limit=0,sub='test',zone='example.com'))]:
                 db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',(k,json.dumps(v)))
             db.execute("INSERT INTO nodes(id,ip,used,cycle,token,joined) VALUES(47,'8.8.8.8',180210000000,?,'old',?)",(d.month(now),now-600))
             html=await (await client.get('/?view=reseller',headers=login)).text()
@@ -1150,6 +1214,10 @@ async def relink_test(root):
                         assert (await client.post('/api/beat',headers=h,json=payload)).status==200
                     await asyncio.sleep(5.2)
                     assert '探针已上线' in db.execute('SELECT result FROM cloud_jobs WHERE ticket=?',(ticket,)).fetchone()[0]
+                    payload_view=await (await client.get('/data?q=9.9.9.9',headers=login)).json()
+                    entry=payload_view['rows'][0]
+                    assert entry['ecs']=='i-test' and entry['expires']=='按量'
+                    assert ('节点 #'+str(entry['id'])) in await (await client.get('/?view=aliyun',headers=login)).text()
                     with patch.object(hub,'ipv4',return_value='9.9.9.9'):
                         for amount in (128,128,125):
                             payload['used']=amount*d.GB
@@ -1157,7 +1225,7 @@ async def relink_test(root):
                     assert db.execute("SELECT used FROM cloud_usage WHERE uid='123' AND ecs='i-test'").fetchone()[0]==8*d.GB
                     with patch.object(hub,'aliyun_inventory',return_value=('123',[])) as lost, patch.object(hub.reseller,'credentials',return_value=('fake','fake')):
                         seen=db.execute("SELECT seen FROM nodes WHERE ip='9.9.9.9'").fetchone()[0]
-                        for age,count in [(179,0),(180,1),(300,1)]:
+                        for age,count in [(179,0),(180,1),(239,1),(300,2)]:
                             await hub.check_loss(db,None,{},set(),seen+age)
                             assert lost.await_count==count
                     db.execute("DELETE FROM nodes WHERE ip='9.9.9.9'")
@@ -1539,11 +1607,11 @@ def sk5_failover():
     db=sqlite3.connect(':memory:')
     db.row_factory=sqlite3.Row
     db.execute("""CREATE TABLE nodes(id INTEGER PRIMARY KEY,ip,phase,ny,seen,net,cloud_drain,
-        cycle,reached_at,used,exit_gb)""")
+        cycle,reached_at,used,exit_gb,cloud_gone)""")
     now=1800000000
     cycle=d.month(now)
     def add(i,used=0,ny='running',seen=now,phase='live',drain=0,node_cycle=cycle):
-        db.execute("INSERT INTO nodes VALUES(?,?,?,?,?,'ok',?,?,NULL,?,195)",
+        db.execute("INSERT INTO nodes VALUES(?,?,?,?,?,'ok',?,?,NULL,?,195,NULL)",
                    (i,f'192.0.2.{i}',phase,ny,seen,drain,node_cycle,used*d.GB))
     add(1,20)
     add(2,50)
@@ -1772,6 +1840,7 @@ if __name__=='__main__':
     with tempfile.TemporaryDirectory() as tmp:
         group_usage(Path(tmp))
         archive(Path(tmp))
+        cloud_node_test(Path(tmp))
         node_guard(Path(tmp))
         daily(Path(tmp))
         handoff(Path(tmp))

@@ -186,7 +186,7 @@ def archive_released(db,node,ip):
         WHERE id=? AND ip=? AND phase='waiting'""",(int(time.time()),node,ip))
 
 def archive_expired(db,cfg,now):
-    candidates=db.execute("""SELECT id,ip,seen,joined,synced_until FROM nodes
+    candidates=db.execute("""SELECT id,ip,seen,joined,synced_until,cloud_kind,cloud_due FROM nodes
         WHERE phase='waiting' AND rid IS NULL AND old_ip IS NULL AND joined>0
         AND max(seen,joined)<?""",(now-86400,)).fetchall()
     due=[r for r in candidates if d.deadline(r)<=now]
@@ -195,8 +195,8 @@ def archive_expired(db,cfg,now):
     addresses={r['Value'] for g in (d.groups(cfg) or [cfg]) for r in d.snapshot(g).values()}
     db.execute('BEGIN IMMEDIATE')
     try:
-        db.executemany("""UPDATE nodes SET phase='retired',archived_at=?
-            WHERE id=? AND ip=? AND seen=? AND phase='waiting' AND rid IS NULL AND old_ip IS NULL AND coalesce(synced_until,expires(joined))<=?""",
+        db.executemany(f"""UPDATE nodes SET phase='retired',archived_at=?
+            WHERE id=? AND ip=? AND seen=? AND phase='waiting' AND rid IS NULL AND old_ip IS NULL AND ({d.DEADLINE_SQL})<=?""",
             ((now,r['id'],r['ip'],r['seen'],now) for r in due if r['ip'] not in addresses))
         db.execute('COMMIT')
     except Exception:
@@ -857,27 +857,78 @@ async def cdt_bill(rpc,uid,cycle):
                 total=sum(public) if public and None not in public else None)
 
 
-async def check_loss(db,cloud_key,bindings,submitting,now,inventory=None):
+def archive_cloud_nodes(db,now):
+    db.execute("""UPDATE nodes SET phase='retired',archived_at=?,cloud_drain=0,ny_until=0,note='阿里云已释放'
+        WHERE cloud_gone IS NOT NULL AND phase='waiting' AND rid IS NULL AND alias_id IS NULL
+              AND old_ip IS NULL AND attempted=0""",(now,))
+
+
+def cloud_release_at(value):
+    if value:
+        try:
+            when=dt.datetime.fromisoformat(value.replace('Z','+00:00'))
+            if when.tzinfo:return int(when.timestamp())
+        except (ValueError,OverflowError):pass
+    return None
+
+
+def reconcile_cloud_nodes(db,uid,rows,now):
+    by_id={r[0]:r for r in rows}
+    for node,digest,ecs,seen,missing in db.execute("""SELECT n.id,p.digest,p.ecs,n.seen,n.cloud_missing
+        FROM cloud_probe p JOIN nodes n ON n.id=p.node AND n.token=p.digest
+        WHERE p.uid=? AND n.phase!='retired' AND n.cloud_gone IS NULL""",(uid,)).fetchall():
+        r=by_id.get(ecs)
+        if r:
+            payg=r[5] if len(r)>5 else None
+            due=cloud_release_at(r[4]) if len(r)>4 else None
+            db.execute("""UPDATE nodes SET cloud_missing=NULL,
+                cloud_kind=coalesce(?,cloud_kind),cloud_due=CASE WHEN ? IS NOT NULL THEN ? ELSE cloud_due END
+                WHERE id=? AND token=?""",
+                (None if payg is None else 'payg' if payg else 'other',payg,due,node,digest))
+        elif seen and seen<=now-180:
+            if db.execute("SELECT 1 FROM cloud_auto WHERE uid=? AND ecs=? AND node=? AND ticket!='' AND deleting=1",
+                          (uid,ecs,node)).fetchone():continue
+            if missing is not None and now-missing>=60:
+                if db.execute("UPDATE nodes SET cloud_gone=?,cloud_drain=1 WHERE id=? AND token=? AND seen=?",
+                              (now,node,digest,seen)).rowcount:
+                    db.execute("""UPDATE cloud_create_guard SET state='cleared' WHERE state='accepted' AND ecs=?
+                        AND ticket IN (SELECT ticket FROM cloud_jobs WHERE uid=?)""",(ecs,uid))
+                    db.execute("UPDATE cloud_auto SET note='ECS 已释放，请核对独立 EIP' WHERE uid=? AND ecs=? AND node=? AND ticket!=''",
+                               (uid,ecs,node))
+                    db.execute('INSERT INTO cloud_jobs VALUES(?,?,?,?,?)',(secrets.token_hex(16),uid,'CloudGone',now,
+                               f'{ecs} · 阿里云已释放 · 节点 #{node} 归档（有解析记录时先清退）'))
+            elif missing is None:
+                db.execute("UPDATE nodes SET cloud_missing=? WHERE id=? AND token=?",(now,node,digest))
+    archive_cloud_nodes(db,now)
+
+
+async def check_loss(db,cloud_key,bindings,submitting,now,inventory=None,gate=None):
     inventory=inventory or aliyun_inventory
-    pending=db.execute("""SELECT p.node,n.seen,p.uid,a.encrypted FROM cloud_probe p
+    pending=db.execute("""SELECT p.node,p.uid,a.encrypted FROM cloud_probe p
         JOIN nodes n ON n.id=p.node AND n.token=p.digest
         JOIN aliyun_accounts a ON a.uid=p.uid
         LEFT JOIN cloud_loss l ON l.node=n.id
-        LEFT JOIN cloud_auto c ON c.uid=p.uid AND c.node=n.id
-        WHERE n.phase!='retired' AND n.seen>0 AND n.seen<=? AND n.cloud_drain=0
-          AND coalesce(c.report,0)=0 AND coalesce(l.seen,0)!=n.seen
-        ORDER BY n.seen""",(now-180,)).fetchall()
-    for node,seen,uid,encrypted in pending:
+        WHERE n.phase!='retired' AND n.cloud_gone IS NULL AND n.seen>0
+          AND (n.seen<=? OR n.cloud_kind IS NULL)
+          AND coalesce(l.seen,0)<=?
+        ORDER BY coalesce(l.seen,0),n.seen>? ASC,n.seen""",(now-180,now-60,now-180)).fetchall()
+    for node,uid,encrypted in pending:
         if uid in bindings or uid in submitting:continue
-        db.execute("INSERT OR REPLACE INTO cloud_loss VALUES(?,?)",(node,seen))
+        db.execute("INSERT OR REPLACE INTO cloud_loss VALUES(?,?)",(node,now))
         submitting.add(uid)
         try:
             creds=reseller.credentials(cloud_key,token=encrypted)
             account,rows=await asyncio.wait_for(inventory(*creds),45)
             if account!=uid:raise ValueError()
-            db.execute("""UPDATE aliyun_accounts SET inventory=?,stamp=? WHERE uid=? AND encrypted=?
-                AND EXISTS(SELECT 1 FROM nodes WHERE id=? AND seen=? AND phase!='retired')""",
-                (json.dumps(rows),dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S'),uid,encrypted,node,seen))
+            def apply():
+                if db.execute("""UPDATE aliyun_accounts SET inventory=?,stamp=? WHERE uid=? AND encrypted=?
+                    AND EXISTS(SELECT 1 FROM nodes n JOIN cloud_probe p ON p.node=n.id AND p.digest=n.token
+                               WHERE n.id=? AND p.uid=? AND n.phase!='retired')""",
+                    (json.dumps(rows),dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S'),uid,encrypted,node,uid)).rowcount:
+                    reconcile_cloud_nodes(db,uid,rows,now)
+            if gate is None:apply()
+            else:
+                async with gate:apply()
         except Exception as exc:print('阿里云失联核实失败',uid,node,type(exc).__name__,flush=True)
         finally:submitting.discard(uid)
         break
@@ -1093,12 +1144,16 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
             return await rpc('ecs','2014-05-26',action,RegionId=region,**params)
         rows=[]
         page=1
+        expected=None
         while True:
             result=await rpc('ecs','2014-05-26','DescribeInstances',RegionId=region,PageNumber=page,PageSize=100)
+            if expected is None:expected=result['TotalCount']
+            if result['TotalCount']!=expected:raise ValueError('阿里云实例列表分页期间发生变化')
             batch=result['Instances']['Instance']
             for r in batch:
                 ips=r.get('PublicIpAddress',{}).get('IpAddress',[])
-                rows.append([r['InstanceId'],r.get('EipAddress',{}).get('IpAddress') or (ips[0] if ips else '—'),r['Status'],r.get('InstanceType','—'),r.get('AutoReleaseTime') or ''])
+                billing=(r.get('InstanceChargeType')=='PostPaid' and r.get('SpotStrategy')=='NoSpot') if r.get('SpotStrategy') else None
+                rows.append([r['InstanceId'],r.get('EipAddress',{}).get('IpAddress') or (ips[0] if ips else '—'),r['Status'],r.get('InstanceType','—'),r.get('AutoReleaseTime') or '',billing])
             if len(rows)>=result['TotalCount']:break
             if not batch:raise ValueError()
             page+=1
@@ -1106,7 +1161,7 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
         return account_id,rows
 
 SK5_NY_ELIGIBLE="""phase!='retired' AND ny='running' AND seen>? AND net!='bad'
-    AND cloud_drain=0 AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000"""
+    AND cloud_drain=0 AND cloud_gone IS NULL AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000"""
 
 
 def sk5_next_target(db,cfg,seen,now,tick,boot,ny_enabled):
@@ -1343,7 +1398,7 @@ def make_app(root,auth,pin):
         cutoff=now-180
         ny=get(3,{}).get('enabled',False)
         ready=" AND ny IN ('ready','running')" if ny else ''
-        ready+=f" AND failures<3 AND net='ok' AND coalesce(synced_until,expires(joined))>{int(now)}"
+        ready+=f" AND failures<3 AND net='ok' AND cloud_gone IS NULL AND ({d.DEADLINE_SQL})>{int(now)}"
         totals=db.execute(f"""SELECT count(*),coalesce(sum(seen>?),0),coalesce(sum(phase='live'),0),
               coalesce(sum(phase='waiting' AND seen>? AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000{ready}),0),
               coalesce(sum(CASE WHEN cycle=? THEN used ELSE 0 END),0)+
@@ -1353,7 +1408,7 @@ def make_app(root,auth,pin):
               FROM nodes WHERE phase!='retired'""",(cutoff,cutoff,cycle,cycle,cycle,cycle)).fetchone()
         pool=db.execute(f"""SELECT joined,used,
               (phase IN ('live','waiting') AND seen>? AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000{ready}),
-              (seen>?{ready}),guard195,synced_until FROM nodes WHERE phase!='retired'""",(cutoff,cycle,cutoff))
+              (seen>?{ready}),guard195,CASE WHEN cloud_kind='payg' THEN coalesce(cloud_due,4102444800) ELSE synced_until END FROM nodes WHERE phase!='retired'""",(cutoff,cycle,cutoff))
         forecast=traffic(db,now,pool,min(get(7,d.DEFAULT_POLICY)[:2]))
         q=req.query.get('q','').strip()[:45]
         tab=req.query.get('tab','')
@@ -1386,7 +1441,9 @@ def make_app(root,auth,pin):
             args.extend([cutoff,cycle,now,cycle])
         for r in db.execute('SELECT * FROM nodes'+cond+' ORDER BY '+order+' LIMIT 50 OFFSET ?',args+[(page-1)*50]):
             expires=dt.datetime.fromtimestamp(r['synced_until'],d.TZ).strftime('%Y-%m-%d %H:%M:%S') if r['synced_until'] else None
-            if not expires:expires=estimated_expiry(r['joined'])+' 估' if r['joined'] else '—'
+            if r['cloud_kind']=='payg':expires='按量'
+            elif not expires:expires=estimated_expiry(r['joined'])+' 估' if r['joined'] else '—'
+            linked=db.execute("SELECT ecs FROM cloud_probe WHERE node=? AND digest=?",(r['id'],r['token'])).fetchone()
             age=now-r['seen']
             used=r['used']/d.GB if r['cycle']==cycle else None
             hard=195 if r['guard195'] else 190
@@ -1400,7 +1457,7 @@ def make_app(root,auth,pin):
             if r['net']=='bad' and r['phase']=='waiting':phase='等待换 IP'
             rows.append(dict(state=r['phase'],hard=hard,exit_gb=r['exit_gb'],exited=exited,shutdown_at=r['reached_at']+duration if r['reached_at'] and exited else None,
                         ny_until=r['ny_until'] if r['ny']=='running' and r['net']!='bad' and used is not None and not exited else 0,net=r['net'],id=r['id'],ip=r['ip'],expires=expires,online=age<180,age=age,used=used,
-                        left=None if used is None else max(0,hard-used),phase=phase,group=r['dns_group'] if r['phase']!='waiting' or r['ny_until']>now or exited else '',carrier=('—' if r['phase']=='waiting' else r['carrier']+(' + 默认' if r['alias_id'] else '')),note=r['note'],ny=NY_LABEL.get(r['ny'],'未知'),bbr=r['bbr']))
+                        left=None if used is None else max(0,hard-used),phase=phase,group=r['dns_group'] if r['phase']!='waiting' or r['ny_until']>now or exited else '',carrier=('—' if r['phase']=='waiting' else r['carrier']+(' + 默认' if r['alias_id'] else '')),note=r['note'],ny=NY_LABEL.get(r['ny'],'未知'),bbr=r['bbr'],ecs=linked['ecs'] if linked else ''))
         cfg=get(2,{})
         stats={r[0]:r[1:] for r in db.execute("""SELECT dns_group,sum(phase='live'),
             sum(phase='live' AND seen>? AND ny='running'),sum(phase='adding'),sum(phase='removing'),
@@ -1541,7 +1598,9 @@ def make_app(root,auth,pin):
             else:
                 db.execute("UPDATE cloud_auto SET ticket='',enabled=0,note='已手动释放' WHERE uid=? AND ecs=? AND ip=?",(uid,instance,ip))
                 observed_create(uid,instance)
-                if node:archive_released(db,node,ip)
+                if node and db.execute("""SELECT 1 FROM cloud_probe p JOIN nodes n ON n.id=p.node AND n.token=p.digest
+                        WHERE p.node=? AND p.uid=? AND p.ecs=?""",(node,uid,instance)).fetchone():
+                    archive_released(db,node,ip)
             rows=json.loads(db.execute('SELECT inventory FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone()[0])
             if new:
                 for row in rows:
@@ -1616,14 +1675,15 @@ def make_app(root,auth,pin):
             await asyncio.sleep(60)
             try:
                 c=get(32,defaults)
-                for r in db.execute("SELECT * FROM cloud_auto JOIN aliyun_accounts USING(uid) WHERE ticket!='' AND node IS NOT NULL").fetchall():
+                for r in db.execute("""SELECT c.*,a.* FROM cloud_auto c JOIN aliyun_accounts a USING(uid)
+                    JOIN nodes n ON n.id=c.node WHERE c.ticket!='' AND n.cloud_gone IS NULL""").fetchall():
                     if r['uid'] in bindings or not (c['timer'] or c['traffic'] or db.execute('SELECT 1 FROM nodes WHERE id=? AND cloud_drain=1',(r['node'],)).fetchone()):continue
                     submitting.add(r['uid'])
                     try:await inspect_auto(r,c,*reseller.credentials(cloud_key,token=r['encrypted']))
                     except Exception as exc:db.execute('UPDATE cloud_auto SET note=? WHERE uid=?',('请核对资源 · '+type(exc).__name__,r['uid']))
                     finally:submitting.discard(r['uid'])
                 now=int(time.time())
-                await check_loss(db,cloud_key,bindings,submitting,now,cloud_inventory)
+                await check_loss(db,cloud_key,bindings,submitting,now,cloud_inventory,gate)
                 if get(32,defaults)!=c or not auto_create_enabled(c) or not shortage(now):
                     since=0
                     continue
@@ -1704,7 +1764,9 @@ def make_app(root,auth,pin):
                 cycle=d.month(time.time())
                 base=spent(uid,cycle)
                 if base>=195*d.GB:raise web.HTTPConflict(text='账号本月已达 195 GB')
-                grant=dict(ip=ip,node=None,expires=time.time()+900,uid=uid,ecs=instance,base=base,cycle=cycle)
+                grant=dict(ip=ip,node=None,expires=time.time()+900,uid=uid,ecs=instance,base=base,cycle=cycle,
+                           payg=bool(deploy and deploy.get('SpotStrategy')=='NoSpot'),
+                           due=cloud_release_at(deploy.get('AutoReleaseTime')) if deploy else None)
                 enrollments[invite]=grant
                 try:
                     script=probe_userdata(auth['host'],pin,invite,base)
@@ -1820,6 +1882,8 @@ def make_app(root,auth,pin):
             meters={ip:(node,used) for ip,node,used in db.execute(
                 'SELECT ip,min(id),max(used) FROM nodes WHERE archived_at IS NULL GROUP BY ip HAVING count(*)=1 AND max(cycle)=?',
                 (d.month(time.time()),))}
+            links={(r[0],r[1]):r[2] for r in db.execute("""SELECT p.uid,p.ecs,n.id FROM cloud_probe p
+                JOIN nodes n ON n.id=p.node AND n.token=p.digest WHERE n.phase!='retired'""")}
             usage=dict(db.execute("SELECT uid,sum(used) FROM cloud_usage WHERE cycle=? GROUP BY uid",
                                   (d.month(time.time()),)))
             for account in accounts:
@@ -1838,7 +1902,7 @@ def make_app(root,auth,pin):
             for item in db.execute('SELECT * FROM cloud_auto'):
                 due=auto_due(item,policy) if item['ticket'] else 0
                 autos[item['uid']]=dict(item,due=dt.datetime.fromtimestamp(due,d.TZ).isoformat() if due else '')
-            return html(view=view,csrf=sess[1],make_ticket=lambda:secrets.token_hex(16),inbound=get(33,[]),apolicy=policy,health_map=health_map,used_uids=used_uids,autos=autos,meters=meters,allrows=allrows,accounts=accounts,shared_image=get(31,''),api_proxy=proxy_view(),jobs=db.execute(
+            return html(view=view,csrf=sess[1],make_ticket=lambda:secrets.token_hex(16),inbound=get(33,[]),apolicy=policy,health_map=health_map,used_uids=used_uids,autos=autos,meters=meters,cloud_links=links,allrows=allrows,accounts=accounts,shared_image=get(31,''),api_proxy=proxy_view(),jobs=db.execute(
                 "SELECT uid,action,datetime(created,'unixepoch','+8 hours'),result FROM cloud_jobs ORDER BY rowid DESC LIMIT 20").fetchall())
         if view=='reseller':
             saved=get(10,None)
@@ -2226,6 +2290,9 @@ def make_app(root,auth,pin):
                     (json.dumps(rows),stamp,uid,row[0])).rowcount:raise web.HTTPConflict()
             db.execute('INSERT OR REPLACE INTO cloud_health VALUES(?,?)',(account,state))
             reconcile_create_sync(uid,sync_guard,rows)
+            async with gate:
+                reconcile_cloud_nodes(db,uid,rows,int(time.time()))
+            wake.set()
             raise web.HTTPSeeOther('/?view=aliyun')
         if req.path=='/reseller':
             nonlocal sync_task,sync_error,session_jar
@@ -2561,6 +2628,7 @@ def make_app(root,auth,pin):
                 with db:
                     db.execute("""UPDATE nodes SET token=?,ip=?,seen=0,used=?,net='unknown',ny='absent',
                         checked=0,attempted=0,bbr=NULL,synced_until=?,guard195=1,
+                        cloud_kind=NULL,cloud_due=NULL,cloud_missing=NULL,cloud_gone=NULL,
                         reached_at=CASE WHEN cycle=? THEN reached_at ELSE NULL END,cycle=? WHERE id=?""",
                         (key,ip,used,until,cycle,cycle,grant['node']))
                     db.execute('DELETE FROM relinks WHERE digest=?',(grant['digest'],))
@@ -2589,6 +2657,8 @@ def make_app(root,auth,pin):
                     db.execute("INSERT OR REPLACE INTO cloud_base VALUES(?,?,?)",(created,cycle,used))
                     db.execute("INSERT OR REPLACE INTO cloud_probe VALUES(?,?,?,?)",
                                (created,key,enrollment['uid'],enrollment['ecs']))
+                    if enrollment.get('payg'):
+                        db.execute("UPDATE nodes SET cloud_kind='payg',cloud_due=? WHERE id=?",(enrollment['due'],created))
                 if ip in dates:
                     db.execute('UPDATE nodes SET synced_until=? WHERE token=?',(dates[ip],key))
                 db.execute('COMMIT')
@@ -2650,7 +2720,7 @@ def make_app(root,auth,pin):
         exited=bool(reached) or used>=limit*d.GB or (modern and obj.get('exited') is True)
         if exited and not reached and (modern or row['cycle']!=cycle or row['used']<limit*d.GB):
             reached=now
-        db.execute('UPDATE nodes SET seen=?,used=?,cycle=?,ny=?,bbr=?,net=?,reached_at=?,guard195=?,exit_gb=? WHERE id=?',
+        db.execute('UPDATE nodes SET seen=?,used=?,cycle=?,ny=?,bbr=?,net=?,reached_at=?,guard195=?,exit_gb=?,cloud_missing=NULL WHERE id=?',
                    (now,used,cycle,ny,bbr,net,reached,modern,limit,row['id']))
         account_usage(row['id'],key,cycle,used)
         if exited or now-row['seen']>=60 or row['cycle']!=cycle:
@@ -2666,7 +2736,7 @@ def make_app(root,auth,pin):
                 db.execute('UPDATE nodes SET ny_until=0 WHERE id=? AND ny_until=?',(row['id'],row['ny_until']))
             elif row['phase']!='live':
                 reply['ny_grace']=max(0,row['ny_until']-now)
-        if (net=='ok' and d.deadline(row)>now and not row['old_ip'] and reply['ny_enabled'] and ny=='ready' and row['phase']=='live' and row['rid'] is not None
+        if (net=='ok' and not row['cloud_gone'] and d.deadline(row)>now and not row['old_ip'] and reply['ny_enabled'] and ny=='ready' and row['phase']=='live' and row['rid'] is not None
                 and not row['failures'] and row['cycle']==cycle and not exited
                 and 0<=now-row['checked']<=60 and 0<row['seen']<=now and now-row['seen']<180):
             reply['ny_start']=dict(token=settings['token'],url=settings['url'])
@@ -2678,6 +2748,7 @@ def make_app(root,auth,pin):
             con=d.connect(path)
             try:
                 d.refresh(con,cfg)
+                archive_cloud_nodes(con,int(time.time()))
                 if time.monotonic()>=next_archive:
                     next_archive=time.monotonic()+3600
                     con.execute('DELETE FROM group_usage WHERE minute<?',(int(time.time())//60-32*1440,))

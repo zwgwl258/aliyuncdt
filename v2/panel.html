@@ -483,7 +483,7 @@
 {% for a in accounts %}<tr data-uid="{{a.uid}}"><td><b>{{a.label}}</b><small>{{a.uid}}</small>{% set auto=autos.get(a.uid,{}) %}
 <small>{{auto.note}}</small>{% if auto.due %}<time data-release="{{auto.due}}">{{auto.due}}</time>{% endif %}</td>
 <td>{% for r in a.rows %}<div class="slot" title="{{r[3]}}"><span class="pill {{'green' if r[2]=='Running' else 'muted' if r[2]=='Stopped' else 'orange'}}">{{{'Running':'运行中','Stopped':'已停止','Pending':'创建中','Starting':'启动中','Stopping':'停止中'}.get(r[2],r[2])}}</span><small title="{{r[0]}}">{{r[0]}}</small></div>{% else %}<span class="pill muted">{{'未创建' if a.stamp else '待验证'}}</span>{% endfor %}</td>
-<td>{% for r in a.rows %}<div class="slot">{{r[1]}}{% if r[1] in meters %}<small>节点 #{{meters[r[1]][0]}}</small>{% endif %}</div>{% else %}—{% endfor %}</td>
+<td>{% for r in a.rows %}<div class="slot">{{r[1]}}{% if (a.uid,r[0]) in cloud_links %}<small>节点 #{{cloud_links[(a.uid,r[0])]}}</small>{% endif %}</div>{% else %}—{% endfor %}</td>
 <td>{% for r in a.rows %}<div class="slot">{% if r|length<5 %}待同步{% elif r[4] %}<time data-release="{{r[4]}}">{{r[4]}}</time>{% else %}未设置{% endif %}</div>{% else %}—{% endfor %}</td>
 <td>{{'%.2f GB'|format(a.usage/1e9) if a.usage is not none else '—'}}</td>
 <td>{% if a.usage is not none %}{% set left=[0,200-a.usage/1e9]|max %}<b class="pill {{'orange' if left<10 else 'green'}}">{{'%.2f GB'|format(left)}}</b>{% else %}—{% endif %}</td>
@@ -554,7 +554,7 @@
 <div class="tools"><input id="jobsSearch" type="search" autofocus aria-label="搜索日志" placeholder="搜索 UID、IP、操作或结果"><button id="jobsRefresh" class="alt">刷新</button></div>
 <div id="jobsError" role="alert"></div>
 <div class="scroll" tabindex="0" aria-label="操作日志列表"><table data-list="jobs"><thead><tr><th>北京时间</th><th>账号 UID</th><th>操作</th><th>状态</th><th>提交结果</th></tr></thead><tbody>
-{% for uid,op,stamp,result in jobs %}<tr><td>{{stamp}}</td><td>{{uid}}</td><td>{{{'swap':'更换公网 IP','dispose':'释放实例及 EIP','InstallProbe':'安装探针','AutoRelease':'自动释放','ImportImage':'导入镜像','AutoCreate':'自动创建'}.get(op,'创建实例')}}</td><td class="jobState"></td><td class="result">{{result}}</td></tr>{% endfor %}
+{% for uid,op,stamp,result in jobs %}<tr><td>{{stamp}}</td><td>{{uid}}</td><td>{{{'swap':'更换公网 IP','dispose':'释放实例及 EIP','InstallProbe':'安装探针','AutoRelease':'自动释放','CloudGone':'阿里云释放','ImportImage':'导入镜像','AutoCreate':'自动创建'}.get(op,'创建实例')}}</td><td class="jobState"></td><td class="result">{{result}}</td></tr>{% endfor %}
 </tbody></table></div>
 <div id="jobsEmpty" hidden></div>
 <div class="line toolbar"><small id="jobsCount" aria-live="polite"></small><div class="tools"><button class="alt" id="jobsPrev">上一页</button><button class="alt" id="jobsNext">下一页</button></div></div>
