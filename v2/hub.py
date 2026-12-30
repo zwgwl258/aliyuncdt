@@ -1,10 +1,14 @@
 import calendar, datetime as dt, math
 import asyncio, sqlite3, collections, hashlib, hmac, ipaddress, json, os, re, secrets, ssl, sys, time
 from pathlib import Path
+
+# Prefer the managed dependency set before any third-party imports.
+_PROXY_DEPS=Path(__file__).resolve().parent/'.proxy-deps-v2'
+if _PROXY_DEPS.is_dir():sys.path.insert(0,str(_PROXY_DEPS))
+
 from aiohttp import web
 from jinja2 import Environment, FileSystemLoader
 import dispatch as d
-sys.path.insert(0,'/opt/cdt-hub/.proxy-deps') if os.path.isdir('/opt/cdt-hub/.proxy-deps') else None
 import reseller
 import dnspod
 
@@ -1736,7 +1740,8 @@ def make_app(root,auth,pin):
                     return web.json_response(dict(message='SOCKS5 至阿里云 HTTPS 测试超时。'),status=504)
                 except httpx.ProxyError:
                     return web.json_response(dict(message='SOCKS5 握手或连接被拒绝，请检查账号、密码及代理规则。'),status=502)
-                except ImportError:
+                except ImportError as exc:
+                    print('SOCKS5 runtime import failed:',exc.name or type(exc).__name__,file=sys.stderr)
                     return web.json_response(dict(message='管理端缺少 SOCKS5 运行依赖，请重新执行管理端升级。'),status=503)
                 except (httpx.HTTPError,ValueError):
                     return web.json_response(dict(message='经 SOCKS5 连接阿里云 HTTPS 失败，请检查管理端到代理的连接。'),status=502)
@@ -2403,10 +2408,46 @@ def make_app(root,auth,pin):
         web.post('/api/sk5',sk5_config),web.post('/api/join',node),web.post('/api/beat',node),web.post('/api/update',node)])
     return app
 
+async def check_socks_runtime():
+    """Exercise the lazy SOCKS/async imports without an external network request."""
+    import httpx
+
+    async def peer(reader,writer):
+        try:
+            version,count=await reader.readexactly(2)
+            methods=await reader.readexactly(count)
+            if version!=5 or 2 not in methods:return
+            writer.write(b'\x05\x02')
+            await writer.drain()
+            if await reader.readexactly(13)!=b'\x01\x05probe\x05probe':return
+            writer.write(b'\x01\x00')
+            await writer.drain()
+            if await reader.readexactly(4)!=b'\x05\x01\x00\x03':return
+            size=(await reader.readexactly(1))[0]
+            if await reader.readexactly(size+2)!=b'cdt-check.invalid\x00\x50':return
+            writer.write(b'\x05\x00\x00\x01\x7f\x00\x00\x01\x00\x50')
+            await writer.drain()
+            await reader.readuntil(b'\r\n\r\n')
+            writer.write(b'HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n')
+            await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server=await asyncio.start_server(peer,'127.0.0.1',0)
+    async with server:
+        port=server.sockets[0].getsockname()[1]
+        proxy=httpx.Proxy(f'socks5://127.0.0.1:{port}',auth=('probe','probe'))
+        async with httpx.AsyncClient(proxy=proxy,http2=True,trust_env=False,timeout=5) as client:
+            result=await asyncio.wait_for(client.get('http://cdt-check.invalid/'),6)
+        if result.status_code!=204:raise RuntimeError('SOCKS5 runtime probe failed')
+    print('SOCKS5 runtime OK')
+
 if __name__=='__main__':
     os.umask(0o077)
     if sys.argv[1:2]==['init']:configure(sys.argv[2])
     elif sys.argv[1:]==['reset']:reset()
+    elif sys.argv[1:]==['check-socks']:asyncio.run(check_socks_runtime())
     else:
         ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.load_cert_chain(ROOT/'cert.pem',ROOT/'key.pem')
