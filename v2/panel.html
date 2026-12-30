@@ -336,7 +336,7 @@
 #cloud.fleet #jobsBox .toolbar{padding:12px 0}
 #jobsBox>.line,#jobsBox>.tools{flex-shrink:0}
 #jobsError:not(:empty){padding:8px;margin-bottom:10px}
-</style><script src="/panel-script?v=58" defer></script></head><body>
+</style><script src="/panel-script?v=63" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -426,7 +426,7 @@
 {% elif view=='aliyun' %}
 <div id="cloud" class="fleet">
 
-<div class="line"><div class="tools"><h1>阿里云 · 国际站</h1><span class="pill green">中国香港</span></div><div class="tools"><button class="alt" id="jobsOpen" aria-haspopup="dialog" aria-controls="jobsBox">日志 · {{jobs|length}}</button><button class="alt" data-open="cloudIngress">安全组入站 · {{inbound|length}}</button><button data-open="cloudAuto">自动调度 · {{"开启" if apolicy.create or apolicy.timer or apolicy.traffic else "关闭"}}</button><button class="alt cloud-image" title="{{shared_image or '未设置'}}" data-open="cloudImage">全局镜像设置 · {{'已配置' if shared_image else '未设置'}}</button><button data-open="cloudAdd">＋ 添加账号</button></div></div>
+<div class="line"><div class="tools"><h1>阿里云 · 国际站</h1><span class="pill green">中国香港</span></div><div class="tools"><button class="alt" data-open="cloudProxy">API 出口代理 · {{'开启' if api_proxy.enabled else '关闭'}}</button><button class="alt" id="jobsOpen" aria-haspopup="dialog" aria-controls="jobsBox">日志 · {{jobs|length}}</button><button class="alt" data-open="cloudIngress">安全组入站 · {{inbound|length}}</button><button data-open="cloudAuto">自动调度 · {{"开启" if apolicy.create or apolicy.timer or apolicy.traffic else "关闭"}}</button><button class="alt cloud-image" title="{{shared_image or '未设置'}}" data-open="cloudImage">全局镜像设置 · {{'已配置' if shared_image else '未设置'}}</button><button data-open="cloudAdd">＋ 添加账号</button></div></div>
 <div class="metrics">
 {% for title,num in [('接入账号',accounts|length),('ECS 实例',allrows|length),('运行中',allrows|selectattr('2','equalto','Running')|list|length),('已停止',allrows|selectattr('2','equalto','Stopped')|list|length)] %}
 <div><small>{{title}}</small><strong>{{num}}</strong></div>{% endfor %}
@@ -486,6 +486,18 @@
 <div class="line toolbar"><small id="cloudCount"></small><div class="tools"><button class="alt" id="cloudPrev">上一页</button><button class="alt" id="cloudNext">下一页</button></div></div>
 </div>
 <details class="cloud-help"><summary>流量估算与同步说明</summary><p>按北京时间自然月汇总账号绑定实例的探针用量，释放后保留。估算剩余按 200 GB 扣减，不代表云端余额。未绑定或本月尚无上报显示 —。计划释放不含抢占回收。刷新仅更新面板记录。「同步」从阿里云获取实例及 CDT 产品状态。提交结果不明时，请先核对 ECS 和 EIP，避免重复计费。</p></details>
+<dialog id="cloudProxy" aria-labelledby="cloudProxyTitle">
+<div class="line"><h2 id="cloudProxyTitle">API 出口代理</h2><button type="button" class="alt" data-dismiss>关闭</button></div>
+<p class="note">仅代理阿里云 API 请求。测试不保存、不提交云操作；启用后连接失败不会改走直连。</p>
+<form action="/api-egress" method="post" class="fields" autocomplete="off">
+<input type="hidden" name="csrf" value="{{csrf}}">
+<label>SOCKS5 公网 IPv4<input name="host" value="{{api_proxy.host}}" maxlength="15" required></label>
+<label>端口<input name="port" type="number" min="1" max="65535" value="{{api_proxy.port}}" required></label>
+<label>账号<input name="username" value="{{api_proxy.username}}" maxlength="255"></label>
+<label>密码<input name="password" type="password" autocomplete="new-password" placeholder="{{'原地址与账号不变可留空' if api_proxy.has_secret else '无认证可留空'}}"></label>
+<p role="status" id="cloudProxyStatus"></p>
+<div class="line"><button class="alt" name="action" value="test">测试连接</button><button class="alt" name="action" value="disable" formnovalidate>关闭代理</button><button name="action" value="save">保存并启用</button></div>
+</form></dialog>
 <dialog id="jobsBox" aria-labelledby="jobsTitle">
 <div class="line"><h2 id="jobsTitle">操作日志</h2><button type="button" class="alt" data-dismiss>关闭</button></div>
 <div class="tools"><input id="jobsSearch" type="search" autofocus aria-label="搜索日志" placeholder="搜索 UID、IP、操作或结果"><button id="jobsRefresh" class="alt">刷新</button></div>

@@ -817,7 +817,8 @@ async def cdt_bill(rpc,uid,cycle):
                 total=sum(public) if public and None not in public else None)
 
 
-async def check_loss(db,cloud_key,bindings,submitting,now):
+async def check_loss(db,cloud_key,bindings,submitting,now,inventory=None):
+    inventory=inventory or aliyun_inventory
     pending=db.execute("""SELECT p.node,n.seen,p.uid,a.encrypted FROM cloud_probe p
         JOIN nodes n ON n.id=p.node AND n.token=p.digest
         JOIN aliyun_accounts a ON a.uid=p.uid
@@ -832,7 +833,7 @@ async def check_loss(db,cloud_key,bindings,submitting,now):
         submitting.add(uid)
         try:
             creds=reseller.credentials(cloud_key,token=encrypted)
-            account,rows=await asyncio.wait_for(aliyun_inventory(*creds),45)
+            account,rows=await asyncio.wait_for(inventory(*creds),45)
             if account!=uid:raise ValueError()
             db.execute("""UPDATE aliyun_accounts SET inventory=?,stamp=? WHERE uid=? AND encrypted=?
                 AND EXISTS(SELECT 1 FROM nodes WHERE id=? AND seen=? AND phase!='retired')""",
@@ -959,11 +960,11 @@ async def recycle(rpc,r,allowed):
     if allowed('release'):await call('ReleaseEipAddress',AllocationId=alloc)
     return '核实 EIP 释放'
 
-async def aliyun_inventory(ak,secret,operation=None):
+async def aliyun_inventory(ak,secret,operation=None,proxy=None):
     import httpx
     from urllib.parse import urlencode,quote
     region='cn-hongkong'
-    async with httpx.AsyncClient(trust_env=False,timeout=12) as client:
+    async with httpx.AsyncClient(trust_env=False,timeout=12,**({"proxy":proxy} if proxy else {})) as client:
         async def rpc(service,version,action,**params):
             host='business.ap-southeast-1.aliyuncs.com' if service=='business' else f'{service}.{region}.aliyuncs.com'
             query=urlencode(sorted(params.items()),quote_via=quote)
@@ -1065,6 +1066,25 @@ def make_app(root,auth,pin):
         return json.loads(r[0]) if r else default
     def put(key,data):
         db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',(key,json.dumps(data)))
+    proxy_key=root/'aliyun-proxy.key'
+    def proxy_view():
+        cfg=get(35,{})
+        return dict(host=cfg.get('host',''),port=cfg.get('port',1080),username=cfg.get('username',''),
+                    enabled=cfg.get('enabled',False),has_secret=bool(cfg.get('secret')))
+
+    def proxy_config(cfg):
+        import httpx
+        user=cfg.get('username','')
+        secret=cfg.get('secret')
+        auth=(user,reseller.credentials(proxy_key,token=secret)[0]) if user and secret else None
+        return httpx.Proxy(f"socks5://{cfg['host']}:{cfg['port']}",auth=auth)
+
+    async def cloud_inventory(*args):
+        cfg=get(35,{})
+        if cfg.get('enabled'):
+            return await aliyun_inventory(*args,proxy=proxy_config(cfg))
+        return await aliyun_inventory(*args)
+
     d.adopt(db,get(2,{}))
     def group_view(cfg,stats=False):
         now=int(time.time())
@@ -1265,7 +1285,7 @@ def make_app(root,auth,pin):
         return occupied(uid,now) or spent(uid,d.month(now))>=d.threshold(get(7,d.DEFAULT_POLICY),now)*d.GB
     async def health(uid,ak,secret):
         try:
-            states=await asyncio.wait_for(aliyun_inventory(ak,secret,(uid,'health',None)),12)
+            states=await asyncio.wait_for(cloud_inventory(ak,secret,(uid,'health',None)),12)
             if not states:return '未查到'
             codes={v for _,status,sub in states for v in (status,sub)}
             for code,label in [('Expired','已停服'),('BandwidthLimited','已受限'),('WaitForLimit','即将受限'),('WaitForExpire','即将停服'),('Creating','创建中')]:
@@ -1314,7 +1334,7 @@ def make_app(root,auth,pin):
                     db.execute('UPDATE nodes SET cloud_drain=1 WHERE id=?',(node,))
             creds=reseller.credentials(cloud_key,token=encrypted)
             op=(uid,'resource',(action,instance,ip,ticket,log,changed))
-            await asyncio.wait_for(aliyun_inventory(*creds,op),960)
+            await asyncio.wait_for(cloud_inventory(*creds,op),960)
         except web.HTTPException as exc:log(exc.text+' · 请核对云端')
         except asyncio.CancelledError:
             log('任务中断，请核对 ECS 和 EIP')
@@ -1347,7 +1367,7 @@ def make_app(root,auth,pin):
                 if step=='stop' and not c['timer']:return False
                 if step=='delete':db.execute('UPDATE cloud_auto SET deleting=1 WHERE uid=?',(uid,))
                 return True
-            msg=await asyncio.wait_for(aliyun_inventory(ak,secret,(uid,'cleanup',(r,allowed))),35)
+            msg=await asyncio.wait_for(cloud_inventory(ak,secret,(uid,'cleanup',(r,allowed))),35)
         if msg=='已停止' and r['report'] and not r['stopped']:
             db.execute('UPDATE cloud_auto SET stopped=? WHERE uid=?',(int(time.time()),uid))
         if msg=='已释放':
@@ -1372,7 +1392,7 @@ def make_app(root,auth,pin):
                     except Exception as exc:db.execute('UPDATE cloud_auto SET note=? WHERE uid=?',('请核对资源 · '+type(exc).__name__,r['uid']))
                     finally:submitting.discard(r['uid'])
                 now=int(time.time())
-                await check_loss(db,cloud_key,bindings,submitting,now)
+                await check_loss(db,cloud_key,bindings,submitting,now,cloud_inventory)
                 if get(32,defaults)!=c or not c.get('monthly') or not c['create'] or not shortage(now):
                     since=0
                     continue
@@ -1389,7 +1409,7 @@ def make_app(root,auth,pin):
                     retry_after[uid]=now+900
                     try:
                         creds=reseller.credentials(cloud_key,token=r['encrypted'])
-                        account,rows=await asyncio.wait_for(aliyun_inventory(*creds),45)
+                        account,rows=await asyncio.wait_for(cloud_inventory(*creds),45)
                         if account!=uid:break
                         state=await health(uid,*creds) if not rows else None
                         if rows or state!='正常':
@@ -1432,7 +1452,7 @@ def make_app(root,auth,pin):
             ak,secret=reseller.credentials(cloud_key,token=encrypted)
             if deploy:
                 op=(uid,'deploy',(deploy,progress))
-                data=await asyncio.wait_for(aliyun_inventory(ak,secret,op),240)
+                data=await asyncio.wait_for(cloud_inventory(ak,secret,op),240)
                 instance=data['InstanceIdSets']['InstanceIdSet'][0]
                 cache_created(uid,instance)
                 progress('实例已提交',instance)
@@ -1440,7 +1460,7 @@ def make_app(root,auth,pin):
             ip=existing
             if not ip:
                 op=(uid,'attach',(instance,ticket,progress))
-                ip=await asyncio.wait_for(aliyun_inventory(ak,secret,op),480)
+                ip=await asyncio.wait_for(cloud_inventory(ak,secret,op),480)
                 cache_created(uid,instance,ip,'Running')
                 progress('绑定已核实',ip)
             if probe:
@@ -1456,7 +1476,7 @@ def make_app(root,auth,pin):
                 try:
                     script=probe_userdata(auth['host'],pin,invite,base)
                     op=(uid,'assist',(instance,ip,script,progress))
-                    await asyncio.wait_for(aliyun_inventory(ak,secret,op),855)
+                    await asyncio.wait_for(cloud_inventory(ak,secret,op),855)
                     progress('等待探针注册及心跳')
                     for _ in range(180):
                         if grant['node'] and db.execute("SELECT 1 FROM nodes WHERE id=? AND ip=? AND seen>0 AND phase!='retired'",(grant['node'],ip)).fetchone():
@@ -1584,7 +1604,7 @@ def make_app(root,auth,pin):
             for item in db.execute('SELECT * FROM cloud_auto'):
                 due=auto_due(item,policy) if item['ticket'] else 0
                 autos[item['uid']]=dict(item,due=dt.datetime.fromtimestamp(due,d.TZ).isoformat() if due else '')
-            return html(view=view,csrf=sess[1],make_ticket=lambda:secrets.token_hex(16),inbound=get(33,[]),apolicy=policy,health_map=health_map,used_uids=used_uids,autos=autos,meters=meters,allrows=allrows,accounts=accounts,shared_image=get(31,''),jobs=db.execute(
+            return html(view=view,csrf=sess[1],make_ticket=lambda:secrets.token_hex(16),inbound=get(33,[]),apolicy=policy,health_map=health_map,used_uids=used_uids,autos=autos,meters=meters,allrows=allrows,accounts=accounts,shared_image=get(31,''),api_proxy=proxy_view(),jobs=db.execute(
                 "SELECT uid,action,datetime(created,'unixepoch','+8 hours'),result FROM cloud_jobs ORDER BY rowid DESC LIMIT 20").fetchall())
         if view=='reseller':
             saved=get(10,None)
@@ -1681,6 +1701,38 @@ def make_app(root,auth,pin):
         if req.content_type!='application/x-www-form-urlencoded':raise web.HTTPBadRequest()
         form=await req.post()
         if form.get('csrf')!=sess[1]:raise web.HTTPForbidden()
+        if req.path=='/api-egress':
+            import httpx
+            action=form.get('action','save')
+            if action not in ('test','save','disable'):raise web.HTTPBadRequest()
+            old=get(35,{})
+            if action=='disable':
+                put(35,dict(old,enabled=False))
+                return web.json_response(dict(message='已关闭，阿里云 API 恢复直连。'))
+            try:
+                host=ipv4(form.get('host','').strip())
+                port=int(form.get('port',''))
+                user=form.get('username','').strip()
+                password=form.get('password','')
+                if not 1<=port<=65535 or len(user.encode())>255 or len(password.encode())>255 or (password and not user):raise ValueError()
+                saved=old.get('secret') if user and user==old.get('username') and host==old.get('host') and port==old.get('port') else None
+                if user and not (password or saved):raise ValueError()
+            except ValueError:
+                return web.json_response(dict(message='填写公网 IPv4 和有效端口；使用账号时请填写密码。'),status=400)
+            cfg=dict(host=host,port=port,username=user,secret=saved,enabled=True)
+            if action=='test':
+                throttle('aliyun-proxy:'+req.remote,6)
+                try:
+                    proxy=httpx.Proxy(f'socks5://{host}:{port}',auth=(user,password) if password else None) if password else proxy_config(cfg)
+                    async with httpx.AsyncClient(proxy=proxy,trust_env=False,timeout=8) as client:
+                        async with asyncio.timeout(10),client.stream('GET','https://ecs.cn-hongkong.aliyuncs.com/') as resp:
+                            status=resp.status_code
+                    return web.json_response(dict(message=f'连接成功：已通过 SOCKS5 到达阿里云 HTTPS（HTTP {status}）。'))
+                except (httpx.HTTPError,TimeoutError,ImportError,ValueError):
+                    return web.json_response(dict(message='连接失败：请检查地址、账号密码和代理端的来源白名单。'),status=502)
+            if password:cfg['secret']=reseller.credentials(proxy_key,values=[password])
+            put(35,cfg)
+            return web.json_response(dict(message='已启用，后续阿里云 API 请求将通过代理。'))
         if req.path=='/aliyun':
             uid=form.get('uid','')
             action=form.get('action')
@@ -1757,7 +1809,7 @@ def make_app(root,auth,pin):
                     now=dt.datetime.now(d.TZ)
                     cycle=now.strftime('%Y-%m')
                     try:
-                        bill=await asyncio.wait_for(aliyun_inventory(ak,secret,(uid,'bill',cycle)),55)
+                        bill=await asyncio.wait_for(cloud_inventory(ak,secret,(uid,'bill',cycle)),55)
                     except web.HTTPBadGateway as exc:
                         raise web.HTTPUnprocessableEntity(text=exc.text) from None
                     except web.HTTPException:raise
@@ -1783,7 +1835,7 @@ def make_app(root,auth,pin):
                         if occupied(uid,now):raise web.HTTPConflict(text='账号正在创建或等待云端同步')
                         submitting.add(uid)
                         try:
-                            account,instances=await asyncio.wait_for(aliyun_inventory(ak,secret),45)
+                            account,instances=await asyncio.wait_for(cloud_inventory(ak,secret),45)
                         except Exception:raise web.HTTPConflict(text='实例核对失败，未提交创建') from None
                         finally:submitting.discard(uid)
                         now=int(time.time())
@@ -1807,7 +1859,7 @@ def make_app(root,auth,pin):
                         raise web.HTTPSeeOther('/?view=aliyun')
                     try:
                         if not check and public:submitting.add(uid)
-                        try:data=await asyncio.wait_for(aliyun_inventory(ak,secret,(uid,op,payload)),45)
+                        try:data=await asyncio.wait_for(cloud_inventory(ak,secret,(uid,op,payload)),45)
                         finally:
                             if not check and public:submitting.discard(uid)
                         if check:
@@ -1845,7 +1897,7 @@ def make_app(root,auth,pin):
                     raise web.HTTPConflict(text='该账号已接入，请勿重复添加')
                 raise web.HTTPSeeOther('/?view=aliyun')
             else:raise web.HTTPBadRequest()
-            try:account,rows=await asyncio.wait_for(aliyun_inventory(ak,secret),45)
+            try:account,rows=await asyncio.wait_for(cloud_inventory(ak,secret),45)
             except web.HTTPException:raise
             except Exception:raise web.HTTPBadGateway(text='阿里云同步失败，保留原数据，请检查网络和授权') from None
             if account!=uid:raise web.HTTPConflict(text='凭据所属主账号 UID 不符，请核对')
@@ -2337,7 +2389,7 @@ def make_app(root,auth,pin):
     app=web.Application(middlewares=[secure],client_max_size=8192)
     app.cleanup_ctx.append(lifecycle)
     app.add_routes([web.get('/',home),web.get('/panel.js',script),web.get('/panel-script',script),web.get('/data',data),web.get('/dns-log',dns_log),web.get('/inventory',inventory),web.post('/login',login),
-        web.post('/aliyun',setting),web.post('/reseller',setting),web.post('/shutdown-time',setting),web.post('/access',setting),web.post('/ny',setting),web.post('/sk5',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
+        web.post('/api-egress',setting),web.post('/aliyun',setting),web.post('/reseller',setting),web.post('/shutdown-time',setting),web.post('/access',setting),web.post('/ny',setting),web.post('/sk5',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
         web.post('/api/sk5',sk5_config),web.post('/api/join',node),web.post('/api/beat',node),web.post('/api/update',node)])
     return app
 
