@@ -1061,9 +1061,20 @@ async def relink_test(root):
                     assert (await cloud(action='execute',ticket=stale,uid='123',confirm='yes')).status==409
                     submit=dict(action='execute',uid='123',ticket=ticket)
                     assert (await cloud(**submit)).status==409
+                    chosen=d.dt.datetime.now(d.TZ)+d.dt.timedelta(hours=2)
+                    scheduled=dict(opts,release_enabled='yes',release_at=chosen.strftime('%Y-%m-%dT%H:%M'))
+                    preview=await (await cloud(**scheduled)).text()
+                    assert chosen.strftime('%Y-%m-%d %H:%M') in preview and 'name="release_confirm"' in preview
+                    expected_release=chosen.astimezone(d.dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:00Z')
+                    assert api.call_args.args[2][2]['AutoReleaseTime']==expected_release
+                    ticket=re.search('name="ticket" value="([a-f0-9]+)"',preview)[1]
+                    assert (await cloud(action='execute',uid='123',ticket=ticket,confirm='yes')).status==400
+                    preview=await (await cloud(**scheduled)).text()
+                    submit=dict(action='execute',uid='123',ticket=re.search('name="ticket" value="([a-f0-9]+)"',preview)[1])
                     api.side_effect=[('123',[]),{'InstanceIdSets':{'InstanceIdSet':['i-test']}},{}]
-                    assert (await cloud(**submit,confirm='yes')).status==303
-                    assert api.call_args.args[2][2]['DryRun']=='false'
+                    assert (await cloud(**submit,confirm='yes',release_confirm='yes',release_at='2000-01-01T00:00')).status==303
+                    params=api.call_args.args[2][2]
+                    assert params['DryRun']=='false' and params['AutoReleaseTime']==expected_release
                     assert (await cloud(**submit,confirm='yes')).status==409
                     again=await (await cloud(**opts)).text()
                     extra=re.search('name="ticket" value="([a-f0-9]+)"',again)[1]
@@ -1582,7 +1593,46 @@ async def sk5_api_follow(root):
     print('PASS: SK5 single and multi-node modes; API pool probes, switches after transport failure, no replays or direct fallback')
 
 
+async def native_release_test():
+    import httpx
+    from urllib.parse import parse_qs,urlsplit
+    now=d.dt.datetime(2028,2,29,1,30,tzinfo=d.dt.timezone.utc)
+    assert hub.validate_release_time('2028-02-29T02:00:00Z',now).minute==0
+    assert hub.validate_release_time('2031-02-28T01:30:00Z',now).year==2031
+    for bad in ('2028-02-29T01:59:00Z','2031-02-28T01:31:00Z'):
+        try:hub.validate_release_time(bad,now)
+        except hub.web.HTTPBadRequest:pass
+        else:assert False,bad
+    chosen=d.dt.datetime.now(d.TZ)+d.dt.timedelta(hours=2)
+    form=dict(vsw='vsw-test',sg='sg-test',release_at=chosen.strftime('%Y-%m-%dT%H:%M'))
+    assert 'AutoReleaseTime' not in hub.cloud_plan(form,'m-test')[1]
+    for bad in ('','2026-02-30T12:00','2026-01-01T25:00','2099-01-01T00:00'):
+        try:hub.cloud_plan(dict(form,release_enabled='yes',release_at=bad),'m-test')
+        except hub.web.HTTPBadRequest:pass
+        else:assert False,bad
+    _,params=hub.cloud_plan(dict(form,release_enabled='yes'),'m-test')
+    utc=chosen.astimezone(d.dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:00Z')
+    assert params['AutoReleaseTime']==utc and params['SpotDuration']==0
+    calls=[]
+    async def fake(client,method,url,**kwargs):
+        action=kwargs['headers']['x-acs-action']
+        if action=='GetCallerIdentity':return httpx.Response(200,json=dict(IdentityType='RAMUser',AccountId='123'))
+        if action=='DescribeImages':return httpx.Response(200,json=dict(Images=dict(Image=[dict(ImageId='m-test',Status='Available',Size=2)])))
+        assert action=='RunInstances',action
+        query=parse_qs(urlsplit(url).query)
+        calls.append(query)
+        if query['DryRun']==['true']:return httpx.Response(400,json=dict(Code='DryRunOperation'))
+        return httpx.Response(200,json=dict(InstanceIdSets=dict(InstanceIdSet=['i-test'])))
+    with patch.object(httpx.AsyncClient,'request',fake):
+        await hub.aliyun_inventory('mock-key','mock-secret',('123','RunInstances',dict(params,DryRun='true')))
+        await hub.aliyun_inventory('mock-key','mock-secret',('123','RunInstances',dict(params,DryRun='false')))
+    assert [c['DryRun'][0] for c in calls]==['true','true','false']
+    assert all(c['AutoReleaseTime']==[utc] for c in calls)
+    print('PASS: optional native ECS release, Beijing-to-UTC, range checks, DryRun and real-request payloads')
+
+
 if __name__=='__main__':
+    asyncio.run(native_release_test())
     sk5_failover()
     legacy_lines()
     carriers()

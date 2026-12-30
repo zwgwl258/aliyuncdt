@@ -300,6 +300,10 @@
 #cloud dialog{width:min(610px,94vw);border:0;border-radius:14px;padding:22px;color:inherit;max-height:90vh}
 #cloud dialog::backdrop{background:#102e4052}
 #cloud dialog .fields{grid-template-columns:1fr;margin-top:12px;gap:12px}
+#cloudLaunch .cloud-release{border:1px solid #dce8f0;border-radius:10px;padding:10px 12px;background:#f7fafb}
+#cloudLaunch .cloud-release [hidden]{display:none}
+#cloudLaunch .cloud-release-time{margin:8px 0 0}
+#cloudLaunch .cloud-release p{margin:8px 0 0}
 #cloudProxy fieldset{min-width:0;border:0;margin:0;padding:0;display:grid;gap:12px}
 #cloudProxy fieldset[hidden]{display:none}
 #cloudProxy select{display:block;width:100%;margin-top:5px}
@@ -355,7 +359,7 @@
 #cloud.fleet #jobsBox .toolbar{padding:12px 0}
 #jobsBox>.line,#jobsBox>.tools{flex-shrink:0}
 #jobsError:not(:empty){padding:8px;margin-bottom:10px}
-</style><script src="/panel-script?v=73" defer></script></head><body>
+</style><script src="/panel-script?v=75" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -457,6 +461,10 @@
 <form action="/aliyun#jobs" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{uid}}"><input type="hidden" name="ticket" value="{{ticket}}">
 {% if public %}<p>请确认已开通 CDT，安全组只开放必要端口。EIP 可能独立计费，失败不会自动释放资源。ECS 预检不包含 EIP 配额和权限。</p>
 <label><input type="checkbox" name="network" value="yes" required> 同意申请 1 个收费 EIP 并开放公网访问</label><br>{% endif %}
+{% if release_beijing %}
+<p class="note">云端自动释放：<strong>{{release_beijing}}（北京时间）</strong>。阿里云到点执行，面板不会提前退解析；独立 EIP 等资源可能仍计费。</p>
+<label><input type="checkbox" name="release_confirm" value="yes" required> 确认由阿里云按上述时间自动释放实例</label><br>
+{% else %}<p>云端自动释放时间：未设置。</p>{% endif %}
 <label><input type="checkbox" name="confirm" value="yes" required> 已核对云控制台价格和配置，接受实际费用</label>
 <button name="action" value="execute">确认提交一次</button>　<a href="/?view=aliyun">取消</a></form></section></div>
 {% elif view=='aliyun' %}
@@ -579,7 +587,11 @@
 <form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><label>共享镜像 ID<input name="image" required pattern="m-[A-Za-z0-9]{1,80}" placeholder="m-…" value="{{shared_image}}"></label><button name="action" value="save_image">保存设置</button></form></dialog>
 <dialog id="cloudLaunch" aria-label="创建香港抢占式实例"><div class="line"><h2>创建香港抢占式实例</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small><p class="note">ecs.e-c4m1.large · ESSD PL0 2 GiB · 继承镜像密码 · 可选自动绑定 EIP。网络留空时按库存自动选择可用区，复用或创建 cdt-managed 专用网络，按全局规则配置专用安全组。手填安全组不修改入站，请同时指定同一 VPC 内的两个 ID。只读授权不能创建资源。</p>
 <form method="post" action="/aliyun#jobs" class="fields"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="">
-<p>全局共享镜像：<strong>{{shared_image}}</strong></p><label>交换机 ID<input name="vsw" placeholder="自动获取 / 创建"></label><label>安全组 ID<input name="sg" placeholder="自动获取 / 创建"></label><label><input type="checkbox" checked name="public" value="yes"> 自动绑定 EIP · BGP 200 Mbps</label><label><input type="checkbox" checked name="probe" value="yes"> 自动安装 CDT 探针并预装 SK5（需阿里云云助手）</label><button name="action" value="launch">预检创建</button></form></dialog>
+<p>全局共享镜像：<strong>{{shared_image}}</strong></p><label>交换机 ID<input name="vsw" placeholder="自动获取 / 创建"></label><label>安全组 ID<input name="sg" placeholder="自动获取 / 创建"></label><label><input type="checkbox" checked name="public" value="yes"> 自动绑定 EIP · BGP 200 Mbps</label><label><input type="checkbox" checked name="probe" value="yes"> 自动安装 CDT 探针并预装 SK5（需阿里云云助手）</label>
+<div class="cloud-release"><label><input type="checkbox" id="cloudReleaseEnabled" name="release_enabled" value="yes"> 设置自动释放时间</label>
+<div id="cloudReleaseTime" class="cloud-release-time" hidden><label>释放时间（北京时间 UTC+8）<input type="datetime-local" name="release_at" step="60" disabled></label>
+<p class="note">至少提前 30 分钟设置。到点由阿里云释放实例，面板不会提前退解析，也不会自动释放独立 EIP。</p></div></div>
+<button name="action" value="launch">预检创建</button></form></dialog>
 <dialog id="cloudRemove" aria-label="移除账号"><div class="line"><h2>移除账号</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small><form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value=""><label><input type="checkbox" name="confirm" value="yes" required>仅移除本地授权和实例列表，不删除云资源</label> <button class="danger" name="action" value="remove">确认移除</button></form></dialog>
 </div>
 {% elif view=='reseller' %}

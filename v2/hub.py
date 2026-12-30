@@ -728,16 +728,37 @@ async def cloud_network(rpc,kind,ticket,create,progress,rules=()):
     progress('核对网络',sg['SecurityGroupId'])
     return dict(VSwitchId=sid,SecurityGroupId=sg['SecurityGroupId'])
 
+def validate_release_time(value,now=None):
+    when=dt.datetime.strptime(value,'%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=dt.timezone.utc)
+    now=now if now is not None else dt.datetime.now(dt.timezone.utc)
+    year=now.year+3
+    latest=now.replace(year=year,day=min(now.day,calendar.monthrange(year,now.month)[1]))
+    if not now+dt.timedelta(minutes=30)<=when<=latest:
+        raise web.HTTPBadRequest(text='自动释放时间必须在当前时间 30 分钟后至 3 年内，请重新选择')
+    return when
+
+
 def cloud_plan(form,image):
     if not image:raise web.HTTPBadRequest(text='请先设置全局共享镜像 ID')
     vsw,sg=[form.get(k,'').strip() for k in ('vsw','sg')]
     if (not re.fullmatch('m-[A-Za-z0-9]{1,80}',image) or ((vsw or sg) and
             not (re.fullmatch('vsw-[A-Za-z0-9]{1,80}',vsw) and re.fullmatch('sg-[A-Za-z0-9]{1,80}',sg)))):
         raise web.HTTPBadRequest(text='请检查镜像、交换机和安全组 ID')
-    return 'RunInstances',dict(ImageId=image,VSwitchId=vsw,SecurityGroupId=sg,InstanceType='ecs.e-c4m1.large',
+    params=dict(ImageId=image,VSwitchId=vsw,SecurityGroupId=sg,InstanceType='ecs.e-c4m1.large',
         InstanceChargeType='PostPaid',SpotStrategy='SpotAsPriceGo',SpotDuration=0,SpotInterruptionBehavior='Stop',
         PasswordInherit='true',Amount=1,InternetMaxBandwidthOut=0,
         **{'SystemDisk.Category':'cloud_essd','SystemDisk.PerformanceLevel':'PL0','SystemDisk.Size':2})
+    if form.get('release_enabled')=='yes':
+        value=form.get('release_at','').strip()
+        try:
+            if not re.fullmatch('[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}',value):raise ValueError()
+            when=dt.datetime.strptime(value,'%Y-%m-%dT%H:%M').replace(tzinfo=d.TZ)
+            release=when.astimezone(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        except (ValueError,OverflowError):
+            raise web.HTTPBadRequest(text='请选择有效的北京时间作为自动释放时间') from None
+        validate_release_time(release)
+        params['AutoReleaseTime']=release
+    return 'RunInstances',params
 
 async def attach_public_ip(rpc,instance,ticket,progress):
     async def vpc(action,**kwargs):
@@ -1033,6 +1054,7 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
             else:progress=lambda *args:None
             if action=='RunInstances':
                 params=params.copy()
+                if params.get('AutoReleaseTime'):validate_release_time(params['AutoReleaseTime'])
                 rules=params.pop('_rules',[])
                 data=await rpc('ecs','2014-05-26','DescribeImages',RegionId=region,ImageId=params['ImageId'],ImageOwnerAlias='others',IsPublic='false')
                 images=data['Images']['Image']
@@ -1044,6 +1066,7 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
                     network=await cloud_network(rpc,params['InstanceType'],params['ClientToken'],params['DryRun']=='false',progress,rules)
                     if not network:return {'deferred':True}
                     params=dict(params,**network)
+                if params.get('AutoReleaseTime'):validate_release_time(params['AutoReleaseTime'])
                 if params['DryRun']=='false':
                     progress('创建前检查')
                     await rpc('ecs','2014-05-26',action,RegionId=region,**dict(params,DryRun='true',ClientToken=secrets.token_hex(16)))
@@ -2037,6 +2060,10 @@ def make_app(root,auth,pin):
                         if '_rules' in params and params['_rules']!=get(33,[]):raise web.HTTPConflict(text='入站规则已更新，重新预检')
                         if params['ImageId']!=get(31,''):
                             raise web.HTTPConflict(text='全局镜像已更新，请重新预检')
+                        if params.get('AutoReleaseTime'):
+                            if form.get('release_confirm')!='yes':
+                                raise web.HTTPBadRequest(text='请确认由阿里云按所选时间自动释放实例')
+                            validate_release_time(params['AutoReleaseTime'])
                         if public and form.get('network')!='yes':
                             raise web.HTTPBadRequest(text='请重新预检并确认公网资源费用')
                         if occupied(uid,now):raise web.HTTPConflict(text='账号正在创建或等待云端同步')
@@ -2071,7 +2098,10 @@ def make_app(root,auth,pin):
                             if not check and public:submitting.discard(uid)
                         if check:
                             plans[ticket]=(now+300,uid,sess[1],row[0],op,params,public,probe)
-                            return html(view='cloudConfirm',probe=probe,deferred=data.get('deferred'),csrf=sess[1],uid=uid,op=op,params=params,ticket=ticket,public=public)
+                            release_beijing=''
+                            if params.get('AutoReleaseTime'):
+                                release_beijing=dt.datetime.strptime(params['AutoReleaseTime'],'%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=dt.timezone.utc).astimezone(d.TZ).strftime('%Y-%m-%d %H:%M')
+                            return html(view='cloudConfirm',probe=probe,deferred=data.get('deferred'),csrf=sess[1],uid=uid,op=op,params=params,ticket=ticket,public=public,release_beijing=release_beijing)
                         result=data['InstanceIdSets']['InstanceIdSet'][0]
                         cache_created(uid,result)
                         if public:

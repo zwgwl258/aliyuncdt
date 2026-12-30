@@ -625,6 +625,14 @@ if(el('cloudTabs')){
     if(b.hasAttribute('data-dismiss'))b.closest('dialog').close();
   });
   root.querySelectorAll('dialog').forEach(box=>box.onclose=()=>box.querySelector('form')?.reset());
+  const releaseFlag=el('cloudReleaseEnabled'),releaseBox=el('cloudReleaseTime'),releaseInput=releaseBox.querySelector('input');
+  function renderCloudRelease(){
+    releaseBox.hidden=releaseInput.disabled=!releaseFlag.checked;
+    releaseInput.required=releaseFlag.checked;
+  }
+  releaseFlag.onchange=renderCloudRelease;
+  releaseFlag.form.addEventListener('reset',()=>queueMicrotask(renderCloudRelease));
+  renderCloudRelease();
   const proxyForm=el('cloudProxy').querySelector('form'),proxyStatus=el('cloudProxyStatus');
   const proxyMode=proxyForm.elements.namedItem('mode');
   const renderProxyMode=()=>{
