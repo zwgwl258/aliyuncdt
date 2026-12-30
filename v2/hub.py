@@ -1205,6 +1205,21 @@ def make_app(root,auth,pin):
     db.execute("""CREATE TABLE IF NOT EXISTS cloud_auto(uid TEXT PRIMARY KEY,enabled INTEGER DEFAULT 0,
         ticket TEXT DEFAULT '',ecs TEXT,alloc TEXT,ip TEXT,node INTEGER,born INTEGER,report INTEGER DEFAULT 0,
         stopped INTEGER DEFAULT 0,deleting INTEGER DEFAULT 0,note TEXT DEFAULT '')""")
+    db.execute("""CREATE TABLE IF NOT EXISTS cloud_probe(
+        node INTEGER PRIMARY KEY, digest TEXT NOT NULL, uid TEXT NOT NULL, ecs TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS cloud_usage(
+        cycle TEXT, uid TEXT, ecs TEXT, used INTEGER NOT NULL, PRIMARY KEY(cycle,uid,ecs))""")
+    db.execute("""INSERT OR IGNORE INTO cloud_probe
+        SELECT n.id,n.token,c.uid,c.ecs FROM cloud_auto c JOIN nodes n ON n.id=c.node
+        WHERE c.ecs!='' AND c.ip=n.ip AND n.joined>=c.born AND n.seen>0""")
+    def account_usage(node,key,cycle,used):
+        db.execute("""INSERT INTO cloud_usage(cycle,uid,ecs,used)
+            SELECT ?,uid,ecs,? FROM cloud_probe WHERE node=? AND digest=?
+            ON CONFLICT(cycle,uid,ecs) DO UPDATE SET used=excluded.used
+            WHERE excluded.used>cloud_usage.used""",(cycle,used,node,key))
+    for entry in db.execute("""SELECT n.id,n.token,n.cycle,n.used FROM nodes n JOIN cloud_probe p
+            ON n.id=p.node AND n.token=p.digest WHERE n.seen>0""").fetchall():
+        account_usage(*entry)
     defaults=dict(create=False,timer=False,traffic=False,hours=24,delay=30,daily=5)
     db.execute('CREATE TABLE IF NOT EXISTS cloud_health(uid TEXT PRIMARY KEY,state TEXT)')
     db.execute('CREATE INDEX IF NOT EXISTS cloud_month ON cloud_jobs(uid,created)')
@@ -1379,7 +1394,7 @@ def make_app(root,auth,pin):
                     progress('IP 已登记，跳过安装，请核对心跳')
                     return
                 invite=secrets.token_hex(32)
-                grant=dict(ip=ip,node=None,expires=time.time()+900)
+                grant=dict(ip=ip,node=None,expires=time.time()+900,uid=uid,ecs=instance)
                 enrollments[invite]=grant
                 try:
                     script=probe_userdata(auth['host'],pin,invite)
@@ -1493,6 +1508,10 @@ def make_app(root,auth,pin):
             meters={ip:(node,used) for ip,node,used in db.execute(
                 'SELECT ip,min(id),max(used) FROM nodes WHERE archived_at IS NULL GROUP BY ip HAVING count(*)=1 AND max(cycle)=?',
                 (d.month(time.time()),))}
+            usage=dict(db.execute("SELECT uid,sum(used) FROM cloud_usage WHERE cycle=? GROUP BY uid",
+                                  (d.month(time.time()),)))
+            for account in accounts:
+                account['usage']=usage.get(account['uid'])
             allrows=[row for account in accounts for row in account['rows']]
             seen=set()
             for item in allrows:
@@ -2042,6 +2061,9 @@ def make_app(root,auth,pin):
             try:
                 if prior:db.execute("UPDATE nodes SET phase='retired' WHERE id=?",(prior['id'],))
                 created=db.execute('INSERT INTO nodes(ip,token,used,cycle,joined) VALUES (?,?,?,?,?)',(ip,key,used,cycle,now)).lastrowid
+                if enrollment:
+                    db.execute("INSERT OR REPLACE INTO cloud_probe VALUES(?,?,?,?)",
+                               (created,key,enrollment['uid'],enrollment['ecs']))
                 if ip in dates:
                     db.execute('UPDATE nodes SET synced_until=? WHERE token=?',(dates[ip],key))
                 db.execute('COMMIT')
@@ -2067,6 +2089,7 @@ def make_app(root,auth,pin):
             if (ip!=row['ip'] or obj.get('cycle')!=cycle or row['cycle']!=cycle or not modern
                     or (used<195*d.GB and not row['reached_at'] and used<row['exit_gb']*d.GB)):
                 raise web.HTTPConflict()
+            account_usage(row['id'],key,cycle,used)
             record_limit(db,row,get(9,{}),now)
             db.execute("UPDATE cloud_auto SET report=? WHERE ticket!='' AND node=? AND ip=?",(now,row['id'],ip))
             return web.json_response(dict(ok=True))
@@ -2104,6 +2127,7 @@ def make_app(root,auth,pin):
             reached=now
         db.execute('UPDATE nodes SET seen=?,used=?,cycle=?,ny=?,bbr=?,net=?,reached_at=?,guard195=?,exit_gb=? WHERE id=?',
                    (now,used,cycle,ny,bbr,net,reached,modern,limit,row['id']))
+        account_usage(row['id'],key,cycle,used)
         if exited or now-row['seen']>=60 or row['cycle']!=cycle:
             db.execute("""UPDATE month_starts SET status=CASE WHEN attempts>0 THEN '已恢复' ELSE '已自行上线' END
                 WHERE node=? AND stopped<? AND status IN ('疑似','等待重置','确认中','拒绝','待核实','开机中')""",(row['id'],now-45))

@@ -374,8 +374,8 @@
 <td>{% for r in a.rows %}<div class="slot" title="{{r[3]}}"><span class="pill {{'green' if r[2]=='Running' else 'muted' if r[2]=='Stopped' else 'orange'}}">{{{'Running':'运行中','Stopped':'已停止','Starting':'启动中','Stopping':'停止中'}.get(r[2],r[2])}}</span><small title="{{r[0]}}">{{r[0]}}</small></div>{% else %}<span class="pill muted">未创建</span>{% endfor %}</td>
 <td>{% for r in a.rows %}<div class="slot">{{r[1]}}{% if r[1] in meters %}<small>节点 #{{meters[r[1]][0]}}</small>{% endif %}</div>{% else %}—{% endfor %}</td>
 <td>{% for r in a.rows %}<div class="slot">{% if r|length<5 %}待同步{% elif r[4] %}<time data-release="{{r[4]}}">{{r[4]}}</time>{% else %}未设置{% endif %}</div>{% else %}—{% endfor %}</td>
-<td>{% for r in a.rows %}<div class="slot">{{'%.2f GB'|format(meters[r[1]][1]/1e9) if r[1] in meters else '—'}}</div>{% else %}—{% endfor %}</td>
-<td>{% if a.rows|length==1 and a.rows[0][1] in meters %}{% set left=[0,200-meters[a.rows[0][1]][1]/1e9]|max %}<b class="pill {{'orange' if left<10 else 'green'}}">{{'%.2f GB'|format(left)}}</b>{% else %}—{% endif %}</td>
+<td>{{'%.2f GB'|format(a.usage/1e9) if a.usage is not none else '—'}}</td>
+<td>{% if a.usage is not none %}{% set left=[0,200-a.usage/1e9]|max %}<b class="pill {{'orange' if left<10 else 'green'}}">{{'%.2f GB'|format(left)}}</b>{% else %}—{% endif %}</td>
 {% set state=health_map.get(a.uid,'待同步') %}<td><span class="pill {{'green' if state=='正常' else 'red' if state in ('已受限','已停服') else 'orange'}}" title="CDT 产品状态，不代表 EIP 已升级">{{state}}</span></td>
 <td>{% if a.uid in used_uids %}<span class="pill muted">已提交</span>{% elif a.rows or auto.ticket %}已有任务{% else %}未创建{% endif %}</td>
 <td>{{a.stamp[:10]}}<small>{{a.stamp[11:]}}</small></td>
@@ -420,7 +420,7 @@
 <div id="cloudEmpty" hidden></div>
 <div class="line toolbar"><small id="cloudCount"></small><div class="tools"><button class="alt" id="cloudPrev">上一页</button><button class="alt" id="cloudNext">下一页</button></div></div>
 </div>
-<details class="cloud-help"><summary>流量估算与同步说明</summary><p>估算剩余按 200 GB 减单台探针本月用量，未计其他产品或历史实例，不代表云端余额。仅按唯一 IP 匹配，多实例不估算。计划释放不含抢占回收。刷新仅更新面板记录。「同步」从阿里云获取实例及 CDT 产品状态。提交结果不明时，请先核对 ECS 和 EIP，避免重复计费。</p></details>
+<details class="cloud-help"><summary>流量估算与同步说明</summary><p>按北京时间自然月汇总账号绑定实例的探针用量，释放后保留。估算剩余按 200 GB 扣减，不代表云端余额。未绑定或本月尚无上报显示 —。计划释放不含抢占回收。刷新仅更新面板记录。「同步」从阿里云获取实例及 CDT 产品状态。提交结果不明时，请先核对 ECS 和 EIP，避免重复计费。</p></details>
 <dialog id="cloudIngress"><div class="line"><h2>全局入站规则</h2><button type="button" class="alt" data-dismiss>关闭</button></div>
 <p>仅应用于后续自动选网的新实例。修改规则不会变更旧组或手填安全组。留空不添加规则。</p>
 <form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}">

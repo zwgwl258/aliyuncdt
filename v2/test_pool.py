@@ -1084,7 +1084,14 @@ async def relink_test(root):
                         assert (await client.post('/api/beat',headers=h,json=payload)).status==200
                     await asyncio.sleep(5.2)
                     assert '探针已上线' in db.execute('SELECT result FROM cloud_jobs WHERE ticket=?',(ticket,)).fetchone()[0]
+                    with patch.object(hub,'ipv4',return_value='9.9.9.9'):
+                        for amount in (8,8,5):
+                            payload['used']=amount*d.GB
+                            assert (await client.post('/api/beat',headers=h,json=payload)).status==200
+                    assert db.execute("SELECT used FROM cloud_usage WHERE uid='123'").fetchone()[0]==8*d.GB
                     db.execute("DELETE FROM nodes WHERE ip='9.9.9.9'")
+                    account_page=await (await client.get('/?view=aliyun',headers=login)).text()
+                    assert '8.00 GB' in account_page and '192.00 GB' in account_page
                 assert 'm-test' in await (await client.get('/?view=aliyun',headers=login)).text()
                 assert (await cloud(action='remove',uid='123',confirm='yes')).status==303
                 assert not db.execute("SELECT 1 FROM aliyun_cdt WHERE uid='123'").fetchone()
