@@ -1732,8 +1732,14 @@ def make_app(root,auth,pin):
                     async with httpx.AsyncClient(proxy=proxy,trust_env=False,timeout=8) as client:
                         status=await asyncio.wait_for(probe_proxy(client),10)
                     return web.json_response(dict(message=f'连接成功：已通过 SOCKS5 到达阿里云 HTTPS（HTTP {status}）。'))
-                except (httpx.HTTPError,TimeoutError,ImportError,ValueError):
-                    return web.json_response(dict(message='连接失败：请检查地址、账号密码和代理端的来源白名单。'),status=502)
+                except (httpx.TimeoutException,asyncio.TimeoutError):
+                    return web.json_response(dict(message='SOCKS5 至阿里云 HTTPS 测试超时。'),status=504)
+                except httpx.ProxyError:
+                    return web.json_response(dict(message='SOCKS5 握手或连接被拒绝，请检查账号、密码及代理规则。'),status=502)
+                except ImportError:
+                    return web.json_response(dict(message='管理端缺少 SOCKS5 运行依赖，请重新执行管理端升级。'),status=503)
+                except (httpx.HTTPError,ValueError):
+                    return web.json_response(dict(message='经 SOCKS5 连接阿里云 HTTPS 失败，请检查管理端到代理的连接。'),status=502)
             if password:cfg['secret']=reseller.credentials(proxy_key,values=[password])
             put(35,cfg)
             return web.json_response(dict(message='已启用，后续阿里云 API 请求将通过代理。'))

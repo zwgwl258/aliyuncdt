@@ -635,9 +635,18 @@ if(el('cloudTabs')){
     proxyStatus.textContent=action==='test'?'正在测试…':'正在保存…';
     try{
       const res=await fetch(proxyForm.getAttribute('action'),{method:'POST',body});
-      proxyStatus.textContent=(await res.json()).message;
-      if(res.ok&&action!=='test')location.reload();
-    }catch{proxyStatus.textContent='操作失败，请检查网络或重新登录。';}
+      const data=await res.json().catch(()=>null);
+      const message=data?.message;
+      if(!res.ok){
+        const hint=({400:'请求被拒绝，请刷新后重试。',401:'登录已过期，请重新登录。',403:'请求被拒绝，请刷新面板或重新登录。',404:'找不到测试接口，请检查面板版本或反向代理。',405:'测试接口不接受此请求，请检查反向代理。',429:'操作太频繁，请稍后再试。',500:'管理端处理异常，请查看 cdt-hub 日志。'})[res.status];
+        proxyStatus.textContent='HTTP '+res.status+' · '+(message||hint||'管理端没有返回可识别的错误信息。');
+      }else if(typeof message!=='string'){
+        proxyStatus.textContent='HTTP '+res.status+' · 接口未返回预期结果，请检查登录和反向代理。';
+      }else{
+        proxyStatus.textContent=message;
+        if(action!=='test')location.reload();
+      }
+    }catch{proxyStatus.textContent='未收到管理端响应，请检查网络或浏览器控制台。';}
     finally{for(const b of proxyForm.querySelectorAll('button'))b.disabled=false;}
   };
   const releases=root.querySelectorAll('[data-release]');
