@@ -208,8 +208,8 @@ HERE=Path(__file__).resolve().parent
 TEMPLATE=Environment(loader=FileSystemLoader(HERE),autoescape=True).get_template('panel.html')
 NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/aaf4f30accc9eb285a3b3d0117d7ebf10681f97b/v2/node.sh'
 DIGEST='9276201d84b972d7953065cf7f9a72074a8b429a27fe1988bc23a19a681a0963'
-NODE_JOIN='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/11cde234989d155acf640a59e9db5fd21fe3cf7e/v2/join-debian.sh'
-NODE_JOIN_DIGEST='a7784a2e27e4e8980f282a98909075053617c4ec3b6eea5d641991fcf524840c'
+NODE_JOIN='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/45562d13684d9b33607c8b28037c3ba2af5713f5/v2/join-debian.sh'
+NODE_JOIN_DIGEST='5d44221baa4e5c0b709263995d5c08d0518f219d4f2456249855bf83bb9ccfd0'
 PHASE={'waiting':'候补','live':'已解析','adding':'加入中','removing':'退出中','retired':'已归档'}
 
 NY_LABEL={'legacy':'待升级','absent':'未安装','installing':'安装中','ready':'已就绪','running':'运行中','error':'异常'}
