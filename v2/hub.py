@@ -1058,27 +1058,29 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
         if len({r[0] for r in rows})!=result['TotalCount']:raise ValueError()
         return str(who['AccountId']),rows
 
+SK5_NY_ELIGIBLE="""phase!='retired' AND ny='running' AND seen>? AND net!='bad'
+    AND cloud_drain=0 AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000"""
+
+
 def sk5_next_target(db,cfg,seen,now,tick,boot,ny_enabled):
     """Choose a single target from nodes already polling for SK5 settings."""
     if not cfg.get('enabled') or not cfg.get('auto'):
         return cfg
     current=cfg.get('node',0)
-    eligible="""phase!='retired' AND ny='running' AND seen>? AND net!='bad'
-        AND cloud_drain=0 AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000"""
     args=(now-180,d.month(now))
     def polling(row):
         stamp=seen.get((row['id'],row['ip']))
         return stamp is not None and tick-stamp<45
 
     if current:
-        row=db.execute('SELECT id,ip FROM nodes WHERE '+eligible+' AND id=?',(*args,current)).fetchone() if ny_enabled else None
+        row=db.execute('SELECT id,ip FROM nodes WHERE '+SK5_NY_ELIGIBLE+' AND id=?',(*args,current)).fetchone() if ny_enabled else None
         if row and row['ip']==cfg['ip'] and (polling(row) or tick-boot<45):
             return cfg
         # Stop offering the old target before any replacement is authorized.
         return dict(cfg,node=0,ip='',until=now+60,rev=secrets.token_hex(16))
     if not ny_enabled or now<cfg.get('until',0):
         return cfg
-    for row in db.execute('SELECT id,ip FROM nodes WHERE '+eligible+' ORDER BY exit_gb*1000000000-used DESC,id',args):
+    for row in db.execute('SELECT id,ip FROM nodes WHERE '+SK5_NY_ELIGIBLE+' ORDER BY exit_gb*1000000000-used DESC,id',args):
         if polling(row):
             return dict(cfg,node=row['id'],ip=row['ip'],until=0,rev=secrets.token_hex(16))
     return cfg
@@ -1098,20 +1100,35 @@ def make_app(root,auth,pin):
     def put(key,data):
         db.execute('INSERT OR REPLACE INTO settings VALUES (?,?)',(key,json.dumps(data)))
     proxy_key=root/'aliyun-proxy.key'
-    def follow_target():
-        sk5=sk5_view()
-        if not sk5.get('node') or sk5['state']!='运行中':
-            raise web.HTTPServiceUnavailable(text='SK5 当前没有就绪节点，阿里云 API 不会回退直连。')
+    follow_lock=asyncio.Lock()
+    follow_choice={}
+    follow_backoff={}
+    def follow_targets():
+        sk5=get(34,{})
+        pool=bool(sk5.get('pool'))
+        if pool:
+            rows=sk5_pool_nodes(sk5)
+        else:
+            view=sk5_view()
+            rows=[dict(id=view['node'],ip=view['ip'])] if view.get('node') and view['state']=='运行中' else []
+        if not rows:
+            raise web.HTTPServiceUnavailable(text='没有就绪的 SK5 出口，阿里云 API 不会回退直连。')
         key=hashlib.sha256(sk5['verifier'].encode()).hexdigest()
-        return dict(host=sk5['ip'],port=sk5['port'],username=sk5['username'],key=key)
+        return [dict(node=r['id'],host=r['ip'],port=sk5['port'],username=sk5['username'],
+                     key=key,pool=pool,rev=sk5['rev']) for r in rows]
 
     def proxy_view():
         cfg=get(35,{})
         sk5=sk5_view()
+        current=follow_choice.get('target',{})
+        if (not sk5.get('pool') or current.get('rev')!=sk5.get('rev') or
+                not any(r['id']==current.get('node') and r['ip']==current.get('host') for r in sk5_pool_nodes(sk5))):
+            current={}
         return dict(host=cfg.get('host',''),port=cfg.get('port',1080),username=cfg.get('username',''),
                     enabled=cfg.get('enabled',False),has_secret=bool(cfg.get('secret')),
                     mode=cfg.get('mode','manual'),follow_saved=bool(cfg.get('follow_secret')),
-                    sk5_state=sk5['state'],sk5_node=sk5.get('node'),sk5_ip=sk5.get('ip'),sk5_port=sk5.get('port'))
+                    sk5_state=sk5['state'],sk5_node=current.get('node') or sk5.get('node'),
+                    sk5_ip=current.get('host') or sk5.get('ip'),sk5_port=sk5.get('port'))
 
     async def probe_proxy(client):
         async with client.stream('GET','https://ecs.cn-hongkong.aliyuncs.com/') as resp:
@@ -1124,13 +1141,76 @@ def make_app(root,auth,pin):
         auth=(user,reseller.credentials(proxy_key,token=secret)[0]) if user and secret else None
         return httpx.Proxy(f"socks5://{cfg['host']}:{cfg['port']}",auth=auth)
 
+    async def probe_pool(targets,password,failed=None):
+        import httpx
+        order=list(targets)
+        if failed is None:secrets.SystemRandom().shuffle(order)
+        pending=iter(order)
+        async def probe(client):
+            status=await probe_proxy(client)
+            async with client.stream('GET','https://sts.cn-hongkong.aliyuncs.com/') as resp:
+                return resp.status_code if resp.status_code>=500 or resp.status_code==429 else status
+        async def check():
+            for target in pending:
+                proxy=httpx.Proxy(f"socks5://{target['host']}:{target['port']}",auth=(target['username'],password))
+                try:
+                    async with httpx.AsyncClient(proxy=proxy,trust_env=False,timeout=4) as client:
+                        status=await asyncio.wait_for(probe(client),4)
+                    if status<500 and status!=429:return target,proxy,status
+                except (httpx.HTTPError,asyncio.TimeoutError):
+                    pass
+                if failed is not None:failed[(target['host'],target['port'])]=time.monotonic()+20
+            return None
+        tasks=[asyncio.create_task(check()) for _ in range(min(4,len(order)))]
+        try:
+            for task in asyncio.as_completed(tasks,timeout=9):
+                result=await task
+                if result:return result
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            for task in tasks:task.cancel()
+            await asyncio.gather(*tasks,return_exceptions=True)
+        raise web.HTTPBadGateway(text='本轮未找到可访问阿里云 HTTPS 的 SK5 节点，请检查节点安全组、白名单和密码。')
+
+    async def pool_proxy(cfg):
+        async with follow_lock:
+            if cfg!=get(35,{}):
+                raise web.HTTPServiceUnavailable(text='出口设置已变化，请重试。')
+            choices=follow_targets()
+            if not choices[0]['pool'] or choices[0]['key']!=cfg.get('follow_key'):
+                raise web.HTTPServiceUnavailable(text='SK5 配置已变化，请检查出口设置。')
+            now=time.monotonic()
+            target=follow_choice.get('target')
+            if target in choices and follow_choice.get('secret')==cfg['follow_secret'] and now<follow_choice.get('until',0):
+                return target,proxy_config(dict(target,secret=cfg['follow_secret']))
+            for address,until in list(follow_backoff.items()):
+                if now>=until:follow_backoff.pop(address)
+            eligible=[t for t in choices if (t['host'],t['port']) not in follow_backoff]
+            password=reseller.credentials(proxy_key,token=cfg['follow_secret'])[0]
+            target,proxy,_=await probe_pool(eligible,password,follow_backoff)
+            if cfg!=get(35,{}) or target not in follow_targets():
+                raise web.HTTPServiceUnavailable(text='SK5 出口已切换，请重试。')
+            follow_choice.update(target=target,secret=cfg['follow_secret'],until=time.monotonic()+20)
+            return target,proxy
+
     async def cloud_inventory(*args):
         cfg=get(35,{})
         if cfg.get('enabled'):
             if cfg.get('mode')=='follow':
-                target=follow_target()
+                import httpx
+                target=follow_targets()[0]
                 if not cfg.get('follow_secret') or cfg.get('follow_key')!=target['key']:
                     raise web.HTTPServiceUnavailable(text='SK5 密码已变更，请在 API 出口代理中重新填写。')
+                if target['pool']:
+                    target,proxy=await pool_proxy(cfg)
+                    try:
+                        return await aliyun_inventory(*args,proxy=proxy)
+                    except httpx.TransportError:
+                        # Do not replay a cloud operation; the next call picks a different endpoint.
+                        follow_backoff[(target['host'],target['port'])]=time.monotonic()+20
+                        if follow_choice.get('target')==target:follow_choice.clear()
+                        raise
                 cfg=dict(target,secret=cfg['follow_secret'])
             return await aliyun_inventory(*args,proxy=proxy_config(cfg))
         return await aliyun_inventory(*args)
@@ -1713,12 +1793,26 @@ def make_app(root,auth,pin):
         if not session(req):raise web.HTTPUnauthorized()
         return web.json_response(snapshot(req))
     sk5_status={}
+    sk5_ready=collections.OrderedDict()
     sk5_seen=collections.OrderedDict()
     sk5_boot=time.monotonic()
+    def sk5_pool_nodes(cfg):
+        now=int(time.time())
+        if not cfg.get('enabled') or now<cfg.get('until',0) or not get(3,{}).get('enabled'):
+            return []
+        tick=time.monotonic()
+        rows=db.execute('SELECT id,ip FROM nodes WHERE '+SK5_NY_ELIGIBLE+
+                        ' ORDER BY exit_gb*1000000000-used DESC,id',(now-180,d.month(now)))
+        return [r for r in rows if (stamp:=sk5_ready.get((r['id'],r['ip']))) and
+                stamp[0]==cfg['rev'] and tick-stamp[1]<35]
+
     def sk5_view():
         cfg=get(34,{})
         state='已关闭'
-        if cfg.get('enabled') and cfg.get('auto') and not cfg.get('node'):
+        if cfg.get('enabled') and cfg.get('pool'):
+            ready=len(sk5_pool_nodes(cfg))
+            state=f'就绪 {ready} 台' if ready else '等待 NY 运行且 SK5 就绪的节点'
+        elif cfg.get('enabled') and cfg.get('auto') and not cfg.get('node'):
             state='切换等待停用' if time.time()<cfg.get('until',0) else '等待 NY 运行节点'
         elif cfg.get('enabled'):
             state='等待节点连接'
@@ -1748,7 +1842,18 @@ def make_app(root,auth,pin):
         sk5_seen[key]=tick
         sk5_seen.move_to_end(key)
         while sk5_seen and tick-next(iter(sk5_seen.values()))>=45:sk5_seen.popitem(last=False)
-        next_cfg=sk5_next_target(db,cfg,sk5_seen,int(time.time()),tick,sk5_boot,get(3,{}).get('enabled'))
+        now=int(time.time())
+        ny_enabled=get(3,{}).get('enabled')
+        while sk5_ready and tick-next(iter(sk5_ready.values()))[1]>=35:sk5_ready.popitem(last=False)
+        if cfg.get('enabled') and cfg.get('pool'):
+            allowed=bool(ny_enabled and now>=cfg.get('until',0) and
+                         db.execute('SELECT 1 FROM nodes WHERE '+SK5_NY_ELIGIBLE+' AND id=?',(now-180,d.month(now),row['id'])).fetchone())
+            sk5_ready.pop(key,None)
+            if not allowed:return web.json_response({'enabled':False})
+            if obj.get('rev')==cfg['rev'] and obj.get('state')=='ready':
+                sk5_ready[key]=(cfg['rev'],tick)
+            return web.json_response({k:cfg[k] for k in ('enabled','rev','port','username','source','verifier')})
+        next_cfg=sk5_next_target(db,cfg,sk5_seen,now,tick,sk5_boot,ny_enabled)
         if next_cfg!=cfg:
             put(34,next_cfg)
             cfg=next_cfg
@@ -1778,7 +1883,8 @@ def make_app(root,auth,pin):
             target=None
             try:
                 if following:
-                    target=follow_target()
+                    targets=follow_targets()
+                    target=targets[0]
                     host,port,user=(target[k] for k in ('host','port','username'))
                     proxy_password=form.get('follow_password','')
                     saved=old.get('follow_secret') if old.get('follow_key')==target['key'] else None
@@ -1799,15 +1905,20 @@ def make_app(root,auth,pin):
             if action=='test' or following:
                 throttle('aliyun-proxy:'+req.remote,6)
                 try:
-                    proxy=httpx.Proxy(f'socks5://{host}:{port}',auth=(user,proxy_password) if proxy_password else None) if proxy_password else proxy_config(cfg)
-                    async with httpx.AsyncClient(proxy=proxy,trust_env=False,timeout=8) as client:
-                        status=await asyncio.wait_for(probe_proxy(client),10)
+                    if following and target['pool']:
+                        probe_password=proxy_password or reseller.credentials(proxy_key,token=saved)[0]
+                        target,_,status=await probe_pool(targets,probe_password)
+                    else:
+                        proxy=httpx.Proxy(f'socks5://{host}:{port}',auth=(user,proxy_password)) if proxy_password else proxy_config(cfg)
+                        async with httpx.AsyncClient(proxy=proxy,trust_env=False,timeout=8) as client:
+                            status=await asyncio.wait_for(probe_proxy(client),10)
                     if action=='test':
-                        return web.json_response(dict(message=f'连接成功：已通过 SOCKS5 到达阿里云 HTTPS（HTTP {status}）。'))
-                    if get(35,{})!=old or follow_target()!=target:
+                        node=f" #{target['node']}" if following else ''
+                        return web.json_response(dict(message=f'连接成功：已通过 SOCKS5{node} 到达阿里云 HTTPS（HTTP {status}）。'))
+                    if get(35,{})!=old or target not in follow_targets():
                         return web.json_response(dict(message='出口已变化，请重新测试。'),status=409)
-                except web.HTTPServiceUnavailable as exc:
-                    return web.json_response(dict(message=exc.text),status=503)
+                except (web.HTTPServiceUnavailable,web.HTTPBadGateway) as exc:
+                    return web.json_response(dict(message=exc.text),status=exc.status)
                 except (httpx.TimeoutException,asyncio.TimeoutError):
                     return web.json_response(dict(message='SOCKS5 至阿里云 HTTPS 测试超时。'),status=504)
                 except httpx.ProxyError:
@@ -2140,14 +2251,17 @@ def make_app(root,auth,pin):
                     old.update(enabled=False,until=int(time.time())+60)
                     put(34,old)
                 return web.HTTPSeeOther('/?view=pool&sk5_saved=1')
+            pool=form.get('node')=='pool'
             auto=form.get('node')=='auto'
             until=old.get('until',0)
+            if old.get('pool') and not pool and (old.get('enabled') or time.time()<until):
+                raise web.HTTPConflict(text='请先停用多节点模式，等待 60 秒后再改用单节点')
             try:
                 source=ipv4(form.get('source','').strip())
-                nid=old.get('node',0) if auto and old.get('enabled') else 0 if auto else int(form.get('node',''))
-                if not auto and not 0<nid<2**63:raise ValueError()
+                nid=0 if pool else old.get('node',0) if auto and old.get('enabled') else 0 if auto else int(form.get('node',''))
+                if not (auto or pool) and not 0<nid<2**63:raise ValueError()
             except ValueError:raise web.HTTPBadRequest(text='请选择自动或一台固定节点，并填写单个公网 IPv4')
-            if auto:
+            if auto or pool:
                 ip=old.get('ip','') if nid else ''
             else:
                 row=db.execute("SELECT ip FROM nodes WHERE id=? AND phase!='retired'",(nid,)).fetchone()
@@ -2165,7 +2279,7 @@ def make_app(root,auth,pin):
                 verifier=out.decode().strip()
                 if proc.returncode or not verifier.startswith('$6$'):raise web.HTTPInternalServerError()
             if get(34,{})!=old:raise web.HTTPConflict(text='配置已变化，请刷新后重试')
-            put(34,dict(enabled=True,auto=auto,node=nid,ip=ip,until=until,port=int(port),username=user,
+            put(34,dict(enabled=True,auto=auto,pool=pool,node=nid,ip=ip,until=until,port=int(port),username=user,
                         source=source,verifier=verifier,rev=secrets.token_hex(16)))
             return web.HTTPSeeOther('/?view=pool&sk5_saved=1')
         if req.path=='/ny':

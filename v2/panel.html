@@ -371,13 +371,13 @@
 <form id="search" class="line tools"><input id="q" placeholder="搜索 IP 或节点编号" maxlength="45"><select id="tab"><option value="">全部节点</option><option value="active">解析调度中</option><option value="waiting">在线候补</option><option value="online">在线</option><option value="offline">失联</option><option value="errors">同步异常</option></select><button>查询</button><button type="button" id="sk5Open">SK5 代理</button><div id="carrierUsage" hidden title="最近 60 分钟按心跳上报时间累计已解析节点出网增量，含复用的默认流量。升级前无记录，失联 180 秒以上的间隔不补计。"></div><button class="alt right" type="button" id="refresh">刷新</button></form>
 <dialog id="sk5Box" aria-labelledby="sk5Title">
 <div class="line"><h2 id="sk5Title">SK5 代理设置</h2><button type="button" class="alt" id="sk5Close">关闭</button></div>
-<p class="note">只允许指定公网 IPv4 访问。自动模式只选择已安装 SK5、在线且 NY 正在运行的节点；撤销旧节点授权后至少等待 60 秒再切换。不修改 NY、DNS 或 API 出口代理设置。SOCKS5 认证不加密。</p>
+<p class="note">只允许指定公网 IPv4 访问。NY 多节点待命只启用已安装 SK5、NY 正在运行且符合流量保护的在线节点；不自动改安全组、NY 或 DNS。SOCKS5 认证不加密。</p>
 <div class="line"><strong>服务状态</strong><span class="pill">{{sk5.state}}</span></div>
 {% if sk5.enabled and sk5.node %}<small>当前节点：#{{sk5.node}} · {{sk5.ip}}:{{sk5.port}}</small>{% endif %}
 {% if request_sk5_saved %}<p role="status">设置已保存，刷新页面查看当前节点及服务状态。</p>{% endif %}
 <form method="post" action="/sk5" class="fields" autocomplete="off">
 <input type="hidden" name="csrf" value="{{csrf}}">
-<label>节点选择<select name="node" required><option value="">请选择运行方式</option><option value="auto" {% if sk5.auto %}selected{% endif %}>自动选择 · NY 停止时切换</option>{% for n in sk5_nodes %}<option value="{{n.id}}" {% if not sk5.auto and n.id==sk5.node %}selected{% endif %}>#{{n.id}} · {{n.ip}} · {{'在线' if n.online else '离线'}} · {{n.phase}} · NY {{n.ny}}{% if n.net_bad %} · 网络异常{% endif %}{% if n.used is not none %} · 已用 {{'%.2f'|format(n.used)}} GB / 距退解析线 {{'%.2f'|format(n.left)}} GB{% else %} · 本月用量未上报{% endif %}</option>{% endfor %}</select></label>
+<label>节点选择<select name="node" required><option value="">请选择运行方式</option><option value="auto" {% if sk5.auto %}selected{% endif %}>自动选择 · NY 停止时切换</option><option value="pool" {% if sk5.pool %}selected{% endif %}>NY 多节点待命 · API 自动选可用出口</option>{% for n in sk5_nodes %}<option value="{{n.id}}" {% if not sk5.auto and n.id==sk5.node %}selected{% endif %}>#{{n.id}} · {{n.ip}} · {{'在线' if n.online else '离线'}} · {{n.phase}} · NY {{n.ny}}{% if n.net_bad %} · 网络异常{% endif %}{% if n.used is not none %} · 已用 {{'%.2f'|format(n.used)}} GB / 距退解析线 {{'%.2f'|format(n.left)}} GB{% else %} · 本月用量未上报{% endif %}</option>{% endfor %}</select></label>
 <label>允许访问的公网 IPv4<input name="source" required maxlength="15" placeholder="手动填写当前上网出口 IPv4" value="{{sk5.source|default('')}}"></label>
 <label>端口<input name="port" type="number" min="1024" max="65535" value="{{sk5.port|default(1080)}}" required></label>
 <label>账号<input name="username" maxlength="64" value="{{sk5.username|default('')}}" required></label>
@@ -503,7 +503,7 @@
 <label>密码<input name="password" type="password" autocomplete="new-password" placeholder="{{'原地址与账号不变可留空' if api_proxy.has_secret else '无认证可留空'}}"></label>
 </fieldset>
 <fieldset id="cloudProxyFollow" {% if api_proxy.mode!='follow' %}hidden disabled{% endif %}>
-<p class="note">SK5 状态：{{api_proxy.sk5_state}}{% if api_proxy.sk5_node %} · #{{api_proxy.sk5_node}} · {{api_proxy.sk5_ip}}:{{api_proxy.sk5_port}}{% endif %}。切换期间等待新节点就绪，不走直连。</p>
+<p class="note">SK5 状态：{{api_proxy.sk5_state}}{% if api_proxy.sk5_node %} · #{{api_proxy.sk5_node}} · {{api_proxy.sk5_ip}}:{{api_proxy.sk5_port}}{% endif %}。跟随多节点待命时会先测试可用出口；没有可用节点不走直连。</p>
 <label>当前 SK5 密码<input name="follow_password" type="password" autocomplete="new-password" placeholder="{{'SK5 密码未更改可留空' if api_proxy.follow_saved else '首次设置需要填写'}}"></label>
 </fieldset>
 <p role="status" id="cloudProxyStatus"></p>

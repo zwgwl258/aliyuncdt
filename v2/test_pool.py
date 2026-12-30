@@ -1474,17 +1474,25 @@ async def sk5_api_follow(root):
 
     probes=[]
     calls=[]
+    bad=set()
+    slow=set()
+    transport_fault=set()
     class Probe:
         def __init__(self,proxy,**kwargs):
-            probes.append(str(proxy.url))
+            self.address=str(proxy.url)
+            probes.append(self.address)
         async def __aenter__(self):return self
         async def __aexit__(self,*exc):pass
         @asynccontextmanager
         async def stream(self,method,url):
-            assert method=='GET' and url=='https://ecs.cn-hongkong.aliyuncs.com/'
+            assert method=='GET' and url in ('https://ecs.cn-hongkong.aliyuncs.com/','https://sts.cn-hongkong.aliyuncs.com/')
+            if self.address in bad:raise httpx.ProxyError('test unreachable')
+            if self.address in slow:await asyncio.sleep(.02)
             yield httpx.Response(400)
     async def inventory(ak,secret,operation=None,proxy=None):
-        calls.append(str(proxy.url) if proxy else None)
+        address=str(proxy.url) if proxy else None
+        calls.append(address)
+        if address in transport_fault:raise httpx.ConnectError('test transport failure')
         return ('123',[]) if not operation else []
 
     async with TestClient(TestServer(app)) as client:
@@ -1528,8 +1536,40 @@ async def sk5_api_follow(root):
             assert (await post('/api-egress',action='save',mode='manual',host='8.8.4.4',port='8888')).status==200
             assert (await post('/aliyun',action='sync',uid='123')).status==303
             assert calls==['socks5://8.8.4.4:8888']*2
+            # Both authorized nodes may run in pool mode; only a ready and reachable one forwards API traffic.
+            assert (await post('/sk5',node='pool',source='1.1.1.1',port='1080',username='testuser')).status==303
+            db.execute("UPDATE nodes SET ny='running' WHERE id=1")
+            seed(3,'1.0.0.1','c'*64,3)
+            db.execute("UPDATE nodes SET ny='ready' WHERE id=3")
+            assert not (await poll('1.0.0.1','c'*64))['enabled']
+            first=await poll('8.8.8.8','a'*64)
+            second=await poll('9.9.9.9','b'*64)
+            assert first['enabled'] and second['enabled'] and first['rev']==second['rev']
+            await poll('8.8.8.8','a'*64,first['rev'])
+            await poll('9.9.9.9','b'*64,second['rev'])
+            bad.add('socks5://8.8.8.8:1080')
+            r=await post('/api-egress',action='test',mode='follow',follow_password='private-example')
+            assert r.status==200 and '#2' in (await r.json())['message']
+            assert (await post('/api-egress',action='save',mode='follow',follow_password='private-example')).status==200
+            calls.clear()
+            bad.clear()
+            slow.add('socks5://8.8.8.8:1080')
+            assert (await post('/aliyun',action='sync',uid='123')).status==303
+            assert calls==['socks5://9.9.9.9:1080']*2
+            transport_fault.add('socks5://9.9.9.9:1080')
+            calls.clear()
+            assert (await post('/aliyun',action='sync',uid='123')).status==502
+            assert calls==['socks5://9.9.9.9:1080']  # No replay after the RPC starts.
+            calls.clear()
+            assert (await post('/aliyun',action='sync',uid='123')).status==303
+            assert calls==['socks5://8.8.8.8:1080']*2
+            db.execute("UPDATE nodes SET ny='ready' WHERE id IN (1,2)")
+            assert not (await poll('8.8.8.8','a'*64,first['rev']))['enabled']
+            assert not (await poll('9.9.9.9','b'*64,second['rev']))['enabled']
+            calls.clear()
+            assert (await post('/aliyun',action='sync',uid='123')).status==503 and calls==[]
     db.close()
-    print('PASS: API follows ready SK5 after failover, blocks while waiting, retains manual config, no plaintext or direct fallback')
+    print('PASS: SK5 single and multi-node modes; API pool probes, switches after transport failure, no replays or direct fallback')
 
 
 if __name__=='__main__':
