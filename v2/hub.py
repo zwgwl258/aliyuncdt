@@ -584,11 +584,13 @@ async def recover_month(db,session,rows,regions,meters,now,deadline):
 
 def probe_userdata(host,pin,invite):
     import base64
+    if not re.fullmatch('[A-Za-z0-9.:-]+',host) or not all(re.fullmatch('[a-f0-9]{64}',x) for x in (invite,pin)):
+        raise web.HTTPBadRequest(text='管理端地址或注册参数无效')
     script=f"""#!/bin/bash
 set -eu
 umask 077
 exec >>/var/log/cdt-bootstrap.log 2>&1
-test ! -e /etc/cdt-node.json || exit 1
+if test -e /etc/cdt-node.json; then echo "CDT already configured"; exit 20; fi
 export DEBIAN_FRONTEND=noninteractive
 f=$(mktemp)
 trap 'rm -f "$f"' EXIT
@@ -606,9 +608,57 @@ exit 1
 """
     return base64.b64encode(script.encode()).decode()
 
-async def cloud_network(rpc,kind,ticket,create,progress):
+def inbound_rules(text):
+    rules=[]
+    try:
+        for line in text.splitlines():
+            if not line.strip():continue
+            proto,ports,source=line.lower().split()
+            if proto not in ('tcp','udp') or not re.fullmatch(r'[0-9]{1,5}(-[0-9]{1,5})?',ports):raise ValueError()
+            pair=ports.split('-')
+            lo,hi=int(pair[0]),int(pair[-1])
+            cidr=str(ipaddress.IPv4Network(source))
+            if not 1<=lo<=hi<=65535:raise ValueError()
+            rule=[proto,f'{lo}/{hi}',cidr]
+            if rule not in rules:rules.append(rule)
+            if len(rules)>30:raise ValueError()
+    except ValueError:raise web.HTTPBadRequest(text='最多 30 条，每行示例：TCP 8000-8100 192.0.2.0/24，端口 1–65535')
+    return sorted(rules)
+
+async def install_assist(rpc,instance,ip,script,progress):
+    async def ecs(action,**params):
+        return await rpc('ecs','2014-05-26',action,RegionId='cn-hongkong',**params)
+    target={'InstanceId.1':instance}
+    progress('等待云助手上线')
+    for _ in range(36):
+        data=await ecs('DescribeCloudAssistantStatus',**target)
+        items=data['InstanceCloudAssistantStatusSet']['InstanceCloudAssistantStatus']
+        if any(i['InstanceId']==instance and str(i.get('CloudAssistantStatus')).lower()=='true' for i in items):break
+        await asyncio.sleep(5)
+    else:raise web.HTTPConflict(text='云助手未上线，请检查 aliyun.service')
+    rows=(await ecs('DescribeInstances',InstanceIds=json.dumps([instance])))['Instances']['Instance']
+    if len(rows)!=1 or rows[0]['InstanceId']!=instance or rows[0]['Status']!='Running' or rows[0].get('EipAddress',{}).get('IpAddress')!=ip:
+        raise web.HTTPConflict(text='实例或绑定 EIP 已变化，请重新同步')
+    progress('云助手下发探针')
+    job=await ecs('RunCommand',Type='RunShellScript',Name='CDT-bootstrap',CommandContent=script,
+                  ContentEncoding='Base64',KeepCommand='false',Timeout=600,**target)
+    ident=job['InvokeId']
+    progress('云助手安装中',ident)
+    for _ in range(125):
+        await asyncio.sleep(5)
+        data=await ecs('DescribeInvocationResults',InvokeId=ident,InstanceId=instance)
+        for item in data['Invocation']['InvocationResults']['InvocationResult']:
+            if item.get('InstanceId')!=instance:continue
+            status=item.get('InvocationStatus')
+            if status=='Success' and str(item.get('ExitCode',0))=='0':return
+            if status in ('Failed','Stopped','Cancelled','Timeout','Success','PartialFailed','Terminated'):
+                code=str(item.get('ExitCode',''))
+                raise web.HTTPConflict(text='执行失败 '+status+' · '+(code if code.isdigit() else '未知退出码')+' · 查看 /var/log/cdt-bootstrap.log')
+    raise web.HTTPConflict(text='执行结果超时，先核实云助手任务再重试')
+
+async def cloud_network(rpc,kind,ticket,create,progress,rules=()):
     async def call(action,**kw):
-        service,version=('ecs','2014-05-26') if action in ('DescribeAvailableResource','DescribeSecurityGroups','CreateSecurityGroup') else ('vpc','2016-04-28')
+        service,version=('ecs','2014-05-26') if action in ('AuthorizeSecurityGroup','DescribeSecurityGroupAttribute','DescribeAvailableResource','DescribeSecurityGroups','CreateSecurityGroup') else ('vpc','2016-04-28')
         return await rpc(service,version,action,RegionId='cn-hongkong',**kw)
     stock=await call('DescribeAvailableResource',DestinationResource='InstanceType',ResourceType='instance',
         InstanceType=kind,IoOptimized='optimized',InstanceChargeType='PostPaid',SpotStrategy='SpotAsPriceGo')
@@ -639,7 +689,8 @@ async def cloud_network(rpc,kind,ticket,create,progress):
     progress('检查专用网络',vid)
     await ready('DescribeVpcs','Vpcs','Vpc',VpcId=vid)
     sw=await find('DescribeVSwitches','VSwitches','VSwitch',VpcId=vid,ZoneId=zone,VSwitchName=name)
-    sg=await find('DescribeSecurityGroups','SecurityGroups','SecurityGroup',VpcId=vid,SecurityGroupName=name)
+    sgname=name+('-'+hashlib.sha256(json.dumps(rules).encode()).hexdigest()[:16] if rules else '')
+    sg=await find('DescribeSecurityGroups','SecurityGroups','SecurityGroup',VpcId=vid,SecurityGroupName=sgname)
     if not create and not (sw and sg):return {}
     if not sw:
         progress('创建交换机')
@@ -649,7 +700,17 @@ async def cloud_network(rpc,kind,ticket,create,progress):
     await ready('DescribeVSwitches','VSwitches','VSwitch',VSwitchId=sid)
     if not sg:
         progress('创建安全组')
-        sg=await call('CreateSecurityGroup',VpcId=vid,SecurityGroupName=name,ClientToken=ticket+'-sg')
+        sg=await call('CreateSecurityGroup',VpcId=vid,SecurityGroupName=sgname,ClientToken=ticket+'-sg')
+        if rules:
+            progress('配置专用安全组入站')
+            for proto,ports,cidr in rules:
+                await call('AuthorizeSecurityGroup',SecurityGroupId=sg['SecurityGroupId'],IpProtocol=proto,
+                           PortRange=ports,SourceCidrIp=cidr,Policy='accept',Description='CDT managed')
+    if rules and create:
+        info=await call('DescribeSecurityGroupAttribute',SecurityGroupId=sg['SecurityGroupId'],Direction='ingress')
+        actual={(p['IpProtocol'].lower(),p['PortRange'],p.get('SourceCidrIp')) for p in info['Permissions']['Permission']
+                if p.get('Policy')=='accept' and p.get('Direction')=='ingress'}
+        if not all(tuple(rule) in actual for rule in rules):raise web.HTTPConflict(text='专用安全组规则不完整，请在云端核对')
     progress('核对网络',sg['SecurityGroupId'])
     return dict(VSwitchId=sid,SecurityGroupId=sg['SecurityGroupId'])
 
@@ -794,18 +855,21 @@ async def aliyun_inventory(ak,secret,operation=None):
         async def rpc(service,version,action,**params):
             host='business.ap-southeast-1.aliyuncs.com' if service=='business' else f'{service}.{region}.aliyuncs.com'
             query=urlencode(sorted(params.items()),quote_via=quote)
+            body=''
+            if action=='RunCommand':body,query=query,''
             sha=lambda v:hashlib.sha256(v.encode()).hexdigest()
             headers={'host':host,'x-acs-action':action,'x-acs-version':version,
-                'x-acs-content-sha256':sha(''),'x-acs-signature-nonce':secrets.token_hex(16),
+                'x-acs-content-sha256':sha(body),'x-acs-signature-nonce':secrets.token_hex(16),
                 'x-acs-date':dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
             names=';'.join(sorted(headers))
             fields=''.join(f'{k}:{headers[k]}\n' for k in sorted(headers))
-            method='POST' if action in ('StopInstance','DeleteInstance','ReleaseEipAddress','RunInstances','AllocateEipAddress','AssociateEipAddress','CreateVpc','CreateVSwitch','CreateSecurityGroup') else 'GET'
-            canonical='\n'.join([method,'/',query,fields,names,sha('')])
+            method='POST' if action in ('RunCommand','AuthorizeSecurityGroup','StopInstance','DeleteInstance','ReleaseEipAddress','RunInstances','AllocateEipAddress','AssociateEipAddress','CreateVpc','CreateVSwitch','CreateSecurityGroup') else 'GET'
+            canonical='\n'.join([method,'/',query,fields,names,sha(body)])
             msg='ACS3-HMAC-SHA256\n'+sha(canonical)
             sig=hmac.new(secret.encode(),msg.encode(),hashlib.sha256).hexdigest()
             headers['Authorization']=f'ACS3-HMAC-SHA256 Credential={ak},SignedHeaders={names},Signature={sig}'
-            resp=await client.request(method,'https://'+host+'/'+('?' + query if query else ''),headers=headers)
+            if body:headers['Content-Type']='application/x-www-form-urlencoded'
+            resp=await client.request(method,'https://'+host+'/'+('?' + query if query else ''),headers=headers,content=body or None)
             if resp.status_code!=200:
                 try:error=resp.json()
                 except ValueError:error={}
@@ -835,6 +899,7 @@ async def aliyun_inventory(ak,secret,operation=None):
                     except web.HTTPException as exc:report[name+'_error']=exc.text
                     except Exception as exc:report[name+'_error']=type(exc).__name__
                 return report
+            if action=='assist':return await install_assist(rpc,*params)
             if action=='cleanup':return await recycle(rpc,*params)
             if action=='attach':
                 return await attach_public_ip(rpc,*params)
@@ -843,6 +908,8 @@ async def aliyun_inventory(ak,secret,operation=None):
                 action='RunInstances'
             else:progress=lambda *args:None
             if action=='RunInstances':
+                params=params.copy()
+                rules=params.pop('_rules',[])
                 data=await rpc('ecs','2014-05-26','DescribeImages',RegionId=region,ImageId=params['ImageId'],ImageOwnerAlias='others',IsPublic='false')
                 images=data['Images']['Image']
                 if len(images)!=1 or images[0].get('ImageId')!=params['ImageId']:
@@ -850,7 +917,7 @@ async def aliyun_inventory(ak,secret,operation=None):
                 if images[0]['Status']!='Available' or not 0<int(images[0]['Size'])<=2:
                     raise web.HTTPConflict(text='镜像未就绪或超过 2 GiB，不会自动扩容')
                 if not params['VSwitchId']:
-                    network=await cloud_network(rpc,params['InstanceType'],params['ClientToken'],params['DryRun']=='false',progress)
+                    network=await cloud_network(rpc,params['InstanceType'],params['ClientToken'],params['DryRun']=='false',progress,rules)
                     if not network:return {'deferred':True}
                     params=dict(params,**network)
                 if params['DryRun']=='false':
@@ -1143,12 +1210,12 @@ def make_app(root,auth,pin):
                     if monthly(uid,now) or not db.execute('SELECT 1 FROM aliyun_accounts WHERE uid=? AND encrypted=?',(uid,r['encrypted'])).fetchone():continue
                     db.execute("INSERT OR REPLACE INTO cloud_auto(uid,ticket,born,note) VALUES(?,?,?,'正在部署')",(uid,ticket,now))
                     db.execute("INSERT INTO cloud_jobs VALUES(?,?,?,?,?)",(ticket,uid,'AutoCreate',now,'待核对'))
-                    bindings[uid]=asyncio.create_task(bind_job(uid,r['encrypted'],'香港',ticket,dict(params,DryRun='false',ClientToken=ticket),True,True))
+                    bindings[uid]=asyncio.create_task(bind_job(uid,r['encrypted'],'香港',ticket,dict(params,DryRun='false',ClientToken=ticket,_rules=get(33,[])),True,True))
                     since=0
                     break
             except Exception as exc:print('自动调度暂停本轮',type(exc).__name__,flush=True)
 
-    async def bind_job(uid,encrypted,instance,ticket,deploy=None,probe=False,public=True):
+    async def bind_job(uid,encrypted,instance,ticket,deploy=None,probe=False,public=True,existing=''):
         ref=instance
         stage='核实账号'
         def progress(status,allocation=None):
@@ -1163,29 +1230,35 @@ def make_app(root,auth,pin):
             progress(stage)
             ak,secret=reseller.credentials(cloud_key,token=encrypted)
             if deploy:
-                if probe:
-                    invite=secrets.token_hex(32)
-                    deploy['UserData']=probe_userdata(auth['host'],pin,invite)
                 op=(uid,'deploy',(deploy,progress))
                 data=await asyncio.wait_for(aliyun_inventory(ak,secret,op),240)
                 instance=data['InstanceIdSets']['InstanceIdSet'][0]
                 progress('实例已提交',instance)
                 if not public:return
-            op=(uid,'attach',(instance,ticket,progress))
-            ip=await asyncio.wait_for(aliyun_inventory(ak,secret,op),480)
-            progress('绑定已核实',ip)
+            ip=existing
+            if not ip:
+                op=(uid,'attach',(instance,ticket,progress))
+                ip=await asyncio.wait_for(aliyun_inventory(ak,secret,op),480)
+                progress('绑定已核实',ip)
             if probe:
+                if db.execute("SELECT 1 FROM nodes WHERE phase!='retired' AND (ip=? OR old_ip=?)",(ip,ip)).fetchone():
+                    progress('IP 已登记，跳过安装，请核对心跳')
+                    return
+                invite=secrets.token_hex(32)
                 grant=dict(ip=ip,node=None,expires=time.time()+900)
                 enrollments[invite]=grant
                 try:
+                    script=probe_userdata(auth['host'],pin,invite)
+                    op=(uid,'assist',(instance,ip,script,progress))
+                    await asyncio.wait_for(aliyun_inventory(ak,secret,op),855)
                     progress('等待探针注册及心跳')
                     for _ in range(180):
                         if grant['node'] and db.execute("SELECT 1 FROM nodes WHERE id=? AND ip=? AND seen>0 AND phase!='retired'",(grant['node'],ip)).fetchone():
-                            db.execute('UPDATE cloud_auto SET node=? WHERE ticket=?',(grant['node'],ticket))
+                            db.execute('UPDATE cloud_auto SET node=? WHERE uid=? AND ecs=? AND ip=? AND ticket!=?',(grant['node'],uid,instance,ip,''))
                             progress('探针已上线 #'+str(grant['node']))
                             return
                         await asyncio.sleep(5)
-                    progress('探针超时，检查 cloud-init、出站连接与 /var/log/cdt-bootstrap.log')
+                    progress('探针超时，检查云助手、出站连接与 /var/log/cdt-bootstrap.log')
                 finally:enrollments.pop(invite,None)
         except asyncio.CancelledError:
             progress(stage+'中断，请到控制台核对')
@@ -1300,7 +1373,7 @@ def make_app(root,auth,pin):
             for item in db.execute('SELECT * FROM cloud_auto'):
                 due=auto_due(item,policy) if item['ticket'] else 0
                 autos[item['uid']]=dict(item,due=dt.datetime.fromtimestamp(due,d.TZ).isoformat() if due else '')
-            return html(view=view,csrf=sess[1],apolicy=policy,health_map=health_map,used_uids=used_uids,autos=autos,meters=meters,allrows=allrows,accounts=accounts,shared_image=get(31,''),jobs=db.execute(
+            return html(view=view,csrf=sess[1],inbound=get(33,[]),apolicy=policy,health_map=health_map,used_uids=used_uids,autos=autos,meters=meters,allrows=allrows,accounts=accounts,shared_image=get(31,''),jobs=db.execute(
                 "SELECT uid,action,datetime(created,'unixepoch','+8 hours'),result FROM cloud_jobs ORDER BY rowid DESC LIMIT 20").fetchall())
         if view=='reseller':
             saved=get(10,None)
@@ -1367,6 +1440,25 @@ def make_app(root,auth,pin):
         if req.path=='/aliyun':
             uid=form.get('uid','')
             action=form.get('action')
+            if action=='inbound':
+                rules=inbound_rules(form.get('rules',''))
+                if rules and form.get('confirm')!='yes':raise web.HTTPBadRequest(text='请确认入站范围')
+                put(33,rules)
+                raise web.HTTPSeeOther('/?view=aliyun')
+            if action=='install':
+                if not get(2,None):raise web.HTTPConflict(text='请先配置 DNSPod')
+                if uid in bindings or uid in submitting:raise web.HTTPConflict(text='账号已有任务，请稍后核对')
+                item=db.execute('SELECT encrypted,inventory FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone()
+                if not item or form.get('confirm')!='yes':raise web.HTTPBadRequest()
+                matches=[r for r in json.loads(item['inventory']) if r[0]==form.get('instance') and r[2]=='Running' and r[1]==form.get('ip')]
+                if len(matches)!=1:raise web.HTTPConflict(text='实例信息已变，请同步')
+                instance,ip=matches[0][:2]
+                try:ipaddress.IPv4Address(ip)
+                except ValueError:raise web.HTTPConflict(text='请先绑定 EIP')
+                ticket=secrets.token_hex(16)
+                db.execute('INSERT INTO cloud_jobs VALUES(?,?,?,?,?)',(ticket,uid,'InstallProbe',int(time.time()),instance))
+                bindings[uid]=asyncio.create_task(bind_job(uid,item['encrypted'],instance,ticket,probe=True,existing=ip))
+                raise web.HTTPSeeOther('/?view=aliyun#jobs')
             if action=='policy':
                 try:
                     c={k:form.get(k)=='yes' for k in ('timer','traffic','create')}
@@ -1424,6 +1516,7 @@ def make_app(root,auth,pin):
                         if not plan or plan[1:4]!=(uid,sess[1],row[0]) or form.get('confirm')!='yes':
                             raise web.HTTPConflict(text='确认无效或已过期，请重新预检')
                         op,params,public,probe=plans.pop(ticket)[4:]
+                        if '_rules' in params and params['_rules']!=get(33,[]):raise web.HTTPConflict(text='入站规则已更新，重新预检')
                         if params['ImageId']!=get(31,''):
                             raise web.HTTPConflict(text='全局镜像已更新，请重新预检')
                         if public and form.get('network')!='yes':
@@ -1432,6 +1525,7 @@ def make_app(root,auth,pin):
                         db.execute('INSERT INTO cloud_jobs VALUES(?,?,?,?,?)',(ticket,uid,op,now,'待核对 · 请勿重复提交'))
                     else:
                         op,params=cloud_plan(form,get(31,''))
+                        if not params['VSwitchId']:params['_rules']=get(33,[])
                         public=op=='RunInstances' and form.get('public')=='yes'
                         ticket=secrets.token_hex(16)
                         probe=op=='RunInstances' and form.get('probe')=='yes'

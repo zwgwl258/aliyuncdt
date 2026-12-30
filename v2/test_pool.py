@@ -832,6 +832,36 @@ async def network_test():
     assert await hub.cloud_network(fake,'test','ticket',True,lambda *x:None)==dict(VSwitchId='CreateVSwitch',SecurityGroupId='CreateSecurityGroup')
     import base64
     script=base64.b64decode(hub.probe_userdata('1.1.1.1','a'*64,'f'*64)).decode()
+    allowed=[]
+    async def group(service,version,action,**kw):
+        if action=='AuthorizeSecurityGroup':
+            allowed.append(kw)
+            return {}
+        if action=='DescribeSecurityGroupAttribute':
+            return dict(Permissions=dict(Permission=[dict(allowed[0],Direction='ingress')]))
+        return await fake(service,version,action,**kw)
+    await hub.cloud_network(group,'test','ticket',True,lambda *a:None,hub.inbound_rules('UDP 8000-8100 192.0.2.0/24'))
+    assert len(allowed)==1 and allowed[0]['PortRange']=='8000/8100' and allowed[0]['SourceCidrIp']=='192.0.2.0/24'
+    assert hub.inbound_rules('TCP 443 192.0.2.0/24')==[['tcp','443/443','192.0.2.0/24']]
+    for bad in ['TCP 0 0.0.0.0/0','UDP 99-2 192.0.2.1','TCP 443 bad']:
+        try:hub.inbound_rules(bad)
+        except hub.web.HTTPBadRequest:pass
+        else:assert False
+    steps=[]
+    async def agent(s,v,action,**kw):
+        steps.append(action)
+        if action=='DescribeCloudAssistantStatus':return dict(InstanceCloudAssistantStatusSet=dict(InstanceCloudAssistantStatus=[dict(InstanceId='i-test',CloudAssistantStatus='true')]))
+        if action=='DescribeInstances':return dict(Instances=dict(Instance=[dict(InstanceId='i-test',Status='Running',EipAddress=dict(IpAddress='9.9.9.9'))]))
+        if action=='RunCommand':
+            assert kw['InstanceId.1']=='i-test' and kw['KeepCommand']=='false'
+            return dict(InvokeId='job')
+        return dict(Invocation=dict(InvocationResults=dict(InvocationResult=[dict(InstanceId='i-test',InvocationStatus='Success',ExitCode=0)])))
+    with patch.object(asyncio,'sleep'):
+        await hub.install_assist(agent,'i-test','9.9.9.9','test',lambda *a:None)
+        try:await hub.install_assist(agent,'i-test','1.1.1.1','test',lambda *a:None)
+        except hub.web.HTTPConflict:pass
+        else:assert False
+    assert steps.count('RunCommand')==1
     assert script.startswith('#!/bin/bash') and 'sha256sum -c' in script
 
 async def eip_test():
@@ -914,6 +944,14 @@ async def relink_test(root):
                 assert (await cloud(action='sync',uid='123')).status==303
                 page=await (await client.get('/?view=aliyun',headers=login)).text()
                 assert 'i-demo' in page and 'demoSecret' not in page
+                assert '安装探针' in page and '安全组入站' in page
+                assert (await cloud(action='inbound',rules='TCP 443 192.0.2.1/32')).status==400
+                assert (await cloud(action='inbound',rules='TCP 443 192.0.2.1/32',confirm='yes')).status==303
+                assert (await cloud(action='install',uid='123',instance='i-demo',ip='9.9.9.9',confirm='yes')).status==409
+                with patch.object(hub,'aliyun_inventory',side_effect=hub.web.HTTPConflict(text='mock offline')) as installer:
+                    assert (await cloud(action='install',uid='123',instance='i-demo',ip=ip,confirm='yes')).status==303
+                    for _ in range(10):await asyncio.sleep(0)
+                    assert installer.await_count==1 and installer.await_args.args[2][1]=='assist'
                 assert '账号与实例' in page and '待同步' in page and 'data-list="instances"' not in page
                 assert '查询 CDT' in page
                 def item(code,qty):
@@ -981,13 +1019,13 @@ async def relink_test(root):
                     assert '绑定已核实' in db.execute('SELECT result FROM cloud_jobs WHERE ticket=?',(ticket,)).fetchone()[0]
                 db.execute('UPDATE cloud_jobs SET created=0')
                 import base64
-                with patch.object(hub,'aliyun_inventory',side_effect=[dict(deferred=True),dict(InstanceIdSets=dict(InstanceIdSet=['i-test'])),'9.9.9.9']) as api:
+                with patch.object(hub,'aliyun_inventory',side_effect=[dict(deferred=True),dict(InstanceIdSets=dict(InstanceIdSet=['i-test'])),'9.9.9.9',None]) as api:
                     preview=await (await cloud(action='launch',uid='123',image='m-test',public='yes',probe='yes')).text()
                     assert '网络待创建' in preview
                     ticket=re.search('name="ticket" value="([a-f0-9]+)"',preview)[1]
                     assert (await cloud(action='execute',uid='123',ticket=ticket,confirm='yes',network='yes')).status==303
                     for _ in range(20):await asyncio.sleep(0)
-                    script=base64.b64decode(api.await_args_list[1].args[2][2][0]['UserData']).decode()
+                    script=base64.b64decode(api.await_args_list[3].args[2][2][2]).decode()
                     invite=re.search('([a-f0-9]{64}) 0',script)[1]
                     payload=dict(token='c'*64,guard195=True,used=0,invite=invite)
                     async def register():

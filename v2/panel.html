@@ -246,7 +246,7 @@
 #cloud.fleet table[data-list=accounts] tbody tr:hover{background:#f7fbfc}
 #cloud.fleet td .cloud-actions,#cloud.fleet .cloud-actions form{display:flex;gap:6px;align-items:center;flex-wrap:nowrap}
 #cloud.fleet .cloud-actions button{font-size:12px;height:30px;line-height:16px;border-radius:7px;padding:0 9px}
-#cloud.fleet .cloud-actions .bill-link{background:#e4f6f2;color:#006a60}
+#cloud.fleet td .cloud-actions{flex-wrap:wrap;max-width:220px;min-width:150px}#cloud.fleet td dialog{white-space:normal}#cloud.fleet .cloud-actions .bill-link{background:#e4f6f2;color:#006a60}
 #cloud.fleet .cloud-actions .unlink{color:#b73e43;padding:0 4px}
 #cloud.fleet .cloud-actions .unlink:hover{background:#ffefef}
 #cloud.fleet button{font-size:13px;padding:7px 12px}
@@ -338,7 +338,7 @@
 <p>{{params.InstanceType}} · 自动出价 · 无保护期 · 中断节省停机 · ESSD PL0 · 继承镜像密码</p>
 <p>{{params.ImageId}} · {% if params.VSwitchId %}{{params.VSwitchId}} · {{params.SecurityGroupId}}{% else %}自动选择有库存的可用区，复用或创建 CDT 专用 VPC、交换机和安全组{% endif %}</p>
 <p>{{'自动申请并绑定 1 个香港 BGP 多线 EIP，按流量计费，峰值 200 Mbps。' if public else '仅创建内网实例，不分配公网 IP。'}}实例、云盘可能持续计费；停止不等于释放。</p>
-{% if probe %}<p>绑定后自动安装 CDT 探针并加入节点池，执行现有调度和流量保护。镜像须支持 cloud-init 首次启动脚本且未安装旧探针。</p>{% endif %}
+{% if probe %}<p>绑定后自动安装 CDT 探针并加入节点池，执行现有调度和流量保护。镜像须支持 阿里云云助手 首次启动脚本且未安装旧探针。</p>{% endif %}
 <form action="/aliyun#jobs" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{uid}}"><input type="hidden" name="ticket" value="{{ticket}}">
 {% if public %}<p>请确认已开通 CDT，安全组只开放必要端口。EIP 可能独立计费，失败不会自动释放资源。ECS 预检不包含 EIP 配额和权限。</p>
 <label><input type="checkbox" name="network" value="yes" required> 同意申请 1 个收费 EIP 并开放公网访问</label><br>{% endif %}
@@ -347,7 +347,7 @@
 {% elif view=='aliyun' %}
 <div id="cloud" class="fleet">
 
-<div class="line"><div class="tools"><h1>阿里云 · 国际站</h1><span class="pill green">中国香港</span></div><div class="tools"><button data-open="cloudAuto">自动调度 · {{"开启" if apolicy.create else "关闭"}}</button><button class="alt" data-open="cloudImage">全局镜像设置 · {{shared_image or '未设置'}}</button><button data-open="cloudAdd">＋ 添加账号</button></div></div>
+<div class="line"><div class="tools"><h1>阿里云 · 国际站</h1><span class="pill green">中国香港</span></div><div class="tools"><button class="alt" data-open="cloudIngress">安全组入站 · {{inbound|length}}</button><button data-open="cloudAuto">自动调度 · {{"开启" if apolicy.create else "关闭"}}</button><button class="alt" data-open="cloudImage">全局镜像设置 · {{shared_image or '未设置'}}</button><button data-open="cloudAdd">＋ 添加账号</button></div></div>
 <div class="metrics">
 {% for title,num in [('接入账号',accounts|length),('ECS 实例',allrows|length),('运行中',allrows|selectattr('2','equalto','Running')|list|length),('已停止',allrows|selectattr('2','equalto','Stopped')|list|length)] %}
 <div><small>{{title}}</small><strong>{{num}}</strong></div>{% endfor %}
@@ -369,14 +369,27 @@
 <td>{{a.stamp[:10]}}<small>{{a.stamp[11:]}}</small></td>
 <td><div class="tools cloud-actions">{% if not a.rows and a.uid not in used_uids and not auto.ticket %}<button data-open="cloudLaunch" {% if not shared_image %}disabled title="请先设置全局共享镜像"{% endif %}>创建实例</button>{% endif %}
 <form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><button class="alt" name="action" value="sync" title="立即同步">同步</button> <button class="bill-link" name="action" value="bill">查询 CDT</button></form>
+{% for r in a.rows if r[2]=='Running' and r[1] not in meters and r[1]!='—' %}
+<button class="alt" data-open="assist-{{a.uid}}-{{loop.index}}">安装探针{% if a.rows|length>1 %} · {{r[1]}}{% endif %}</button>
+<dialog id="assist-{{a.uid}}-{{loop.index}}"><div class="line"><h2>云助手安装探针</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small>
+<form method="post" action="/aliyun"><input type="hidden" name="uid" value="{{a.uid}}"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="instance" value="{{r[0]}}"><input type="hidden" name="ip" value="{{r[1]}}">
+<p>{{r[0]}} · {{r[1]}}</p><p class="note">使用云助手执行安装脚本，加入节点池并执行流量关机策略。不会重建实例或修改安全组。</p>
+<label><input required type="checkbox" name="confirm" value="yes"> 已核实目标实例，且无进行中的安装任务</label><button name="action" value="install">确认安装</button></form></dialog>{% endfor %}
 <button class="link unlink" data-open="cloudRemove">移除</button></div></td></tr>{% endfor %}</tbody></table>
 <table hidden data-list="jobs"><thead><tr><th>北京时间</th><th>账号 UID</th><th>操作</th><th>提交结果</th></tr></thead><tbody>
-{% for uid,op,stamp,result in jobs %}<tr><td>{{stamp}}</td><td>{{uid}}</td><td>{{'导入镜像' if op=='ImportImage' else '创建实例'}}</td><td class="result">{{result}}</td></tr>{% endfor %}
+{% for uid,op,stamp,result in jobs %}<tr><td>{{stamp}}</td><td>{{uid}}</td><td>{{{'InstallProbe':'安装探针','AutoRelease':'自动释放','ImportImage':'导入镜像','AutoCreate':'自动创建'}.get(op,'创建实例')}}</td><td class="result">{{result}}</td></tr>{% endfor %}
 </tbody></table></div>
 <div id="cloudEmpty" hidden></div>
 <div class="line toolbar"><small id="cloudCount"></small><div class="tools"><button class="alt" id="cloudPrev">上一页</button><button class="alt" id="cloudNext">下一页</button></div></div>
 </div>
 <p class="note">估算剩余按 200 GB 减单台探针本月用量，未计其他产品或历史实例，不代表云端余额。仅按唯一 IP 匹配，多实例不估算。计划释放不含抢占回收。刷新仅更新面板记录。「立即同步」从阿里云获取实例。提交结果不明时，请先核对 ECS 和 EIP，避免重复计费。</p>
+<dialog id="cloudIngress"><div class="line"><h2>全局入站规则</h2><button type="button" class="alt" data-dismiss>关闭</button></div>
+<p>仅应用于后续自动选网的新实例。修改规则不会变更旧组或手填安全组。留空不添加规则。</p>
+<form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}">
+<label>每行：协议　端口或范围　来源 IPv4 CIDR
+<textarea name="rules" rows="7" style="width:100%;font-family:monospace" placeholder="TCP 443 192.0.2.10/32&#10;UDP 8000-8100 192.0.2.0/24">{{''}}{% for p,ports,src in inbound %}{{p|upper}} {{ports|replace('/','-')}} {{src}}{{'\n'}}{% endfor %}</textarea></label>
+<p class="note">0.0.0.0/0 允许所有公网来源。云助手不需要开放 SSH。仅填写确实需要的业务端口。</p>
+<label><input type="checkbox" name="confirm" value="yes"> 已核对端口及来源范围</label><button name="action" value="inbound">保存规则</button></form></dialog>
 <dialog id="cloudAuto"><div class="line"><h2>自动调度</h2><button type="button" data-dismiss class="alt">关闭</button></div>
 <form action="/aliyun" method="post"><input type="hidden" name="csrf" value="{{csrf}}">
 <p>缺口持续 2 分钟且没有候补时，从所有 CDT 产品状态正常且香港无实例的账号创建抢占实例，每次一台，间隔 10 分钟。可能产生费用，每个 UID 北京时间每自然月仅可正式提交一次，手动和自动共用，失败也占用。CDT 正常不代表 EIP 已升级。</p>
@@ -395,9 +408,9 @@
 <dialog id="cloudImage" aria-label="全局镜像设置"><div class="line"><h2>全局镜像设置</h2><button type="button" class="alt" data-dismiss>关闭</button></div>
 <p class="note">所有账号共用中国香港地域的共享镜像。请先在镜像所属账号将镜像共享给各目标 UID，无需添加来源账号。保存后仅影响新建实例，预检时核对访问权限。</p>
 <form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><label>共享镜像 ID<input name="image" required pattern="m-[A-Za-z0-9]{1,80}" placeholder="m-…" value="{{shared_image}}"></label><button name="action" value="save_image">保存设置</button></form></dialog>
-<dialog id="cloudLaunch" aria-label="创建香港抢占式实例"><div class="line"><h2>创建香港抢占式实例</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small><p class="note">ecs.e-c4m1.large · ESSD PL0 2 GiB · 继承镜像密码 · 可选自动绑定 EIP。网络留空时按库存自动选择可用区，复用或创建 cdt-managed 专用网络，不自动开放入站端口。手填时请同时指定同一 VPC 内的两个 ID。只读授权不能创建资源。</p>
+<dialog id="cloudLaunch" aria-label="创建香港抢占式实例"><div class="line"><h2>创建香港抢占式实例</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small><p class="note">ecs.e-c4m1.large · ESSD PL0 2 GiB · 继承镜像密码 · 可选自动绑定 EIP。网络留空时按库存自动选择可用区，复用或创建 cdt-managed 专用网络，按全局规则配置专用安全组。手填安全组不修改入站，时请同时指定同一 VPC 内的两个 ID。只读授权不能创建资源。</p>
 <form method="post" action="/aliyun#jobs" class="fields"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="">
-<p>全局共享镜像：<strong>{{shared_image}}</strong></p><label>交换机 ID<input name="vsw" placeholder="自动获取 / 创建"></label><label>安全组 ID<input name="sg" placeholder="自动获取 / 创建"></label><label><input type="checkbox" checked name="public" value="yes"> 自动绑定 EIP · BGP 200 Mbps</label><label><input type="checkbox" checked name="probe" value="yes"> 自动安装 CDT 探针（需 cloud-init）</label><button name="action" value="launch">预检创建</button></form></dialog>
+<p>全局共享镜像：<strong>{{shared_image}}</strong></p><label>交换机 ID<input name="vsw" placeholder="自动获取 / 创建"></label><label>安全组 ID<input name="sg" placeholder="自动获取 / 创建"></label><label><input type="checkbox" checked name="public" value="yes"> 自动绑定 EIP · BGP 200 Mbps</label><label><input type="checkbox" checked name="probe" value="yes"> 自动安装 CDT 探针（需 阿里云云助手）</label><button name="action" value="launch">预检创建</button></form></dialog>
 <dialog id="cloudRemove" aria-label="移除账号"><div class="line"><h2>移除账号</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small><form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value=""><label><input type="checkbox" name="confirm" value="yes" required>仅移除本地授权和实例列表，不删除云资源</label> <button class="danger" name="action" value="remove">确认移除</button></form></dialog>
 </div>
 {% elif view=='reseller' %}
