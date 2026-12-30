@@ -778,12 +778,10 @@
 <p class="note"><b>主动缩减或到期替换：</b>确认删除 DNS 后延迟停止 NY，不关机。重新解析成功取消倒计时。IP 异常立即停止 NY。</p>
 </div><footer><button type="button" class="alt" id="guardCancel">取消</button><button type="submit">保存流量保护设置</button></footer></form></dialog>
 {% else %}
-<section class="box"><h1>共用接入命令</h1><p>在每台新节点的 Debian 13 root Bash 中执行同一行。末尾 0 是本月已用 GB，非新机要修改。不需要 DNSPod 密钥。</p>
+<section class="box"><h1>共用接入命令</h1>
 {% if ok %}<p class="green">已轮换注册口令，已注册的节点不受影响。</p>{% endif %}
 {% if cfg %}
-<p><a class="alt" href="/?view=join{{'&amp;preinstall_sk5=0' if preinstall_sk5 else ''}}">{{'只接入，不预装 SK5' if preinstall_sk5 else '恢复默认（含 SK5 预装）'}}</a></p>
-{% if preinstall_sk5 %}<p class="note">此命令先接入节点，再预装 SK5。代理默认关闭，仅在面板选中并启用后才监听端口。预装失败不会撤销节点接入。</p>{% endif %}
-<textarea id="cmd" readonly>{{cmd}}</textarea><p class="note">仅在受信任机器使用。命令含注册口令，不要公开或保存在终端历史中。每台节点生成独立身份。</p>
+<textarea id="cmd" rows="4" readonly>{{cmd}}</textarea>
 <div class="line"><button id="copy">复制安装命令</button><form id="rotate" method="post" action="/rotate"><input type="hidden" name="csrf" value="{{csrf}}"><button class="danger">轮换注册口令</button></form></div>
 {% else %}<a href="/?view=setup">请先配置 DNSPod →</a>{% endif %}</section>
 {% endif %}</main>{% endif %}</body></html>

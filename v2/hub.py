@@ -1551,7 +1551,8 @@ def make_app(root,auth,pin):
             if saved and not saved['paused'] and time.time()>=saved['next'] and (not sync_task or sync_task.done()):
                 sync_task=asyncio.create_task(sync_reseller(scheduled=True))
             await asyncio.sleep(1)
-    def install_command(invite,base):
+    def install_command(invite,base,preinstall=False):
+        url,digest=("https://raw.githubusercontent.com/zwgwl258/aliyuncdt/c4409e1bb430816b61dec8719cda66dc862608f0/v2/join-debian.sh","c4505ee59e0ab0a3512080224baba5c9c65b142fd14449d8758665195c11dc14") if preinstall else (NODE,DIGEST)
         return f"""(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" {NODE} && echo "{DIGEST}  $f" | sha256sum -c - && bash "$f") <<< '{auth["host"]} {pin} {invite} {base//d.GB}.{base%d.GB:09d}'"""
     async def home(req):
         sess=session(req)
@@ -1608,10 +1609,8 @@ def make_app(root,auth,pin):
             return html(view=view,csrf=sess[1],enabled=settings.get('enabled'),configured='token' in settings,ok=req.query.get('ok')=='1')
         cmd=''
         if view=='join':
-            cmd=install_command(get(1,None),0)
-            if req.query.get('preinstall_sk5')!='0':
-                cmd+=" && (s=$(mktemp) || exit 1; trap 'rm -f \"$s\"' EXIT; wget -qO \"$s\" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/180347a471e326648f5fdc5f3686895a74c869f7/v2/sk5-debian.sh && printf \"%s  %s\\n\" c91615bd0af9cc2af9911246b420e87d0bf66b2becb22e0fd50115a60cac5afa \"$s\" | sha256sum -c - && bash \"$s\" </dev/null || { echo \"SK5 setup failed; node enrollment succeeded.\" >&2; exit 1; })"
-        return html(view=view,csrf=sess[1],domain=get(4,''),cmd=cmd,preinstall_sk5=view=='join' and req.query.get('preinstall_sk5')!='0',groups=group_view(cfg,view=='setup'),cfg={k:cfg[k] for k in ('zone','sub','limit','ttl','lines') if k in cfg},
+            cmd=install_command(get(1,None),0,preinstall=True)
+        return html(view=view,csrf=sess[1],domain=get(4,''),cmd=cmd,groups=group_view(cfg,view=='setup'),cfg={k:cfg[k] for k in ('zone','sub','limit','ttl','lines') if k in cfg},
                     sk5=sk5_view(),sk5_nodes=sk5_nodes() if view=='pool' else [],request_sk5_saved=req.query.get('sk5_saved')=='1',ok=req.query.get('ok')=='1')
     async def inventory(req):
         if not session(req):raise web.HTTPUnauthorized()
