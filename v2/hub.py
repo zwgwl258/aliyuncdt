@@ -1722,17 +1722,17 @@ def make_app(root,auth,pin):
                 host=ipv4(form.get('host','').strip())
                 port=int(form.get('port',''))
                 user=form.get('username','').strip()
-                password=form.get('password','')
-                if not 1<=port<=65535 or len(user.encode())>255 or len(password.encode())>255 or (password and not user):raise ValueError()
+                proxy_password=form.get('password','')
+                if not 1<=port<=65535 or len(user.encode())>255 or len(proxy_password.encode())>255 or (proxy_password and not user):raise ValueError()
                 saved=old.get('secret') if user and user==old.get('username') and host==old.get('host') and port==old.get('port') else None
-                if user and not (password or saved):raise ValueError()
+                if user and not (proxy_password or saved):raise ValueError()
             except ValueError:
                 return web.json_response(dict(message='填写公网 IPv4 和有效端口；使用账号时请填写密码。'),status=400)
             cfg=dict(host=host,port=port,username=user,secret=saved,enabled=True)
             if action=='test':
                 throttle('aliyun-proxy:'+req.remote,6)
                 try:
-                    proxy=httpx.Proxy(f'socks5://{host}:{port}',auth=(user,password) if password else None) if password else proxy_config(cfg)
+                    proxy=httpx.Proxy(f'socks5://{host}:{port}',auth=(user,proxy_password) if proxy_password else None) if proxy_password else proxy_config(cfg)
                     async with httpx.AsyncClient(proxy=proxy,trust_env=False,timeout=8) as client:
                         status=await asyncio.wait_for(probe_proxy(client),10)
                     return web.json_response(dict(message=f'连接成功：已通过 SOCKS5 到达阿里云 HTTPS（HTTP {status}）。'))
@@ -1745,7 +1745,7 @@ def make_app(root,auth,pin):
                     return web.json_response(dict(message='管理端缺少 SOCKS5 运行依赖，请重新执行管理端升级。'),status=503)
                 except (httpx.HTTPError,ValueError):
                     return web.json_response(dict(message='经 SOCKS5 连接阿里云 HTTPS 失败，请检查管理端到代理的连接。'),status=502)
-            if password:cfg['secret']=reseller.credentials(proxy_key,values=[password])
+            if proxy_password:cfg['secret']=reseller.credentials(proxy_key,values=[proxy_password])
             put(35,cfg)
             return web.json_response(dict(message='已启用，后续阿里云 API 请求将通过代理。'))
         if req.path=='/aliyun':
