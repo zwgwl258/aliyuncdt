@@ -586,7 +586,7 @@ async def recover_month(db,session,rows,regions,meters,now,deadline):
         db.execute("UPDATE month_starts SET status=? WHERE node=? AND cycle=? AND status='待核实'",
                    (status,node,prev))
 
-def probe_userdata(host,pin,invite):
+def probe_userdata(host,pin,invite,base=0):
     import base64
     if not re.fullmatch('[A-Za-z0-9.:-]+',host) or not all(re.fullmatch('[a-f0-9]{64}',x) for x in (invite,pin)):
         raise web.HTTPBadRequest(text='管理端地址或注册参数无效')
@@ -603,7 +603,7 @@ for i in $(seq 1 60); do
         apt-get -o Acquire::Retries=0 update && apt-get install -y wget ca-certificates || true
     fi
     if wget -q -t 1 -T 10 -O "$f" {NODE} && echo "{DIGEST}  $f" | sha256sum -c -; then
-        bash "$f" <<< '{host} {pin} {invite} 0' && exit 0
+        bash "$f" <<< '{host} {pin} {invite} {str(base//d.GB)+'.'+str(base%d.GB).zfill(9) if base else '0'}' && exit 0
         test ! -e /etc/cdt-node.json || exit 1
     fi
     sleep 12
@@ -1126,8 +1126,10 @@ def make_app(root,auth,pin):
         totals=db.execute(f"""SELECT count(*),coalesce(sum(seen>?),0),coalesce(sum(phase='live'),0),
               coalesce(sum(phase='waiting' AND seen>? AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000{ready}),0),
               coalesce(sum(CASE WHEN cycle=? THEN used ELSE 0 END),0)+
-              (SELECT coalesce(sum(used),0) FROM nodes WHERE archived_at IS NOT NULL AND cycle=?)
-              FROM nodes WHERE phase!='retired'""",(cutoff,cutoff,cycle,cycle,cycle)).fetchone()
+              (SELECT coalesce(sum(used),0) FROM nodes WHERE archived_at IS NOT NULL AND cycle=?)-
+              (SELECT coalesce(sum(b.base),0) FROM cloud_base b JOIN nodes n ON n.id=b.node
+               WHERE b.cycle=? AND n.cycle=b.cycle AND (n.phase!='retired' OR n.archived_at IS NOT NULL))
+              FROM nodes WHERE phase!='retired'""",(cutoff,cutoff,cycle,cycle,cycle,cycle)).fetchone()
         pool=db.execute(f"""SELECT joined,used,
               (phase IN ('live','waiting') AND seen>? AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000{ready}),
               (seen>?{ready}),guard195,synced_until FROM nodes WHERE phase!='retired'""",(cutoff,cycle,cutoff))
@@ -1212,20 +1214,31 @@ def make_app(root,auth,pin):
     db.execute("""INSERT OR IGNORE INTO cloud_probe
         SELECT n.id,n.token,c.uid,c.ecs FROM cloud_auto c JOIN nodes n ON n.id=c.node
         WHERE c.ecs!='' AND c.ip=n.ip AND n.joined>=c.born AND n.seen>0""")
+    db.execute("""CREATE TABLE IF NOT EXISTS cloud_base(
+        node INTEGER PRIMARY KEY, cycle TEXT, base INTEGER NOT NULL)""")
+    def spent(uid,cycle):
+        return db.execute('SELECT coalesce(sum(used),0) FROM cloud_usage WHERE uid=? AND cycle=?',(uid,cycle)).fetchone()[0]
     def account_usage(node,key,cycle,used):
         db.execute("""INSERT INTO cloud_usage(cycle,uid,ecs,used)
-            SELECT ?,uid,ecs,? FROM cloud_probe WHERE node=? AND digest=?
+            SELECT ?,uid,ecs,max(0,?-coalesce(b.base,0)) FROM cloud_probe p
+            LEFT JOIN cloud_base b ON b.node=p.node AND b.cycle=? WHERE p.node=? AND digest=?
             ON CONFLICT(cycle,uid,ecs) DO UPDATE SET used=excluded.used
-            WHERE excluded.used>cloud_usage.used""",(cycle,used,node,key))
+            WHERE excluded.used>cloud_usage.used""",(cycle,used,cycle,node,key))
     for entry in db.execute("""SELECT n.id,n.token,n.cycle,n.used FROM nodes n JOIN cloud_probe p
             ON n.id=p.node AND n.token=p.digest WHERE n.seen>0""").fetchall():
         account_usage(*entry)
     defaults=dict(create=False,timer=False,traffic=False,hours=24,delay=30,daily=5)
     db.execute('CREATE TABLE IF NOT EXISTS cloud_health(uid TEXT PRIMARY KEY,state TEXT)')
     db.execute('CREATE INDEX IF NOT EXISTS cloud_month ON cloud_jobs(uid,created)')
-    def monthly(uid,now):
-        first=int(dt.datetime.fromtimestamp(now,d.TZ).replace(day=1,hour=0,minute=0,second=0,microsecond=0).timestamp())
-        return bool(db.execute("SELECT 1 FROM cloud_jobs WHERE uid=? AND created>=? AND action IN ('RunInstances','AutoCreate') LIMIT 1",(uid,first)).fetchone())
+    def occupied(uid,now):
+        if uid in bindings or uid in submitting:return True
+        last=db.execute("""SELECT action FROM cloud_jobs WHERE uid=? AND created>? AND
+            (action IN ('AutoCreate','RunInstances','AutoRelease') OR
+             (action='dispose' AND result LIKE '%已核实完成')) ORDER BY rowid DESC LIMIT 1""",
+            (uid,now-900)).fetchone()
+        return last and last[0] in ('AutoCreate','RunInstances')
+    def unavailable(uid,now):
+        return occupied(uid,now) or spent(uid,d.month(now))>=d.threshold(get(7,d.DEFAULT_POLICY),now)*d.GB
     async def health(uid,ak,secret):
         try:
             states=await asyncio.wait_for(aliyun_inventory(ak,secret,(uid,'health',None)),12)
@@ -1343,7 +1356,7 @@ def make_app(root,auth,pin):
                 _,params=cloud_plan({},image)
                 for r in db.execute("SELECT * FROM aliyun_accounts LEFT JOIN cloud_auto USING(uid) WHERE coalesce(ticket,'')='' ORDER BY uid").fetchall():
                     uid=r['uid']
-                    if monthly(uid,now):continue
+                    if unavailable(uid,now):continue
                     try:
                         creds=reseller.credentials(cloud_key,token=r['encrypted'])
                         account,rows=await asyncio.wait_for(aliyun_inventory(*creds),45)
@@ -1356,7 +1369,7 @@ def make_app(root,auth,pin):
                     if not shortage(time.time()) or get(32,defaults)!=c or get(31,'')!=image:break
                     ticket=secrets.token_hex(16)
                     now=int(time.time())
-                    if monthly(uid,now) or not db.execute('SELECT 1 FROM aliyun_accounts WHERE uid=? AND encrypted=?',(uid,r['encrypted'])).fetchone():continue
+                    if unavailable(uid,now) or not db.execute('SELECT 1 FROM aliyun_accounts WHERE uid=? AND encrypted=?',(uid,r['encrypted'])).fetchone():continue
                     db.execute("INSERT OR REPLACE INTO cloud_auto(uid,ticket,born,note) VALUES(?,?,?,'正在部署')",(uid,ticket,now))
                     db.execute("INSERT INTO cloud_jobs VALUES(?,?,?,?,?)",(ticket,uid,'AutoCreate',now,'待核对'))
                     bindings[uid]=asyncio.create_task(bind_job(uid,r['encrypted'],'香港',ticket,dict(params,DryRun='false',ClientToken=ticket,_rules=get(33,[])),True,True))
@@ -1394,10 +1407,13 @@ def make_app(root,auth,pin):
                     progress('IP 已登记，跳过安装，请核对心跳')
                     return
                 invite=secrets.token_hex(32)
-                grant=dict(ip=ip,node=None,expires=time.time()+900,uid=uid,ecs=instance)
+                cycle=d.month(time.time())
+                base=spent(uid,cycle)
+                if base>=195*d.GB:raise web.HTTPConflict(text='账号本月已达 195 GB')
+                grant=dict(ip=ip,node=None,expires=time.time()+900,uid=uid,ecs=instance,base=base,cycle=cycle)
                 enrollments[invite]=grant
                 try:
-                    script=probe_userdata(auth['host'],pin,invite)
+                    script=probe_userdata(auth['host'],pin,invite,base)
                     op=(uid,'assist',(instance,ip,script,progress))
                     await asyncio.wait_for(aliyun_inventory(ak,secret,op),855)
                     progress('等待探针注册及心跳')
@@ -1521,7 +1537,7 @@ def make_app(root,auth,pin):
             policy=get(32,defaults)
             if not policy.get('monthly'):policy['create']=False
             health_map=dict(db.execute('SELECT uid,state FROM cloud_health'))
-            used_uids={a['uid'] for a in accounts if monthly(a['uid'],time.time())}
+            used_uids={a['uid'] for a in accounts if occupied(a['uid'],time.time()) or (a['usage'] or 0)>=195*d.GB}
             autos={}
             for item in db.execute('SELECT * FROM cloud_auto'):
                 due=auto_due(item,policy) if item['ticket'] else 0
@@ -1689,7 +1705,17 @@ def make_app(root,auth,pin):
                             raise web.HTTPConflict(text='全局镜像已更新，请重新预检')
                         if public and form.get('network')!='yes':
                             raise web.HTTPBadRequest(text='请重新预检并确认公网资源费用')
-                        if monthly(uid,now):raise web.HTTPConflict(text='该账号本月已提交创建，请下月再试')
+                        if occupied(uid,now):raise web.HTTPConflict(text='账号正在创建或等待云端同步')
+                        submitting.add(uid)
+                        try:
+                            account,instances=await asyncio.wait_for(aliyun_inventory(ak,secret),45)
+                        except Exception:raise web.HTTPConflict(text='实例核对失败，未提交创建') from None
+                        finally:submitting.discard(uid)
+                        now=int(time.time())
+                        if account!=uid or instances or occupied(uid,now):
+                            raise web.HTTPConflict(text='账号已有香港实例或任务，请先核对')
+                        if spent(uid,d.month(now))>=195*d.GB:
+                            raise web.HTTPConflict(text='账号本月已达 195 GB')
                         db.execute('INSERT INTO cloud_jobs VALUES(?,?,?,?,?)',(ticket,uid,op,now,'待核对 · 请勿重复提交'))
                     else:
                         op,params=cloud_plan(form,get(31,''))
@@ -2045,12 +2071,14 @@ def make_app(root,auth,pin):
                 return web.json_response(dict(ip=ip,policy=policy,offline_minutes=get(8,30),shutdown_minutes=get(5,30)))
             enrollment=enrollments.get(invite)
             if enrollment:
-                if enrollment['node'] or enrollment['ip']!=ip or enrollment['expires']<=now or used or not modern:
+                if enrollment['node'] or enrollment['ip']!=ip or enrollment['expires']<=now or not modern:
+                    raise web.HTTPForbidden()
+                if cycle!=enrollment['cycle'] or used!=enrollment['base'] or used!=spent(enrollment['uid'],cycle):
                     raise web.HTTPForbidden()
             elif not hmac.compare_digest(invite.encode(),get(1,'').encode()):raise web.HTTPForbidden()
             if db.execute('SELECT 1 FROM relinks WHERE expires>? AND cycle=? AND ? IN (ip,old)',(now,cycle,ip)).fetchone():
                 raise web.HTTPConflict(text='等待原节点重新关联，请使用专属命令')
-            if used>=limit*d.GB:raise web.HTTPBadRequest()
+            if used>=(195 if enrollment else limit)*d.GB:raise web.HTTPBadRequest()
             if not get(2,None):raise web.HTTPConflict(text='请先配置 DNSPod')
             if db.execute("SELECT 1 FROM nodes WHERE old_ip=?",(ip,)).fetchone():raise web.HTTPConflict()
             prior=db.execute("SELECT * FROM nodes WHERE ip=? AND phase!='retired'",(ip,)).fetchone()
@@ -2062,6 +2090,7 @@ def make_app(root,auth,pin):
                 if prior:db.execute("UPDATE nodes SET phase='retired' WHERE id=?",(prior['id'],))
                 created=db.execute('INSERT INTO nodes(ip,token,used,cycle,joined) VALUES (?,?,?,?,?)',(ip,key,used,cycle,now)).lastrowid
                 if enrollment:
+                    db.execute("INSERT OR REPLACE INTO cloud_base VALUES(?,?,?)",(created,cycle,used))
                     db.execute("INSERT OR REPLACE INTO cloud_probe VALUES(?,?,?,?)",
                                (created,key,enrollment['uid'],enrollment['ecs']))
                 if ip in dates:

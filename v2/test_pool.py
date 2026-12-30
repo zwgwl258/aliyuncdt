@@ -1050,7 +1050,7 @@ async def relink_test(root):
                     assert (await cloud(action='execute',ticket=stale,uid='123',confirm='yes')).status==409
                     submit=dict(action='execute',uid='123',ticket=ticket)
                     assert (await cloud(**submit)).status==409
-                    api.return_value={'InstanceIdSets':{'InstanceIdSet':['i-test']}}
+                    api.side_effect=[('123',[]),{'InstanceIdSets':{'InstanceIdSet':['i-test']}},{}]
                     assert (await cloud(**submit,confirm='yes')).status==303
                     assert api.call_args.args[2][2]['DryRun']=='false'
                     assert (await cloud(**submit,confirm='yes')).status==409
@@ -1058,24 +1058,32 @@ async def relink_test(root):
                     extra=re.search('name="ticket" value="([a-f0-9]+)"',again)[1]
                     assert (await cloud(action='execute',uid='123',ticket=extra,confirm='yes')).status==409
                     db.execute('UPDATE cloud_jobs SET created=0')
-                with patch.object(hub,'aliyun_inventory',side_effect=[{},dict(InstanceIdSets=dict(InstanceIdSet=['i-test'])),'1.0.0.1']):
+                with patch.object(hub,'aliyun_inventory',side_effect=[{},('123',[]),dict(InstanceIdSets=dict(InstanceIdSet=['i-test'])),'1.0.0.1']):
                     page=await (await cloud(action='launch',uid='123',image='m-test',vsw='vsw-test',sg='sg-test',public='yes')).text()
                     assert 'name="network"' in page
                     ticket=re.search('name="ticket" value="([a-f0-9]+)"',page)[1]
                     assert (await cloud(action='execute',uid='123',ticket=ticket,confirm='yes',network='yes')).status==303
                     for _ in range(10):await asyncio.sleep(0)
                     assert '绑定已核实' in db.execute('SELECT result FROM cloud_jobs WHERE ticket=?',(ticket,)).fetchone()[0]
-                db.execute('UPDATE cloud_jobs SET created=0')
+                db.execute("INSERT INTO cloud_jobs VALUES('release-ok','123','dispose',?,'已核实完成')",(int(time.time()),))
+                for amount,inventory in [(195,[]),(120,[['i-stopped','—','Stopped']])]:
+                    db.execute("INSERT OR REPLACE INTO cloud_usage VALUES(?,?,?,?)",(d.month(time.time()),'123','i-prior',amount*d.GB))
+                    with patch.object(hub,'aliyun_inventory',side_effect=[{},('123',inventory)]) as check:
+                        page=await (await cloud(**opts)).text()
+                        trial=re.search('name="ticket" value="([a-f0-9]+)"',page)[1]
+                        assert (await cloud(action='execute',uid='123',ticket=trial,confirm='yes')).status==409
+                        assert check.await_count==2
+                db.execute("INSERT OR REPLACE INTO cloud_usage VALUES(?,?,?,?)",(d.month(time.time()),'123','i-prior',120*d.GB))
                 import base64
-                with patch.object(hub,'aliyun_inventory',side_effect=[dict(deferred=True),dict(InstanceIdSets=dict(InstanceIdSet=['i-test'])),'9.9.9.9',None]) as api:
+                with patch.object(hub,'aliyun_inventory',side_effect=[dict(deferred=True),('123',[]),dict(InstanceIdSets=dict(InstanceIdSet=['i-test'])),'9.9.9.9',None]) as api:
                     preview=await (await cloud(action='launch',uid='123',image='m-test',public='yes',probe='yes')).text()
                     assert '网络待创建' in preview
                     ticket=re.search('name="ticket" value="([a-f0-9]+)"',preview)[1]
                     assert (await cloud(action='execute',uid='123',ticket=ticket,confirm='yes',network='yes')).status==303
                     for _ in range(20):await asyncio.sleep(0)
-                    script=base64.b64decode(api.await_args_list[3].args[2][2][2]).decode()
-                    invite=re.search('([a-f0-9]{64}) 0',script)[1]
-                    payload=dict(token='c'*64,guard195=True,used=0,invite=invite)
+                    script=base64.b64decode(api.await_args_list[4].args[2][2][2]).decode()
+                    invite=re.search(r'([a-f0-9]{64}) 120[.]000000000',script)[1]
+                    payload=dict(token='c'*64,guard195=True,used=120*d.GB,invite=invite)
                     async def register():
                         return (await client.post('/api/join',headers=h,json=payload)).status
                     assert await register()==403
@@ -1085,13 +1093,13 @@ async def relink_test(root):
                     await asyncio.sleep(5.2)
                     assert '探针已上线' in db.execute('SELECT result FROM cloud_jobs WHERE ticket=?',(ticket,)).fetchone()[0]
                     with patch.object(hub,'ipv4',return_value='9.9.9.9'):
-                        for amount in (8,8,5):
+                        for amount in (128,128,125):
                             payload['used']=amount*d.GB
                             assert (await client.post('/api/beat',headers=h,json=payload)).status==200
-                    assert db.execute("SELECT used FROM cloud_usage WHERE uid='123'").fetchone()[0]==8*d.GB
+                    assert db.execute("SELECT used FROM cloud_usage WHERE uid='123' AND ecs='i-test'").fetchone()[0]==8*d.GB
                     db.execute("DELETE FROM nodes WHERE ip='9.9.9.9'")
                     account_page=await (await client.get('/?view=aliyun',headers=login)).text()
-                    assert '8.00 GB' in account_page and '192.00 GB' in account_page
+                    assert '128.00 GB' in account_page and '72.00 GB' in account_page
                 assert 'm-test' in await (await client.get('/?view=aliyun',headers=login)).text()
                 assert (await cloud(action='remove',uid='123',confirm='yes')).status==303
                 assert not db.execute("SELECT 1 FROM aliyun_cdt WHERE uid='123'").fetchone()

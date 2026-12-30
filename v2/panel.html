@@ -368,7 +368,7 @@
 <div class="line toolbar"><div id="cloudTabs" class="tools"><button data-tab="accounts">账号与实例</button><button data-tab="jobs">部署记录 · {{jobs|length}}</button></div>
 <div class="tools"><input id="cloudSearch" type="search" aria-label="搜索当前列表"><a href="/?view=aliyun" id="cloudRefresh">刷新</a></div></div>
 <div class="scroll" tabindex="0" aria-label="阿里云列表，可横向滚动">
-<table data-list="accounts"><thead><tr><th>账号 / UID</th><th>实例 / 状态</th><th>公网 IPv4</th><th>计划释放</th><th>本月用量</th><th>估算剩余</th><th title="同步时查询 CDT 产品实例">CDT 状态</th><th>本月创建</th><th title="北京时间">上次同步</th><th>操作</th></tr></thead><tbody>
+<table data-list="accounts"><thead><tr><th>账号 / UID</th><th>实例 / 状态</th><th>公网 IPv4</th><th>计划释放</th><th>本月用量</th><th>估算剩余</th><th title="同步时查询 CDT 产品实例">CDT 状态</th><th>创建资格</th><th title="北京时间">上次同步</th><th>操作</th></tr></thead><tbody>
 {% for a in accounts %}<tr data-uid="{{a.uid}}"><td><b>{{a.label}}</b><small>{{a.uid}}</small>{% set auto=autos.get(a.uid,{}) %}
 <small>{{auto.note}}</small>{% if auto.due %}<time data-release="{{auto.due}}">{{auto.due}}</time>{% endif %}</td>
 <td>{% for r in a.rows %}<div class="slot" title="{{r[3]}}"><span class="pill {{'green' if r[2]=='Running' else 'muted' if r[2]=='Stopped' else 'orange'}}">{{{'Running':'运行中','Stopped':'已停止','Starting':'启动中','Stopping':'停止中'}.get(r[2],r[2])}}</span><small title="{{r[0]}}">{{r[0]}}</small></div>{% else %}<span class="pill muted">未创建</span>{% endfor %}</td>
@@ -377,7 +377,7 @@
 <td>{{'%.2f GB'|format(a.usage/1e9) if a.usage is not none else '—'}}</td>
 <td>{% if a.usage is not none %}{% set left=[0,200-a.usage/1e9]|max %}<b class="pill {{'orange' if left<10 else 'green'}}">{{'%.2f GB'|format(left)}}</b>{% else %}—{% endif %}</td>
 {% set state=health_map.get(a.uid,'待同步') %}<td><span class="pill {{'green' if state=='正常' else 'red' if state in ('已受限','已停服') else 'orange'}}" title="CDT 产品状态，不代表 EIP 已升级">{{state}}</span></td>
-<td>{% if a.uid in used_uids %}<span class="pill muted">已提交</span>{% elif a.rows or auto.ticket %}已有任务{% else %}未创建{% endif %}</td>
+<td>{% if (a.usage or 0)>=195000000000 %}<span class="pill red">流量耗尽</span>{% elif a.rows %}<span class="pill muted">实例占用</span>{% elif auto.ticket or a.uid in used_uids %}<span class="pill orange">任务待核对</span>{% else %}<span class="pill green">可创建</span>{% endif %}</td>
 <td>{{a.stamp[:10]}}<small>{{a.stamp[11:]}}</small></td>
 <td><form method="post" action="/aliyun">
 <input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><input type="hidden" name="action">
@@ -408,7 +408,7 @@
 <input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><input type="hidden" name="action" value="{{op}}">
 <input type="hidden" name="instance" value="{{r[0]}}"><input type="hidden" name="ip" value="{{r[1]}}"><input type="hidden" name="ticket" value="{{make_ticket()}}">
 <p>中国香港 · <b>{{r[0]}}</b> · {{r[1]}}</p>
-<p class="red">{{'先申请同带宽按流量 BGP EIP，切换会中断连接并可能产生费用。新绑定核实后释放旧地址。' if op=='swap' else '将停机并永久删除 ECS，随实例释放的云盘数据不可恢复，绑定的按量 EIP 也将释放。不会重置本月创建次数。'}}</p>
+<p class="red">{{'先申请同带宽按流量 BGP EIP，切换会中断连接并可能产生费用。新绑定核实后释放旧地址。' if op=='swap' else '将停机并永久删除 ECS，随实例释放的云盘数据不可恢复，绑定的按量 EIP 也将释放。保留账号本月已用流量。'}}</p>
 <label>输入实例 ID 确认<input name="verify" autocomplete="off" required></label>
 <label><input type="checkbox" required name="confirm" value="yes"> 已核实实例、备份和 DNS，不再使用旧地址</label>
 <button class="danger">{{'确认换 IP' if op=='swap' else '永久释放'}}</button></form></dialog>
@@ -430,7 +430,7 @@
 <label><input type="checkbox" name="confirm" value="yes"> 已核对端口及来源范围</label><button name="action" value="inbound">保存规则</button></form></dialog>
 <dialog id="cloudAuto"><div class="line"><h2>自动调度</h2><button type="button" data-dismiss class="alt">关闭</button></div>
 <form action="/aliyun" method="post"><input type="hidden" name="csrf" value="{{csrf}}">
-<p>缺口持续 2 分钟且没有候补时，从所有 CDT 产品状态正常且香港无实例的账号创建抢占实例，每次一台，间隔 10 分钟。可能产生费用，每个 UID 北京时间每自然月仅可正式提交一次，手动和自动共用，失败也占用。CDT 正常不代表 EIP 已升级。</p>
+<p>缺口持续 2 分钟且没有候补时，从所有 CDT 产品状态正常且香港无实例的账号创建抢占实例，每次一台，间隔 10 分钟。可能产生费用，每个 UID 同时仅限一台香港实例，释放后继承当月用量。自动创建须低于退解析线，手动创建须低于 195 GB。CDT 正常不代表 EIP 已升级。</p>
 {% for key,title,num,label,m in [('create','自动创建','daily','每日最多（台）',100),('timer','定时释放','hours','创建起（小时）',720),('traffic','流量保护关机后释放','delay','确认停机后（分钟）',1440)] %}
 <div class="fields"><label><input type="checkbox" style="display:inline;width:auto" name="{{key}}" value="yes" {{'checked' if apolicy[key]}}>{{title}}</label><label>{{label}}<input type="number" required name="{{num}}" min="1" max="{{m}}" value="{{apolicy[num]}}"></label></div>
 {% endfor %}
