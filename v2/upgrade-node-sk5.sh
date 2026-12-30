@@ -7,7 +7,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
     { echo '未更新：请在已接入的 Debian V2 节点以 root 执行'; exit 1; }
 
 same(){ [[ -f "$2" ]] && printf '%s  %s\n' "$1" "$2" | sha256sum -c --status; }
-probe_current(){ same a5807c442094d13046c707b11cdfba2e348f54a335226ca307858c438aa76e33 /usr/local/sbin/cdt-node; }
+probe_current(){ same 0ee102f91630dfb8e1229f5d7a0de50fe870767f67b03ed87242bd83cde724f4 /usr/local/sbin/cdt-node; }
 sk5_core_current(){
     [[ -x /opt/cdt-sk5/danted ]] &&
     same 3fff43a1e49b1aaeba25d27e13e850a6ca66b7102f4ba77824505f33ea4f85fa /opt/cdt-sk5/sync.py &&
@@ -21,8 +21,12 @@ sk5_current(){
     grep -qx 'hosts: dns files' /opt/cdt-sk5/nsswitch.conf 2>/dev/null
 }
 
-if probe_current && sk5_current; then
-    echo '已是当前版本：探针及 SK5 均未修改'
+swap_current(){
+    grep -q '^/cdtswap[[:space:]]' /proc/swaps && systemctl is-enabled --quiet cdtswap.swap
+}
+
+if probe_current && sk5_current && swap_current; then
+    echo '探针及 SK5 已是当前版本，Swap 已启用，未修改'
     exit
 fi
 
@@ -54,7 +58,13 @@ if (s.get('dns')!='候补' or s.get('month')!=month or s.get('start') is not Non
     raise SystemExit('跳过：不是本月在线候补节点，或已进入流量保护')
 PY
 }
-idle || exit 0
+need_probe=0
+need_sk5=0
+need_swap=0
+probe_current || need_probe=1
+sk5_current || need_sk5=1
+swap_current || need_swap=1
+if (( need_probe || need_sk5 )); then idle || exit 0; fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -64,17 +74,13 @@ get(){
     wget --timeout=15 --tries=2 -qO "$3" "$raw/$1/v2/$3" &&
         printf '%s  %s\n' "$2" "$3" | sha256sum -c -
 }
-need_probe=0
-need_sk5=0
-probe_current || need_probe=1
-sk5_current || need_sk5=1
-if (( need_probe )); then
-    get aaf4f30accc9eb285a3b3d0117d7ebf10681f97b 9276201d84b972d7953065cf7f9a72074a8b429a27fe1988bc23a19a681a0963 node.sh
+if (( need_probe || need_swap )); then
+    get c35b7ffa73642eb031183612c86ec023f7e97cdf 199f41545fcfd5e5d3eba074a0a9c22ab41a0405f0c3966f275d1c164eff59b8 node.sh
 fi
 if (( need_sk5 )); then
     get f98bc524ebc3e3450de3cc1e6126d9bd2567fb13 1e74818ca5dbc1eaa98ad70eaa36c2f4220e6b8174c44724d79a63c6072bfec2 sk5-debian.sh
 fi
-idle || exit 0
+if (( need_probe || need_sk5 )); then idle || exit 0; fi
 if (( need_probe )); then
     echo '[1/2] 更新已接入的节点探针'
     bash node.sh --upgrade </dev/null
@@ -94,5 +100,8 @@ if (( need_sk5 )); then
     sk5_current
 else
     echo '[2/2] SK5 已是当前版本，未修改'
+fi
+if (( need_swap && ! need_probe )); then
+    bash node.sh --swap-only </dev/null
 fi
 echo '完成：探针和 SK5 均为当前版本；节点身份和计量记录保留'
