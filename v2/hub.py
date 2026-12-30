@@ -1577,7 +1577,7 @@ def make_app(root,auth,pin):
                 sync_task=asyncio.create_task(sync_reseller(scheduled=True))
             await asyncio.sleep(1)
     def install_command(invite,base,preinstall=False):
-        url,digest=("https://raw.githubusercontent.com/zwgwl258/aliyuncdt/c4409e1bb430816b61dec8719cda66dc862608f0/v2/join-debian.sh","c4505ee59e0ab0a3512080224baba5c9c65b142fd14449d8758665195c11dc14") if preinstall else (NODE,DIGEST)
+        url,digest=("https://raw.githubusercontent.com/zwgwl258/aliyuncdt/1d55beba65fe9ec3ce467fb59cf4b673dd5cfba0/v2/join-debian.sh","d138e8d9f2fd1c1720cd92a9e097c163dae6e98c6a953b8d223e691faab2fb83") if preinstall else (NODE,DIGEST)
         return f"""(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" {NODE} && echo "{DIGEST}  $f" | sha256sum -c - && bash "$f") <<< '{auth["host"]} {pin} {invite} {base//d.GB}.{base%d.GB:09d}'"""
     async def home(req):
         sess=session(req)
