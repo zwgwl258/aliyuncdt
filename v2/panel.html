@@ -247,7 +247,7 @@
 #cloud.fleet .cloud-choice{width:108px;height:32px;padding:0 8px;border:1px solid #c5d5df;background:#f7fafb;border-radius:6px;font-size:13px;cursor:pointer}
 #cloud.fleet .cloud-choice:is(:hover,:focus){border-color:#087664;background:white}
 #cloud.fleet .cloud-choice option{background:white;color:#192f42}
-#cloud.fleet .cloud-choice option[value=cloudRemove]{color:#ad3340}
+#cloud.fleet .cloud-choice option[value^="dispose-"]{color:#ad3340}
 #cloud.fleet td dialog{white-space:normal;overflow-wrap:anywhere}
 #cloud.fleet td dialog form{display:grid;gap:12px}
 #cloud.fleet td dialog p{margin:0;padding:0}
@@ -389,6 +389,10 @@
 {% for r in a.rows if r[2]=='Running' and r[1] not in meters and r[1]!='—' %}
 <option value="assist-{{a.uid}}-{{loop.index}}">安装探针{% if a.rows|length>1 %} · {{r[1]}}{% endif %}</option>
 {% endfor %}
+{% for r in a.rows if r[1]!='—' and r[2] in ('Running','Stopped') %}
+{% if r[2]=='Running' %}<option value="swap-{{a.uid}}-{{loop.index}}">更换公网 IP{{' · '+r[1] if a.rows|length>1 else ''}}</option>{% endif %}
+<option value="dispose-{{a.uid}}-{{loop.index}}">释放实例及 EIP{{' · '+r[1] if a.rows|length>1 else ''}}</option>
+{% endfor %}
 <option value="cloudRemove">移除账号</option>
 </select></form>
 {% for r in a.rows if r[2]=='Running' and r[1] not in meters and r[1]!='—' %}
@@ -396,9 +400,22 @@
 <form method="post" action="/aliyun"><input type="hidden" name="uid" value="{{a.uid}}"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="instance" value="{{r[0]}}"><input type="hidden" name="ip" value="{{r[1]}}">
 <p>{{r[0]}} · {{r[1]}}</p><p class="note">使用云助手执行安装脚本，加入节点池并执行流量关机策略。不会重建实例或修改安全组。</p>
 <label><input required type="checkbox" name="confirm" value="yes"> 已核实目标实例，且无进行中的安装任务</label><button name="action" value="install">确认安装</button></form></dialog>{% endfor %}
+{% for r in a.rows if r[1]!='—' and r[2] in ('Running','Stopped') %}
+{% set idx=loop.index %}
+{% for op in (['swap','dispose'] if r[2]=='Running' else ['dispose']) %}
+<dialog id="{{op}}-{{a.uid}}-{{idx}}"><div class="line"><h2>{{'更换公网 IP' if op=='swap' else '释放实例及 EIP'}}</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small>
+<form method="post" action="/aliyun">
+<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><input type="hidden" name="action" value="{{op}}">
+<input type="hidden" name="instance" value="{{r[0]}}"><input type="hidden" name="ip" value="{{r[1]}}"><input type="hidden" name="ticket" value="{{make_ticket()}}">
+<p>中国香港 · <b>{{r[0]}}</b> · {{r[1]}}</p>
+<p class="red">{{'先申请同带宽按流量 BGP EIP，切换会中断连接并可能产生费用。新绑定核实后释放旧地址。' if op=='swap' else '将停机并永久删除 ECS，随实例释放的云盘数据不可恢复，绑定的按量 EIP 也将释放。不会重置本月创建次数。'}}</p>
+<label>输入实例 ID 确认<input name="verify" autocomplete="off" required></label>
+<label><input type="checkbox" required name="confirm" value="yes"> 已核实实例、备份和 DNS，不再使用旧地址</label>
+<button class="danger">{{'确认换 IP' if op=='swap' else '永久释放'}}</button></form></dialog>
+{% endfor %}{% endfor %}
 </td></tr>{% endfor %}</tbody></table>
 <table hidden data-list="jobs"><thead><tr><th>北京时间</th><th>账号 UID</th><th>操作</th><th>提交结果</th></tr></thead><tbody>
-{% for uid,op,stamp,result in jobs %}<tr><td>{{stamp}}</td><td>{{uid}}</td><td>{{{'InstallProbe':'安装探针','AutoRelease':'自动释放','ImportImage':'导入镜像','AutoCreate':'自动创建'}.get(op,'创建实例')}}</td><td class="result">{{result}}</td></tr>{% endfor %}
+{% for uid,op,stamp,result in jobs %}<tr><td>{{stamp}}</td><td>{{uid}}</td><td>{{{'swap':'更换公网 IP','dispose':'释放实例及 EIP','InstallProbe':'安装探针','AutoRelease':'自动释放','ImportImage':'导入镜像','AutoCreate':'自动创建'}.get(op,'创建实例')}}</td><td class="result">{{result}}</td></tr>{% endfor %}
 </tbody></table></div>
 <div id="cloudEmpty" hidden></div>
 <div class="line toolbar"><small id="cloudCount"></small><div class="tools"><button class="alt" id="cloudPrev">上一页</button><button class="alt" id="cloudNext">下一页</button></div></div>

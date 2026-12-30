@@ -864,7 +864,47 @@ async def network_test():
     assert steps.count('RunCommand')==1
     assert script.startswith('#!/bin/bash') and 'sha256sum -c' in script
 
+async def resource_test():
+    for op in ('swap','dispose','mismatch','rollback'):
+        machine=dict(InstanceId='i-demo',Status='Running',InstanceChargeType='PostPaid')
+        ips={'old':dict(AllocationId='old',InstanceId='i-demo',Status='InUse',ChargeType='PostPaid',ISP='BGP',
+                        InternetChargeType='PayByTraffic',Bandwidth='200',IpAddress='192.0.2.1')}
+        machine['EipAddress']=ips['old'].copy()
+        changed=[]
+        async def rpc(service,version,action,**kw):
+            key=kw.get('AllocationId')
+            if action=='DescribeInstances':return dict(Instances=dict(Instance=[machine] if machine else []),TotalCount=int(bool(machine)))
+            if action=='DescribeEipAddresses':return dict(EipAddresses=dict(EipAddress=[ips[key]] if key in ips else []))
+            if action=='AllocateEipAddress':
+                ips['new']=dict(AllocationId='new',InstanceId='',Status='Available',IpAddress='192.0.2.2')
+                return ips['new']
+            if action=='UnassociateEipAddress':
+                assert 'new' in ips
+                ips[key].update(Status='Available',InstanceId='')
+                machine['EipAddress']={}
+            elif action=='AssociateEipAddress':
+                if op=='rollback' and key=='new':raise RuntimeError('failed')
+                ips[key].update(Status='InUse',InstanceId='i-demo')
+                machine['EipAddress']=ips[key].copy()
+            elif action=='StopInstance':machine['Status']='Stopped'
+            elif action=='DeleteInstance':
+                assert machine['Status']=='Stopped' and kw['Force']=='false'
+                machine.clear()
+                ips['old'].update(Status='Available',InstanceId='')
+            elif action=='ReleaseEipAddress':
+                assert key=='old' and ips[key]['Status']=='Available' and (not machine or machine['EipAddress']['AllocationId']=='new')
+                del ips[key]
+            else:raise AssertionError(action)
+        try:
+            await hub.manual_resource(rpc,'dispose' if op=='dispose' else 'swap','i-demo','192.0.2.9' if op=='mismatch' else '192.0.2.1','demo',lambda msg:None,lambda *x:changed.append(x))
+        except hub.web.HTTPConflict:assert op=='mismatch'
+        except RuntimeError:assert op=='rollback'
+        if op=='swap':assert changed==[('new','192.0.2.2')] and 'old' not in ips
+        elif op=='dispose':assert not machine and not ips and changed==[(None,None)]
+        else:assert not changed and ips['old']['InstanceId']=='i-demo'
+
 async def eip_test():
+    await resource_test()
     await network_test()
     calls=[]
     async def rpc(service,version,action,**params):

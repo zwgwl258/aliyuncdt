@@ -819,6 +819,90 @@ def auto_due(r,c):
     if c.get('traffic') and r['stopped']:times.append(r['stopped']+60*c['delay'])
     return min(times,default=0)
 
+async def manual_resource(rpc,action,instance,old,ticket,log,changed):
+    async def call(name,**kw):
+        svc,ver=('vpc','2016-04-28') if 'Eip' in name else ('ecs','2014-05-26')
+        return await rpc(svc,ver,name,RegionId='cn-hongkong',**kw)
+    async def machine():
+        data=await call('DescribeInstances',InstanceIds=json.dumps([instance]))
+        rows=data['Instances']['Instance']
+        if int(data['TotalCount'])!=len(rows) or len(rows)>1 or (rows and rows[0]['InstanceId']!=instance):
+            raise web.HTTPConflict(text='实例归属不明确')
+        return rows[0] if rows else None
+    async def address(key):
+        rows=(await call('DescribeEipAddresses',AllocationId=key))['EipAddresses']['EipAddress']
+        if not rows:return None
+        if len(rows)!=1 or rows[0]['AllocationId']!=key:raise web.HTTPConflict(text='EIP 归属不明确')
+        return rows[0]
+    async def wait(read,ok):
+        for _ in range(36):
+            item=await read()
+            if ok(item):return item
+            await asyncio.sleep(5)
+        raise web.HTTPConflict(text='等待云端状态超时')
+    m=await machine()
+    if not m or m.get('InstanceChargeType')!='PostPaid' or m['Status'] not in ('Running','Stopped'):
+        raise web.HTTPConflict(text='仅支持运行中或已停止的按量实例')
+    link=m.get('EipAddress') or {}
+    key=link.get('AllocationId')
+    if not key or link.get('IpAddress')!=old:raise web.HTTPConflict(text='不是绑定的 EIP 或地址已变，请同步')
+    def bound(e):
+        return e and e['IpAddress']==old and e['Status']=='InUse' and e.get('InstanceId')==instance
+    prior=await address(key)
+    if not bound(prior) or prior.get('ChargeType')!='PostPaid':
+        raise web.HTTPConflict(text='仅支持当前实例独占的按量 EIP')
+    log('核实原地址 '+key)
+    async def free(k):
+        return await wait(lambda:address(k),lambda e:e and e['Status']=='Available' and not e.get('InstanceId'))
+    async def bind(k,suffix):
+        await call('AssociateEipAddress',InstanceId=instance,InstanceType='EcsInstance',AllocationId=k,ClientToken=ticket+suffix)
+        return await wait(lambda:address(k),lambda e:e and e['Status']=='InUse' and e.get('InstanceId')==instance)
+    if action=='swap':
+        if m['Status']!='Running' or prior.get('ISP')!='BGP' or prior.get('InternetChargeType')!='PayByTraffic':
+            raise web.HTTPConflict(text='换址仅支持运行中的普通 BGP 按流量 EIP')
+        log('申请同带宽 EIP')
+        new=(await call('AllocateEipAddress',InstanceChargeType='PostPaid',InternetChargeType='PayByTraffic',
+                        ISP='BGP',Bandwidth=prior['Bandwidth'],ClientToken=ticket+'-new'))['AllocationId']
+        log('新 EIP '+new)
+        fresh=await free(new)
+        if not bound(await address(key)):raise web.HTTPConflict(text='旧绑定变化，核对新 EIP')
+        log('切换绑定')
+        try:
+            await call('UnassociateEipAddress',AllocationId=key,InstanceId=instance,InstanceType='EcsInstance',ClientToken=ticket+'-detach')
+            await free(key)
+            result=await bind(new,'-bind')
+            if result['IpAddress']!=fresh['IpAddress']:raise web.HTTPConflict(text='新地址不匹配')
+            await wait(machine,lambda row:row and row.get('EipAddress',{}).get('AllocationId')==new)
+        except Exception:
+            log('绑定结果异常，核实回退条件')
+            a,b=await address(key),await address(new)
+            current=await machine()
+            if (a and b and current and a['Status']==b['Status']=='Available' and not a.get('InstanceId')
+                    and not b.get('InstanceId') and not current.get('EipAddress',{}).get('AllocationId')):
+                await bind(key,'-restore')
+                log('已回绑旧地址，请核对空闲新 EIP')
+            raise
+        changed(new,result['IpAddress'])
+        log('已绑定 '+result['IpAddress'])
+    else:
+        if m['Status']=='Running':
+            log('正常停机')
+            await call('StopInstance',InstanceId=instance,ForceStop='false')
+        stopped=await wait(machine,lambda item:item and item['Status']=='Stopped')
+        if stopped.get('EipAddress',{}).get('AllocationId')!=key or not bound(await address(key)):
+            raise web.HTTPConflict(text='停机后绑定发生变化')
+        log('释放实例')
+        await call('DeleteInstance',InstanceId=instance,Force='false')
+        await wait(machine,lambda item:item is None)
+        log('已确认实例释放')
+    idle=await free(key)
+    if idle['IpAddress']!=old:raise web.HTTPConflict(text='旧 EIP 信息变化')
+    log('释放旧 EIP')
+    await call('ReleaseEipAddress',AllocationId=key)
+    await wait(lambda:address(key),lambda e:e is None)
+    if action=='dispose':changed(None,None)
+    log('已核实完成')
+
 async def recycle(rpc,r,allowed):
     ecs,alloc=r['ecs'],r['alloc']
     async def call(action,**kw):
@@ -863,7 +947,7 @@ async def aliyun_inventory(ak,secret,operation=None):
                 'x-acs-date':dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
             names=';'.join(sorted(headers))
             fields=''.join(f'{k}:{headers[k]}\n' for k in sorted(headers))
-            method='POST' if action in ('RunCommand','AuthorizeSecurityGroup','StopInstance','DeleteInstance','ReleaseEipAddress','RunInstances','AllocateEipAddress','AssociateEipAddress','CreateVpc','CreateVSwitch','CreateSecurityGroup') else 'GET'
+            method='POST' if action in ('UnassociateEipAddress','RunCommand','AuthorizeSecurityGroup','StopInstance','DeleteInstance','ReleaseEipAddress','RunInstances','AllocateEipAddress','AssociateEipAddress','CreateVpc','CreateVSwitch','CreateSecurityGroup') else 'GET'
             canonical='\n'.join([method,'/',query,fields,names,sha(body)])
             msg='ACS3-HMAC-SHA256\n'+sha(canonical)
             sig=hmac.new(secret.encode(),msg.encode(),hashlib.sha256).hexdigest()
@@ -899,6 +983,7 @@ async def aliyun_inventory(ak,secret,operation=None):
                     except web.HTTPException as exc:report[name+'_error']=exc.text
                     except Exception as exc:report[name+'_error']=type(exc).__name__
                 return report
+            if action=='resource':return await manual_resource(rpc,*params)
             if action=='assist':return await install_assist(rpc,*params)
             if action=='cleanup':return await recycle(rpc,*params)
             if action=='attach':
@@ -1139,6 +1224,49 @@ def make_app(root,auth,pin):
         if db.execute("SELECT 1 FROM nodes WHERE phase IN ('adding','removing') OR (phase='live' AND failures>0)").fetchone():return False
         return any(not g.get('paused') and len(d.pool(db,g['sub']))<g['limit'] and
             not d.candidates(db,now,d.month(now),bool(get(3,{}).get('enabled')),1,g['sub']) for g in d.groups(cfg))
+    async def resource_job(uid,encrypted,action,instance,ip,ticket):
+        history=[instance,ip]
+        def log(msg):
+            history.append(msg)
+            db.execute("UPDATE cloud_jobs SET result=? WHERE ticket=?",(' · '.join(history),ticket))
+        node=None
+        def changed(key,new):
+            if new:
+                db.execute("UPDATE cloud_auto SET alloc=?,ip=? WHERE uid=? AND ecs=? AND ip=?",(key,new,uid,instance,ip))
+            else:
+                db.execute("UPDATE cloud_auto SET ticket='',enabled=0,note='已手动释放' WHERE uid=? AND ecs=? AND ip=?",(uid,instance,ip))
+                if node:db.execute("UPDATE nodes SET phase='retired' WHERE id=? AND ip=? AND phase='waiting'",(node,ip))
+            rows=json.loads(db.execute('SELECT inventory FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone()[0])
+            if new:
+                for row in rows:
+                    if row[0]==instance:row[1]=new
+            else:rows=[row for row in rows if row[0]!=instance]
+            db.execute('UPDATE aliyun_accounts SET inventory=? WHERE uid=?',(json.dumps(rows),uid))
+        try:
+            async with gate:
+                cfg=get(2,{})
+                for group in d.groups(cfg):
+                    records=await asyncio.to_thread(d.snapshot,group)
+                    if any(x['Value']==ip for x in records.values()):raise web.HTTPConflict(text='请先退出解析')
+                rows=db.execute("SELECT * FROM nodes WHERE phase!='retired' AND (ip=? OR old_ip=?)",(ip,ip)).fetchall()
+                if rows:
+                    r=rows[0]
+                    if (len(rows)!=1 or r['phase']!='waiting' or r['old_ip'] or r['rid'] or r['alias_id'] or r['failures']
+                        or r['ny_until']>time.time() or r['cloud_drain'] or r['ny']=='running'):
+                        raise web.HTTPConflict(text='请先退解析、停 NY 并等待其他任务结束')
+                    node=r['id']
+                    db.execute('UPDATE nodes SET cloud_drain=1 WHERE id=?',(node,))
+            creds=reseller.credentials(cloud_key,token=encrypted)
+            op=(uid,'resource',(action,instance,ip,ticket,log,changed))
+            await asyncio.wait_for(aliyun_inventory(*creds,op),960)
+        except web.HTTPException as exc:log(exc.text+' · 请核对云端')
+        except asyncio.CancelledError:
+            log('任务中断，请核对 ECS 和 EIP')
+            raise
+        except Exception as exc:log(type(exc).__name__+' · 结果未确认，核对 ECS 和 EIP，勿重复提交')
+        finally:
+            if node:db.execute('UPDATE nodes SET cloud_drain=0 WHERE id=?',(node,))
+            bindings.pop(uid,None)
     async def inspect_auto(r,c,ak,secret):
         uid=r['uid']
         now=int(time.time())
@@ -1179,8 +1307,10 @@ def make_app(root,auth,pin):
                 c=get(32,defaults)
                 for r in db.execute("SELECT * FROM cloud_auto JOIN aliyun_accounts USING(uid) WHERE ticket!='' AND node IS NOT NULL").fetchall():
                     if r['uid'] in bindings or not (c['timer'] or c['traffic'] or db.execute('SELECT 1 FROM nodes WHERE id=? AND cloud_drain=1',(r['node'],)).fetchone()):continue
+                    submitting.add(r['uid'])
                     try:await inspect_auto(r,c,*reseller.credentials(cloud_key,token=r['encrypted']))
                     except Exception as exc:db.execute('UPDATE cloud_auto SET note=? WHERE uid=?',('请核对资源 · '+type(exc).__name__,r['uid']))
+                    finally:submitting.discard(r['uid'])
                 now=int(time.time())
                 if get(32,defaults)!=c or not c.get('monthly') or not c['create'] or not shortage(now):
                     since=0
@@ -1373,7 +1503,7 @@ def make_app(root,auth,pin):
             for item in db.execute('SELECT * FROM cloud_auto'):
                 due=auto_due(item,policy) if item['ticket'] else 0
                 autos[item['uid']]=dict(item,due=dt.datetime.fromtimestamp(due,d.TZ).isoformat() if due else '')
-            return html(view=view,csrf=sess[1],inbound=get(33,[]),apolicy=policy,health_map=health_map,used_uids=used_uids,autos=autos,meters=meters,allrows=allrows,accounts=accounts,shared_image=get(31,''),jobs=db.execute(
+            return html(view=view,csrf=sess[1],make_ticket=lambda:secrets.token_hex(16),inbound=get(33,[]),apolicy=policy,health_map=health_map,used_uids=used_uids,autos=autos,meters=meters,allrows=allrows,accounts=accounts,shared_image=get(31,''),jobs=db.execute(
                 "SELECT uid,action,datetime(created,'unixepoch','+8 hours'),result FROM cloud_jobs ORDER BY rowid DESC LIMIT 20").fetchall())
         if view=='reseller':
             saved=get(10,None)
@@ -1445,6 +1575,21 @@ def make_app(root,auth,pin):
                 if rules and form.get('confirm')!='yes':raise web.HTTPBadRequest(text='请确认入站范围')
                 put(33,rules)
                 raise web.HTTPSeeOther('/?view=aliyun')
+            if action in ('swap','dispose'):
+                if uid in bindings or uid in submitting:raise web.HTTPConflict(text='账号已有任务')
+                item=db.execute('SELECT encrypted,inventory FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone()
+                instance,ip=form.get('instance',''),form.get('ip','')
+                if not item or form.get('confirm')!='yes' or form.get('verify','').strip()!=instance:raise web.HTTPBadRequest(text='请核对实例 ID')
+                matches=[r for r in json.loads(item['inventory']) if r[0]==instance and r[1]==ip]
+                if len(matches)!=1 or ip=='—':raise web.HTTPConflict(text='实例信息已变，请同步')
+                entry=managed(uid)
+                if entry and entry['ticket'] and entry['deleting']:raise web.HTTPConflict(text='实例正在释放')
+                ticket=form.get('ticket','')
+                if not re.fullmatch('[0-9a-f]{32}',ticket):raise web.HTTPBadRequest()
+                if not db.execute('INSERT OR IGNORE INTO cloud_jobs VALUES(?,?,?,?,?)',(ticket,uid,action,int(time.time()),instance+' · 核对中')).rowcount:
+                    raise web.HTTPConflict(text='请勿重复提交')
+                bindings[uid]=asyncio.create_task(resource_job(uid,item['encrypted'],action,instance,ip,ticket))
+                raise web.HTTPSeeOther('/?view=aliyun#jobs')
             if action=='install':
                 if not get(2,None):raise web.HTTPConflict(text='请先配置 DNSPod')
                 if uid in bindings or uid in submitting:raise web.HTTPConflict(text='账号已有任务，请稍后核对')
@@ -1578,7 +1723,7 @@ def make_app(root,auth,pin):
                 if not db.execute('INSERT OR IGNORE INTO aliyun_accounts VALUES(?,?,?,?,?)',
                         (account,label,encrypted,json.dumps(rows),stamp)).rowcount:
                     raise web.HTTPConflict(text='该账号已接入，请勿重复添加')
-            elif account!=uid or not db.execute('UPDATE aliyun_accounts SET inventory=?,stamp=? WHERE uid=? AND encrypted=?',
+            elif uid in bindings or account!=uid or not db.execute('UPDATE aliyun_accounts SET inventory=?,stamp=? WHERE uid=? AND encrypted=?',
                     (json.dumps(rows),stamp,uid,row[0])).rowcount:raise web.HTTPConflict()
             db.execute('INSERT OR REPLACE INTO cloud_health VALUES(?,?)',(account,state))
             raise web.HTTPSeeOther('/?view=aliyun')
