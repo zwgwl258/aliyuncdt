@@ -1105,7 +1105,8 @@ async def relink_test(root):
                     again=await (await cloud(**opts)).text()
                     extra=re.search('name="ticket" value="([a-f0-9]+)"',again)[1]
                     assert (await cloud(action='execute',uid='123',ticket=extra,confirm='yes')).status==409
-                    db.execute('UPDATE cloud_jobs SET created=0')
+                    api.side_effect=[('123',[['i-test','—','Running','small']]),[]]
+                    assert (await cloud(action='sync',uid='123')).status==303
                 with patch.object(hub,'aliyun_inventory',side_effect=[{},('123',[]),dict(InstanceIdSets=dict(InstanceIdSet=['i-test'])),'1.0.0.1']):
                     page=await (await cloud(action='launch',uid='123',image='m-test',vsw='vsw-test',sg='sg-test',public='yes')).text()
                     assert 'name="network"' in page
@@ -1113,6 +1114,8 @@ async def relink_test(root):
                     assert (await cloud(action='execute',uid='123',ticket=ticket,confirm='yes',network='yes')).status==303
                     for _ in range(10):await asyncio.sleep(0)
                     assert '绑定已核实' in db.execute('SELECT result FROM cloud_jobs WHERE ticket=?',(ticket,)).fetchone()[0]
+                with patch.object(hub,'aliyun_inventory',side_effect=[('123',[['i-test',ip,'Running','small']]),[]]):
+                    assert (await cloud(action='sync',uid='123')).status==303
                 db.execute("INSERT INTO cloud_jobs VALUES('release-ok','123','dispose',?,'已核实完成')",(int(time.time()),))
                 for amount,inventory in [(195,[]),(120,[['i-stopped','—','Stopped']])]:
                     db.execute("INSERT OR REPLACE INTO cloud_usage VALUES(?,?,?,?)",(d.month(time.time()),'123','i-prior',amount*d.GB))
@@ -1168,6 +1171,68 @@ async def relink_test(root):
             assert tuple(db.execute('SELECT id,ip,used,joined FROM nodes').fetchone())==(47,ip,180210000000,now-600)
             assert hub.link_inventory(db,snap['rows'],now)['matched']==1
             db.close()
+
+async def cloud_create_guard_test(root):
+    root.mkdir()
+    auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
+    headers={'Host':'1.1.1.1:8787','Origin':'https://1.1.1.1:8787'}
+    with patch.object(hub,'ipv4',return_value='1.0.0.1'):
+        async with TestClient(TestServer(hub.make_app(root,auth,'a'*64))) as client:
+            res=await client.post('/login',headers=headers,data={'username':'admin','password':'testing'},allow_redirects=False)
+            login=dict(headers,Cookie='cdt='+res.cookies['cdt'].value)
+            async def page():
+                return await (await client.get('/?view=aliyun',headers=login)).text()
+            csrf=re.search('name="csrf" value="([0-9a-f]+)"',await page())[1]
+            async def cloud(action,**data):
+                return await client.post('/aliyun',headers=login,data=dict(csrf=csrf,uid='123',action=action,**data),allow_redirects=False)
+            async def sync(account='123',rows=()):
+                with patch.object(hub,'aliyun_inventory',side_effect=[(account,list(rows)),[]]):
+                    return await cloud('sync')
+            async def preview():
+                with patch.object(hub,'aliyun_inventory',return_value={}):
+                    form=await (await cloud('launch',vsw='vsw-test',sg='sg-test')).text()
+                    return re.search('name="ticket" value="([a-f0-9]+)"',form)[1]
+            assert (await cloud('add',label='test',ak='dummykey',secret='demoSecret')).status==303
+            assert (await cloud('save_image',image='m-test')).status==303
+            db=d.connect(root/'pool.sqlite')
+            try:
+                def state(ticket):
+                    return db.execute('SELECT state FROM cloud_create_guard WHERE ticket=?',(ticket,)).fetchone()[0]
+                now=int(time.time())
+                old='配置专用安全组入站 · 专用安全组规则不完整，请在云端核对 · 请核对资源'
+                db.execute("INSERT INTO cloud_jobs VALUES('old','123','RunInstances',?,?)",(now,old))
+                assert '任务待核对' in await page()
+                assert (await sync(account='456')).status==409
+                assert '任务待核对' in await page()
+                assert (await sync()).status==303
+                assert state('old')=='cleared' and '任务待核对' not in await page()
+
+                ticket=await preview()
+                with patch.object(hub,'aliyun_inventory',side_effect=[('123',[]),hub.web.HTTPConflict(text='pre-submit test')]):
+                    assert (await cloud('execute',ticket=ticket,confirm='yes')).status==303
+                assert state(ticket)=='prepared'
+                assert (await sync(rows=[['i-other','—','Running','small']])).status==303
+                assert state(ticket)=='prepared'
+                assert (await sync()).status==303 and state(ticket)=='cleared'
+
+                async def unknown(ak,secret,op=None):
+                    if not op:return '123',[]
+                    op[2]['_before_submit']()
+                    raise TimeoutError('lost create response')
+                ticket=await preview()
+                with patch.object(hub,'aliyun_inventory',side_effect=unknown):
+                    assert (await cloud('execute',ticket=ticket,confirm='yes')).status==303
+                assert state(ticket)=='sent'
+                db.execute('UPDATE cloud_jobs SET created=? WHERE ticket=?',(now-3600,ticket))
+                assert (await sync()).status==303 and state(ticket)=='sent'
+                assert '任务待核对' in await page()
+                retry=await preview()
+                with patch.object(hub,'aliyun_inventory') as api:
+                    assert (await cloud('execute',ticket=retry,confirm='yes')).status==409
+                    api.assert_not_called()
+            finally:db.close()
+    print('PASS: ECS empty sync clears proven pre-submit only; unknown after timeout stays locked')
+
 
 async def panel(root):
     auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
@@ -1646,12 +1711,17 @@ async def native_release_test():
         if action=='DescribeImages':return httpx.Response(200,json=dict(Images=dict(Image=[dict(ImageId='m-test',Status='Available',Size=2)])))
         assert action=='RunInstances',action
         query=parse_qs(urlsplit(url).query)
+        assert '_before_submit' not in query
+        assert markers==([2] if query['DryRun']==['false'] else [])
         calls.append(query)
         if query['DryRun']==['true']:return httpx.Response(400,json=dict(Code='DryRunOperation'))
         return httpx.Response(200,json=dict(InstanceIdSets=dict(InstanceIdSet=['i-test'])))
+    markers=[]
     with patch.object(httpx.AsyncClient,'request',fake):
-        await hub.aliyun_inventory('mock-key','mock-secret',('123','RunInstances',dict(params,DryRun='true')))
-        await hub.aliyun_inventory('mock-key','mock-secret',('123','RunInstances',dict(params,DryRun='false')))
+        def mark():markers.append(len(calls))
+        await hub.aliyun_inventory('mock-key','mock-secret',('123','RunInstances',dict(params,DryRun='true',_before_submit=mark)))
+        await hub.aliyun_inventory('mock-key','mock-secret',('123','RunInstances',dict(params,DryRun='false',_before_submit=mark)))
+    assert markers==[2]
     assert [c['DryRun'][0] for c in calls]==['true','true','false']
     assert all(c['AutoReleaseTime']==[utc] for c in calls)
     for kind,account,error in [
@@ -1691,5 +1761,6 @@ if __name__=='__main__':
         asyncio.run(change_test())
         asyncio.run(inventory_http())
         asyncio.run(relink_test(Path(tmp)/'relink'))
+        asyncio.run(cloud_create_guard_test(Path(tmp)/'cloud-create'))
         asyncio.run(sk5_api_follow(Path(tmp)/'sk5-api'))
         asyncio.run(panel(Path(tmp)))

@@ -488,7 +488,7 @@
 <td>{{'%.2f GB'|format(a.usage/1e9) if a.usage is not none else '—'}}</td>
 <td>{% if a.usage is not none %}{% set left=[0,200-a.usage/1e9]|max %}<b class="pill {{'orange' if left<10 else 'green'}}">{{'%.2f GB'|format(left)}}</b>{% else %}—{% endif %}</td>
 {% set state=health_map.get(a.uid,'待同步' if a.stamp else '待验证') %}<td><span class="pill {{'green' if state=='正常' else 'red' if state in ('已受限','已停服') else 'orange'}}" title="CDT 产品状态，不代表 EIP 已升级">{{state}}</span></td>
-<td>{% if (a.usage or 0)>=195000000000 %}<span class="pill red">流量耗尽</span>{% elif a.rows %}<span class="pill muted">实例占用</span>{% elif auto.ticket or a.uid in used_uids %}<span class="pill orange">任务待核对</span>{% else %}<span class="pill green">{{'可创建' if a.stamp else '创建前核实'}}</span>{% endif %}</td>
+<td>{% if (a.usage or 0)>=195000000000 %}<span class="pill red">流量耗尽</span>{% elif a.rows %}<span class="pill muted">实例占用</span>{% elif auto.ticket or a.uid in used_uids %}<span class="pill orange" title="点立即同步。确认未提交且云端无实例时解锁；如果创建结果不明，空列表也不会解锁。">任务待核对</span>{% else %}<span class="pill green">{{'可创建' if a.stamp else '创建前核实'}}</span>{% endif %}</td>
 <td>{{a.stamp[:10] or '—'}}<small>{{a.stamp[11:]}}</small></td>
 <td><form method="post" action="/aliyun">
 <input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><input type="hidden" name="action">

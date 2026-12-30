@@ -1069,6 +1069,7 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
                 params=params.copy()
                 if params.get('AutoReleaseTime'):validate_release_time(params['AutoReleaseTime'])
                 rules=params.pop('_rules',[])
+                before_submit=params.pop('_before_submit',None)
                 data=await rpc('ecs','2014-05-26','DescribeImages',RegionId=region,ImageId=params['ImageId'],ImageOwnerAlias='others',IsPublic='false')
                 images=data['Images']['Image']
                 if len(images)!=1 or images[0].get('ImageId')!=params['ImageId']:
@@ -1084,6 +1085,7 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
                     progress('创建前检查')
                     await rpc('ecs','2014-05-26',action,RegionId=region,**dict(params,DryRun='true',ClientToken=secrets.token_hex(16)))
                     progress('创建 ECS')
+                    if before_submit:before_submit()
             return await rpc('ecs','2014-05-26',action,RegionId=region,**params)
         rows=[]
         page=1
@@ -1415,6 +1417,7 @@ def make_app(root,auth,pin):
     db.execute("CREATE TABLE IF NOT EXISTS aliyun_accounts(uid TEXT PRIMARY KEY,label TEXT,encrypted TEXT,inventory TEXT,stamp TEXT)")
     cloud_key=root/'aliyun.key'
     db.execute("CREATE TABLE IF NOT EXISTS cloud_jobs(ticket TEXT PRIMARY KEY,uid TEXT,action TEXT,created INTEGER,result TEXT)")
+    db.execute("CREATE TABLE IF NOT EXISTS cloud_create_guard(ticket TEXT PRIMARY KEY,state TEXT NOT NULL,ecs TEXT DEFAULT '')")
     plans={}
     bindings={}
     submitting=set()
@@ -1445,13 +1448,64 @@ def make_app(root,auth,pin):
     defaults=dict(create=False,timer=False,traffic=False,hours=24,delay=30,daily=5)
     db.execute('CREATE TABLE IF NOT EXISTS cloud_health(uid TEXT PRIMARY KEY,state TEXT)')
     db.execute('CREATE INDEX IF NOT EXISTS cloud_month ON cloud_jobs(uid,created)')
+    def pending_create(uid,now):
+        tracked=db.execute("""SELECT j.ticket,g.state,g.ecs FROM cloud_create_guard g
+            JOIN cloud_jobs j USING(ticket) WHERE j.uid=? AND g.state!='cleared'
+            ORDER BY j.rowid DESC LIMIT 1""",(uid,)).fetchone()
+        if tracked:return tuple(tracked)
+        last=db.execute("""SELECT j.ticket,j.action,j.created,j.result,g.state FROM cloud_jobs j
+            LEFT JOIN cloud_create_guard g USING(ticket) WHERE j.uid=? AND
+            (j.action IN ('AutoCreate','RunInstances','AutoRelease') OR
+             (j.action='dispose' AND j.result LIKE '%已核实完成')) ORDER BY j.rowid DESC LIMIT 1""",(uid,)).fetchone()
+        if not last or last['state'] or last['action'] not in ('AutoCreate','RunInstances'):
+            return None
+        result=last['result']
+        # Older releases had no submission marker. Only recognize the old, pre-RunInstances ingress errors.
+        if (result.endswith(' · 专用安全组规则不完整，请在云端核对 · 请核对资源') or
+                re.search(r' · sg-[A-Za-z0-9-]+ 缺少入站：[^\n]+；未提交创建 ECS · 请核对资源$',result)):
+            return last['ticket'],'prepared',''
+        if re.search(r'(?:^| · )i-[A-Za-z0-9]+(?: · |$)',result):
+            return (last['ticket'],'legacy_accepted','') if now-last['created']<900 else None
+        return last['ticket'],'sent',''
+
     def occupied(uid,now):
-        if uid in bindings or uid in submitting:return True
-        last=db.execute("""SELECT action FROM cloud_jobs WHERE uid=? AND created>? AND
-            (action IN ('AutoCreate','RunInstances','AutoRelease') OR
-             (action='dispose' AND result LIKE '%已核实完成')) ORDER BY rowid DESC LIMIT 1""",
-            (uid,now-900)).fetchone()
-        return last and last[0] in ('AutoCreate','RunInstances')
+        return uid in bindings or uid in submitting or pending_create(uid,now) is not None
+
+    def reserve_create(ticket,uid,op,now,result):
+        db.execute('INSERT INTO cloud_jobs VALUES(?,?,?,?,?)',(ticket,uid,op,now,result))
+        db.execute("INSERT INTO cloud_create_guard(ticket,state) VALUES(?,'prepared')",(ticket,))
+
+    def create_payload(params,ticket):
+        def before_submit():
+            # Flush the marker before sending even if the host loses power during the request.
+            db.execute('PRAGMA synchronous=FULL')
+            try:updated=db.execute("UPDATE cloud_create_guard SET state='sent' WHERE ticket=? AND state='prepared'",(ticket,))
+            finally:db.execute('PRAGMA synchronous=NORMAL')
+            if updated.rowcount!=1:raise web.HTTPConflict(text='创建任务已提交或已关闭，拒绝重复提交')
+        return dict(params,_before_submit=before_submit)
+
+    def accepted_create(ticket,instance):
+        if not isinstance(instance,str) or not re.fullmatch('i-[A-Za-z0-9]{1,80}',instance):
+            raise ValueError('创建响应没有有效实例 ID')
+        db.execute("UPDATE cloud_create_guard SET state='accepted',ecs=? WHERE ticket=? AND state IN ('prepared','sent')",
+                   (instance,ticket))
+
+    def observed_create(uid,instance):
+        db.execute("""UPDATE cloud_create_guard SET state='cleared' WHERE state='accepted' AND ecs=?
+            AND ticket IN (SELECT ticket FROM cloud_jobs WHERE uid=?)""",(instance,uid))
+
+    def reconcile_create_sync(uid,selected,rows):
+        if not selected or selected!=pending_create(uid,time.time()):return
+        ticket,state,instance=selected
+        if state=='accepted' and any(r[0]==instance for r in rows):
+            observed_create(uid,instance)
+        if state!='prepared' or rows:return
+        auto=db.execute('SELECT ecs,alloc,node FROM cloud_auto WHERE uid=? AND ticket=?',(uid,ticket)).fetchone()
+        if auto and any(auto):return
+        db.execute("""INSERT INTO cloud_create_guard(ticket,state) VALUES(?,'cleared')
+            ON CONFLICT(ticket) DO UPDATE SET state='cleared' WHERE state='prepared'""",(ticket,))
+        db.execute("UPDATE cloud_auto SET ticket='',enabled=0,note='已同步确认未创建' WHERE uid=? AND ticket=?",(uid,ticket))
+        db.execute("UPDATE cloud_jobs SET result=result||' · 已同步确认无实例，可重新预检' WHERE ticket=?",(ticket,))
     def unavailable(uid,now):
         return occupied(uid,now) or spent(uid,d.month(now))>=d.threshold(get(7,d.DEFAULT_POLICY),now)*d.GB
     async def health(uid,ak,secret):
@@ -1482,6 +1536,7 @@ def make_app(root,auth,pin):
                 db.execute("UPDATE cloud_auto SET alloc=?,ip=? WHERE uid=? AND ecs=? AND ip=?",(key,new,uid,instance,ip))
             else:
                 db.execute("UPDATE cloud_auto SET ticket='',enabled=0,note='已手动释放' WHERE uid=? AND ecs=? AND ip=?",(uid,instance,ip))
+                observed_create(uid,instance)
                 if node:archive_released(db,node,ip)
             rows=json.loads(db.execute('SELECT inventory FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone()[0])
             if new:
@@ -1543,6 +1598,7 @@ def make_app(root,auth,pin):
             db.execute('UPDATE cloud_auto SET stopped=? WHERE uid=?',(int(time.time()),uid))
         if msg=='已释放':
             db.execute("UPDATE cloud_auto SET ticket='',enabled=0 WHERE uid=?",(uid,))
+            observed_create(uid,r['ecs'])
             archive_released(db,r['node'],r['ip'])
             remaining=[x for x in json.loads(r['inventory']) if x[0]!=r['ecs']]
             db.execute("UPDATE aliyun_accounts SET inventory=? WHERE uid=?",(json.dumps(remaining),uid))
@@ -1597,8 +1653,9 @@ def make_app(root,auth,pin):
                     if unavailable(uid,now) or not db.execute('SELECT 1 FROM aliyun_accounts WHERE uid=? AND encrypted=?',(uid,r['encrypted'])).fetchone():continue
                     retry_after.pop(uid,None)
                     db.execute("INSERT OR REPLACE INTO cloud_auto(uid,ticket,born,note) VALUES(?,?,?,'正在部署')",(uid,ticket,now))
-                    db.execute("INSERT INTO cloud_jobs VALUES(?,?,?,?,?)",(ticket,uid,'AutoCreate',now,'待核对'))
-                    bindings[uid]=asyncio.create_task(bind_job(uid,r['encrypted'],'香港',ticket,dict(params,DryRun='false',ClientToken=ticket,_rules=get(33,[])),True,True))
+                    reserve_create(ticket,uid,'AutoCreate',now,'待核对')
+                    payload=create_payload(dict(params,DryRun='false',ClientToken=ticket,_rules=get(33,[])),ticket)
+                    bindings[uid]=asyncio.create_task(bind_job(uid,r['encrypted'],'香港',ticket,payload,True,True))
                     since=0
                     break
             except Exception as exc:print('自动调度暂停本轮',type(exc).__name__,flush=True)
@@ -1625,6 +1682,7 @@ def make_app(root,auth,pin):
                 op=(uid,'deploy',(deploy,progress))
                 data=await asyncio.wait_for(cloud_inventory(ak,secret,op),240)
                 instance=data['InstanceIdSets']['InstanceIdSet'][0]
+                accepted_create(ticket,instance)
                 cache_created(uid,instance)
                 progress('实例已提交',instance)
                 if not public:return
@@ -2090,7 +2148,7 @@ def make_app(root,auth,pin):
                             raise web.HTTPConflict(text='账号已有香港实例或任务，请先核对')
                         if spent(uid,d.month(now))>=195*d.GB:
                             raise web.HTTPConflict(text='账号本月已达 195 GB')
-                        db.execute('INSERT INTO cloud_jobs VALUES(?,?,?,?,?)',(ticket,uid,op,now,'待核对 · 请勿重复提交'))
+                        reserve_create(ticket,uid,op,now,'待核对 · 请勿重复提交')
                     else:
                         op,params=cloud_plan(form,get(31,''))
                         if not params['VSwitchId']:params['_rules']=get(33,[])
@@ -2101,14 +2159,15 @@ def make_app(root,auth,pin):
                             raise web.HTTPConflict(text='自动安装需要勾选 EIP 并先配置 DNSPod')
                     check=action!='execute'
                     payload=dict(params,DryRun='true' if check else 'false',ClientToken=secrets.token_hex(16) if check else ticket)
+                    if not check:payload=create_payload(payload,ticket)
                     if not check and op=='RunInstances' and (probe or not params['VSwitchId']):
                         bindings[uid]=asyncio.create_task(bind_job(uid,row[0],'香港',ticket,payload,probe,public))
                         raise web.HTTPSeeOther('/?view=aliyun')
                     try:
-                        if not check and public:submitting.add(uid)
+                        if not check:submitting.add(uid)
                         try:data=await asyncio.wait_for(cloud_inventory(ak,secret,(uid,op,payload)),45)
                         finally:
-                            if not check and public:submitting.discard(uid)
+                            if not check:submitting.discard(uid)
                         if check:
                             plans[ticket]=(now+300,uid,sess[1],row[0],op,params,public,probe)
                             release_beijing=''
@@ -2116,6 +2175,7 @@ def make_app(root,auth,pin):
                                 release_beijing=dt.datetime.strptime(params['AutoReleaseTime'],'%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=dt.timezone.utc).astimezone(d.TZ).strftime('%Y-%m-%d %H:%M')
                             return html(view='cloudConfirm',probe=probe,deferred=data.get('deferred'),csrf=sess[1],uid=uid,op=op,params=params,ticket=ticket,public=public,release_beijing=release_beijing)
                         result=data['InstanceIdSets']['InstanceIdSet'][0]
+                        accepted_create(ticket,result)
                         cache_created(uid,result)
                         if public:
                             bindings[uid]=asyncio.create_task(bind_job(uid,row[0],result,ticket))
@@ -2147,15 +2207,17 @@ def make_app(root,auth,pin):
                     raise web.HTTPConflict(text='该账号已接入，请勿重复添加')
                 raise web.HTTPSeeOther('/?view=aliyun')
             else:raise web.HTTPBadRequest()
+            sync_guard=pending_create(uid,time.time()) if uid not in bindings and uid not in submitting else None
             try:account,rows=await asyncio.wait_for(cloud_inventory(ak,secret),45)
             except web.HTTPException:raise
             except Exception:raise web.HTTPBadGateway(text='阿里云同步失败，保留原数据，请检查网络和授权') from None
             if account!=uid:raise web.HTTPConflict(text='凭据所属主账号 UID 不符，请核对')
             state=await health(account,ak,secret)
             stamp=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S')
-            if uid in bindings or account!=uid or not db.execute('UPDATE aliyun_accounts SET inventory=?,stamp=? WHERE uid=? AND encrypted=?',
+            if uid in bindings or uid in submitting or account!=uid or not db.execute('UPDATE aliyun_accounts SET inventory=?,stamp=? WHERE uid=? AND encrypted=?',
                     (json.dumps(rows),stamp,uid,row[0])).rowcount:raise web.HTTPConflict()
             db.execute('INSERT OR REPLACE INTO cloud_health VALUES(?,?)',(account,state))
+            reconcile_create_sync(uid,sync_guard,rows)
             raise web.HTTPSeeOther('/?view=aliyun')
         if req.path=='/reseller':
             nonlocal sync_task,sync_error,session_jar
