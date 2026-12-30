@@ -531,36 +531,74 @@ if(el('guardOpen')){
 }
 
 if(el('cloudTabs')){
-  const root=el('cloud'),search=el('cloudSearch'),tables=Array.from(root.querySelectorAll('[data-list]'));
-  let active='accounts',page=1;
-  const render=()=>{
-    const words=search.value.trim().toLowerCase();
-    let count=0;
-    for(const t of tables){
-      t.hidden=t.dataset.list!==active;
-      if(t.hidden)continue;
-      for(const row of t.tBodies[0].rows){
+  const root=el('cloud'),jobsBox=el('jobsBox');
+  function bindList(prefix,name,size){
+    const table=root.querySelector('[data-list="'+name+'"]'),search=el(prefix+'Search');
+    const prev=el(prefix+'Prev'),next=el(prefix+'Next'),empty=el(prefix+'Empty');
+    let page=1;
+    function render(){
+      const words=search.value.trim().toLowerCase();
+      const rows=Array.from(table.tBodies[0].rows);
+      const hits=rows.filter(row=>{
         const cells=Array.from(row.cells);
-        if(active==='accounts')cells.pop();
-        const hit=!words||cells.some(cell=>cell.textContent.toLowerCase().includes(words));
-        row.hidden=!hit||Math.floor(count/20)!==page-1;
-        if(hit)count++;
-      }
+        if(name==='accounts')cells.pop();
+        return !words||cells.some(cell=>cell.textContent.toLowerCase().includes(words));
+      });
+      const total=Math.max(1,Math.ceil(hits.length/size));
+      page=Math.min(page,total);
+      rows.forEach(row=>row.hidden=true);
+      hits.slice((page-1)*size,page*size).forEach(row=>row.hidden=false);
+      empty.hidden=!!hits.length;
+      empty.textContent=words?'没有匹配的记录':name==='jobs'?'暂无日志':'还没有账号，点击右上角添加账号。';
+      el(prefix+'Count').textContent='共 '+hits.length+' 条 · 第 '+page+' / '+total+' 页';
+      prev.disabled=page===1;
+      next.disabled=page===total;
+      if(name==='jobs')table.parentElement.scrollTop=0;
     }
-    const total=Math.max(1,Math.ceil(count/20));
-    el('cloudEmpty').hidden=!!count;
-    el('cloudEmpty').textContent=words?'没有匹配的记录':({accounts:'还没有账号，点击右上角添加账号。',jobs:'暂无部署记录'})[active];
-    el('cloudCount').textContent='共 '+count+' 条 · 第 '+page+' / '+total+' 页';
-    el('cloudPrev').disabled=page===1;
-    el('cloudNext').disabled=page>=total;
+    search.oninput=()=>{page=1;render();};
+    prev.onclick=()=>{page--;render();};
+    next.onclick=()=>{page++;render();};
+    return render;
+  }
+  el('cloudSearch').placeholder='搜索账号、UID、实例 ID 或 IP';
+  bindList('cloud','accounts',20)();
+  const renderJobs=bindList('jobs','jobs',5);
+  function updateJobs(){
+    const rows=jobsBox.querySelectorAll('tbody tr');
+    for(const row of rows){
+      const text=row.querySelector('.result').textContent.trim();
+      const [label,style]=/失败|拒绝|超时/.test(text)?['失败','fail']:
+        /中断|未知|未确认|请核对|请到控制台/.test(text)?['待核对','']:
+        /已核实完成$|探针已上线 #\d+$|绑定已核实$|成功$/.test(text)?['成功','ok']:
+        /等待探针注册及心跳|创建前检查|创建 ECS|实例已提交|进行中/.test(text)?['进行中','busy']:['待核对',''];
+      const tag=document.createElement('span');
+      tag.textContent=label;
+      tag.className=style;
+      row.querySelector('.jobState').replaceChildren(tag);
+    }
+    el('jobsOpen').textContent='日志 · '+rows.length;
+    renderJobs();
+  }
+  updateJobs();
+  el('jobsOpen').onclick=()=>jobsBox.showModal();
+  el('jobsRefresh').onclick=async()=>{
+    const button=el('jobsRefresh');
+    button.disabled=true;
+    el('jobsError').textContent='';
+    try{
+      const res=await fetch('/?view=aliyun',{cache:'no-store'});
+      if(!res.ok)throw Error();
+      const body=new DOMParser().parseFromString(await res.text(),'text/html').querySelector('#jobsBox tbody');
+      if(!body)throw Error();
+      jobsBox.querySelector('tbody').replaceChildren(...body.rows);
+      updateJobs();
+    }catch{
+      el('jobsError').textContent='刷新失败，已保留原日志。请检查网络或登录状态。';
+    }finally{button.disabled=false;}
   };
-  const select=(name,value='')=>{
-    active=name;page=1;search.value=value;
-    el('cloudRefresh').href='/?view=aliyun#'+name;
-    root.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.tab===name)));
-    search.placeholder={accounts:'搜索账号、UID、实例 ID 或 IP',jobs:'搜索 UID、操作或结果'}[name];
-    render();
-  };
+  jobsBox.addEventListener('close',()=>{
+    if(location.hash==='#jobs')history.replaceState(null,'',location.pathname+location.search);
+  });
   const openCloud=(id,row)=>{
     const box=el(id);
     box.querySelector('form').reset();
@@ -583,14 +621,10 @@ if(el('cloudTabs')){
   root.addEventListener('click',e=>{
     const b=e.target.closest('button');
     if(!b)return;
-    if(b.dataset.tab)select(b.dataset.tab);
     if(b.dataset.open)openCloud(b.dataset.open,b.closest('tr'));
     if(b.hasAttribute('data-dismiss'))b.closest('dialog').close();
   });
-  root.querySelectorAll('dialog').forEach(box=>box.onclose=()=>box.querySelector('form').reset());
-  search.oninput=()=>{page=1;render();};
-  el('cloudPrev').onclick=()=>{page--;render();};
-  el('cloudNext').onclick=()=>{page++;render();};
+  root.querySelectorAll('dialog').forEach(box=>box.onclose=()=>box.querySelector('form')?.reset());
   const releases=root.querySelectorAll('[data-release]');
   const updateRelease=()=>releases.forEach(t=>{
     const end=Date.parse(t.dataset.release);
@@ -601,7 +635,7 @@ if(el('cloudTabs')){
   });
   updateRelease();
   if(releases.length)setInterval(updateRelease,60000);
-  select(location.hash==='#jobs'?'jobs':'accounts');
+  if(location.hash==='#jobs')jobsBox.showModal();
 }
 
 if(el('sk5Open')){

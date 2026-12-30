@@ -274,8 +274,8 @@
 
 #cloud.fleet td small{display:block}
 #cloud.fleet .result{white-space:normal;overflow-wrap:anywhere;min-width:245px}
-#cloudTabs button,#cloud.fleet .link{background:none;color:#49647a}
-#cloudTabs button[aria-pressed=true]{background:#e2f7f2;color:#006e60}
+#cloud.fleet .link{background:none;color:#49647a}
+#cloudTabs strong{font-size:14px;color:#17354e}
 #cloud.fleet .link,#cloudRefresh{color:#087864;padding:5px;text-decoration:none}
 #cloud.fleet .unlink{color:#ae3940}
 #cloud #cloudSearch{width:230px;max-width:65vw;height:34px}
@@ -288,9 +288,9 @@
 #cloud dialog small{display:block;margin:6px 0 12px}
 @media(max-width:680px){ #cloud .metrics{grid-template-columns:repeat(2,1fr);gap:8px} #cloud .toolbar{padding:10px} #cloud.fleet .tools{gap:5px} #cloud.fleet button{padding:7px 8px}}
 /* UI55 */
-#cloud.fleet [data-tab="jobs"],#cloud.fleet [data-open^="cloud"]:not([data-open="cloudAdd"]){background:white;color:#244456;border:1px solid #cddde5}
-#cloud.fleet [data-tab="jobs"]:is(:hover,[aria-pressed=true]),#cloud.fleet [data-open^="cloud"]:not([data-open="cloudAdd"]):hover{background:#e8f7f3;border-color:#168575;color:#086758}
-#cloud.fleet [data-tab="jobs"],#cloud.fleet [data-open^="cloud"],#cloud.fleet dialog button{min-height:36px;border-radius:8px;font-weight:600}
+#cloud.fleet #jobsOpen,#cloud.fleet [data-open^="cloud"]:not([data-open="cloudAdd"]){background:white;color:#244456;border:1px solid #cddde5}
+#cloud.fleet #jobsOpen:is(:hover,[aria-pressed=true]),#cloud.fleet [data-open^="cloud"]:not([data-open="cloudAdd"]):hover{background:#e8f7f3;border-color:#168575;color:#086758}
+#cloud.fleet #jobsOpen,#cloud.fleet [data-open^="cloud"],#cloud.fleet dialog button{min-height:36px;border-radius:8px;font-weight:600}
 #cloud.fleet dialog{padding:0 24px 22px;box-shadow:0 20px 70px #0f2c4040;line-height:1.65;overflow-wrap:anywhere;background:white;color:#17354e}
 #cloud.fleet dialog::backdrop{background:#102e4066}
 #cloud.fleet dialog>.line{margin:0 -24px 18px;padding:15px 24px;background:#f6fafb;border-bottom:1px solid #deeaef;display:flex;align-items:center;justify-content:space-between}
@@ -318,7 +318,24 @@
 #cloud.fleet #cloudAuto .fields,#cloud.fleet #cloudAdd form{grid-template-columns:1fr}
 #cloud.fleet dialog form>button[name=action]{width:100%}
 }
-</style><script src="/panel-script?v=39" defer></script></head><body>
+#cloud.fleet #jobsBox{width:min(1080px,95vw);padding-bottom:4px}
+#cloud.fleet #jobsBox[open]{display:flex;flex-direction:column}
+#cloud.fleet #jobsBox>.tools{flex-wrap:nowrap;margin-bottom:14px}
+#cloud.fleet #jobsSearch{flex:1;min-width:0;margin:0}
+#cloud.fleet #jobsBox .scroll{overflow:auto;border:1px solid #deeaef;border-radius:10px;min-height:0}
+#cloud.fleet #jobsBox table{margin:0;width:100%;min-width:790px}
+#jobsBox th{position:sticky;top:0;background:#f4f8fb}
+#jobsBox :is(td,th){padding:11px 10px;font-size:13px;vertical-align:top}
+#jobsBox td.result{line-height:1.7}
+#jobsBox .jobState span{display:inline-block;font-weight:600;padding:2px 8px;border-radius:6px;background:#fff3df;color:#885009}
+#jobsBox .jobState .ok{background:#def7ef;color:#006c58}
+#jobsBox .jobState .fail,#jobsError{color:#aa3040;background:#fff0f1}
+#jobsBox .jobState .busy{background:#e7f2ff;color:#245e98}
+#jobsEmpty{padding:24px;text-align:center;color:#587183}
+#cloud.fleet #jobsBox .toolbar{padding:12px 0}
+#jobsBox>.line,#jobsBox>.tools{flex-shrink:0}
+#jobsError:not(:empty){padding:8px;margin-bottom:10px}
+</style><script src="/panel-script?v=57" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -405,13 +422,13 @@
 {% elif view=='aliyun' %}
 <div id="cloud" class="fleet">
 
-<div class="line"><div class="tools"><h1>阿里云 · 国际站</h1><span class="pill green">中国香港</span></div><div class="tools"><button class="alt" data-tab="jobs">日志 · {{jobs|length}}</button><button class="alt" data-open="cloudIngress">安全组入站 · {{inbound|length}}</button><button data-open="cloudAuto">自动调度 · {{"开启" if apolicy.create or apolicy.timer or apolicy.traffic else "关闭"}}</button><button class="alt cloud-image" title="{{shared_image or '未设置'}}" data-open="cloudImage">全局镜像设置 · {{'已配置' if shared_image else '未设置'}}</button><button data-open="cloudAdd">＋ 添加账号</button></div></div>
+<div class="line"><div class="tools"><h1>阿里云 · 国际站</h1><span class="pill green">中国香港</span></div><div class="tools"><button class="alt" id="jobsOpen" aria-haspopup="dialog" aria-controls="jobsBox">日志 · {{jobs|length}}</button><button class="alt" data-open="cloudIngress">安全组入站 · {{inbound|length}}</button><button data-open="cloudAuto">自动调度 · {{"开启" if apolicy.create or apolicy.timer or apolicy.traffic else "关闭"}}</button><button class="alt cloud-image" title="{{shared_image or '未设置'}}" data-open="cloudImage">全局镜像设置 · {{'已配置' if shared_image else '未设置'}}</button><button data-open="cloudAdd">＋ 添加账号</button></div></div>
 <div class="metrics">
 {% for title,num in [('接入账号',accounts|length),('ECS 实例',allrows|length),('运行中',allrows|selectattr('2','equalto','Running')|list|length),('已停止',allrows|selectattr('2','equalto','Stopped')|list|length)] %}
 <div><small>{{title}}</small><strong>{{num}}</strong></div>{% endfor %}
 </div>
 <div class="box">
-<div class="line toolbar"><div id="cloudTabs" class="tools"><button data-tab="accounts">账号与实例</button></div>
+<div class="line toolbar"><div id="cloudTabs" class="tools"><strong>账号与实例</strong></div>
 <div class="tools"><input id="cloudSearch" type="search" aria-label="搜索当前列表"><a href="/?view=aliyun" id="cloudRefresh">刷新</a></div></div>
 <div class="scroll" tabindex="0" aria-label="阿里云列表，可横向滚动">
 <table data-list="accounts"><thead><tr><th>账号 / UID</th><th>实例 / 状态</th><th>公网 IPv4</th><th>计划释放</th><th>本月用量</th><th>估算剩余</th><th title="同步时查询 CDT 产品实例">CDT 状态</th><th>创建资格</th><th title="北京时间">上次同步</th><th>操作</th></tr></thead><tbody>
@@ -460,13 +477,21 @@
 <button class="danger">{{'确认换 IP' if op=='swap' else '永久释放'}}</button></form></dialog>
 {% endfor %}{% endfor %}
 </td></tr>{% endfor %}</tbody></table>
-<table hidden data-list="jobs"><thead><tr><th>北京时间</th><th>账号 UID</th><th>操作</th><th>提交结果</th></tr></thead><tbody>
-{% for uid,op,stamp,result in jobs %}<tr><td>{{stamp}}</td><td>{{uid}}</td><td>{{{'swap':'更换公网 IP','dispose':'释放实例及 EIP','InstallProbe':'安装探针','AutoRelease':'自动释放','ImportImage':'导入镜像','AutoCreate':'自动创建'}.get(op,'创建实例')}}</td><td class="result">{{result}}</td></tr>{% endfor %}
-</tbody></table></div>
+</div>
 <div id="cloudEmpty" hidden></div>
 <div class="line toolbar"><small id="cloudCount"></small><div class="tools"><button class="alt" id="cloudPrev">上一页</button><button class="alt" id="cloudNext">下一页</button></div></div>
 </div>
 <details class="cloud-help"><summary>流量估算与同步说明</summary><p>按北京时间自然月汇总账号绑定实例的探针用量，释放后保留。估算剩余按 200 GB 扣减，不代表云端余额。未绑定或本月尚无上报显示 —。计划释放不含抢占回收。刷新仅更新面板记录。「同步」从阿里云获取实例及 CDT 产品状态。提交结果不明时，请先核对 ECS 和 EIP，避免重复计费。</p></details>
+<dialog id="jobsBox" aria-labelledby="jobsTitle">
+<div class="line"><h2 id="jobsTitle">操作日志</h2><button type="button" class="alt" data-dismiss>关闭</button></div>
+<div class="tools"><input id="jobsSearch" type="search" autofocus aria-label="搜索日志" placeholder="搜索 UID、IP、操作或结果"><button id="jobsRefresh" class="alt">刷新</button></div>
+<div id="jobsError" role="alert"></div>
+<div class="scroll" tabindex="0" aria-label="操作日志列表"><table data-list="jobs"><thead><tr><th>北京时间</th><th>账号 UID</th><th>操作</th><th>状态</th><th>提交结果</th></tr></thead><tbody>
+{% for uid,op,stamp,result in jobs %}<tr><td>{{stamp}}</td><td>{{uid}}</td><td>{{{'swap':'更换公网 IP','dispose':'释放实例及 EIP','InstallProbe':'安装探针','AutoRelease':'自动释放','ImportImage':'导入镜像','AutoCreate':'自动创建'}.get(op,'创建实例')}}</td><td class="jobState"></td><td class="result">{{result}}</td></tr>{% endfor %}
+</tbody></table></div>
+<div id="jobsEmpty" hidden></div>
+<div class="line toolbar"><small id="jobsCount" aria-live="polite"></small><div class="tools"><button class="alt" id="jobsPrev">上一页</button><button class="alt" id="jobsNext">下一页</button></div></div>
+</dialog>
 <dialog id="cloudIngress"><div class="line"><h2>全局入站规则</h2><button type="button" class="alt" data-dismiss>关闭</button></div>
 <p>仅应用于后续自动选网的新实例。修改规则不会变更旧组或手填安全组。留空不添加规则。</p>
 <form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}">
