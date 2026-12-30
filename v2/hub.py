@@ -208,6 +208,8 @@ HERE=Path(__file__).resolve().parent
 TEMPLATE=Environment(loader=FileSystemLoader(HERE),autoescape=True).get_template('panel.html')
 NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/aaf4f30accc9eb285a3b3d0117d7ebf10681f97b/v2/node.sh'
 DIGEST='9276201d84b972d7953065cf7f9a72074a8b429a27fe1988bc23a19a681a0963'
+NODE_JOIN='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/11cde234989d155acf640a59e9db5fd21fe3cf7e/v2/join-debian.sh'
+NODE_JOIN_DIGEST='a7784a2e27e4e8980f282a98909075053617c4ec3b6eea5d641991fcf524840c'
 PHASE={'waiting':'候补','live':'已解析','adding':'加入中','removing':'退出中','retired':'已归档'}
 
 NY_LABEL={'legacy':'待升级','absent':'未安装','installing':'安装中','ready':'已就绪','running':'运行中','error':'异常'}
@@ -607,8 +609,10 @@ for i in $(seq 1 60); do
     if ! command -v wget >/dev/null; then
         apt-get -o Acquire::Retries=0 update && apt-get install -y wget ca-certificates || true
     fi
-    if wget -q -t 1 -T 10 -O "$f" {NODE} && echo "{DIGEST}  $f" | sha256sum -c -; then
-        bash "$f" <<< '{host} {pin} {invite} {str(base//d.GB)+'.'+str(base%d.GB).zfill(9) if base else '0'}' && exit 0
+    if wget -q -t 1 -T 10 -O "$f" {NODE_JOIN} && echo "{NODE_JOIN_DIGEST}  $f" | sha256sum -c -; then
+        rc=0
+        bash "$f" <<< '{host} {pin} {invite} {str(base//d.GB)+'.'+str(base%d.GB).zfill(9) if base else '0'}' || rc=$?
+        case $rc in 0|21) exit "$rc" ;; esac
         test ! -e /etc/cdt-node.json || exit 1
     fi
     sleep 12
@@ -659,7 +663,8 @@ async def install_assist(rpc,instance,ip,script,progress):
         for item in data['Invocation']['InvocationResults']['InvocationResult']:
             if item.get('InstanceId')!=instance:continue
             status=item.get('InvocationStatus')
-            if status=='Success' and str(item.get('ExitCode',0))=='0':return
+            if status=='Success' and str(item.get('ExitCode',0))=='0':return True
+            if status in ('Failed','PartialFailed','Success') and str(item.get('ExitCode'))=='21':return False
             if status in ('Failed','Stopped','Cancelled','Timeout','Success','PartialFailed','Terminated'):
                 code=str(item.get('ExitCode',''))
                 raise web.HTTPConflict(text='执行失败 '+status+' · '+(code if code.isdigit() else '未知退出码')+' · 查看 /var/log/cdt-bootstrap.log')
@@ -1606,12 +1611,13 @@ def make_app(root,auth,pin):
                 try:
                     script=probe_userdata(auth['host'],pin,invite,base)
                     op=(uid,'assist',(instance,ip,script,progress))
-                    await asyncio.wait_for(cloud_inventory(ak,secret,op),855)
+                    sk5_installed=await asyncio.wait_for(cloud_inventory(ak,secret,op),855)
                     progress('等待探针注册及心跳')
                     for _ in range(180):
                         if grant['node'] and db.execute("SELECT 1 FROM nodes WHERE id=? AND ip=? AND seen>0 AND phase!='retired'",(grant['node'],ip)).fetchone():
                             db.execute('UPDATE cloud_auto SET node=? WHERE uid=? AND ecs=? AND ip=? AND ticket!=?',(grant['node'],uid,instance,ip,''))
-                            progress('探针已上线 #'+str(grant['node']))
+                            sk5_result='SK5 预装失败，请查看 /var/log/cdt-bootstrap.log' if sk5_installed is False else 'SK5 已预装，由面板控制'
+                            progress('探针已上线 #'+str(grant['node']),sk5_result)
                             return
                         await asyncio.sleep(5)
                     progress('探针超时，检查云助手、出站连接与 /var/log/cdt-bootstrap.log')
@@ -1702,8 +1708,8 @@ def make_app(root,auth,pin):
                 sync_task=asyncio.create_task(sync_reseller(scheduled=True))
             await asyncio.sleep(1)
     def install_command(invite,base,preinstall=False):
-        url,digest=("https://raw.githubusercontent.com/zwgwl258/aliyuncdt/408a1b101ca925fc65b866302c7fe922c00a8f49/v2/join-debian.sh","aefb72ec7e6e8621587b5216b4cacc9138722027cbd6822ee8e694731d395e2d") if preinstall else (NODE,DIGEST)
-        return f"""(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" {NODE} && echo "{DIGEST}  $f" | sha256sum -c - && bash "$f") <<< '{auth["host"]} {pin} {invite} {base//d.GB}.{base%d.GB:09d}'"""
+        url,digest=(NODE_JOIN,NODE_JOIN_DIGEST) if preinstall else (NODE,DIGEST)
+        return f"""(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" {url} && echo "{digest}  $f" | sha256sum -c - && bash "$f") <<< '{auth["host"]} {pin} {invite} {base//d.GB}.{base%d.GB:09d}'"""
     async def home(req):
         sess=session(req)
         if not sess:return html(changed=req.query.get('changed')=='1')

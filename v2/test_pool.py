@@ -839,7 +839,9 @@ async def network_test():
     assert not any(x.startswith('Create') for x in calls)
     assert await hub.cloud_network(fake,'test','ticket',True,lambda *x:None)==dict(VSwitchId='CreateVSwitch',SecurityGroupId='CreateSecurityGroup')
     import base64
-    script=base64.b64decode(hub.probe_userdata('1.1.1.1','a'*64,'f'*64)).decode()
+    script=base64.b64decode(hub.probe_userdata('1.1.1.1','a'*64,'f'*64,12*d.GB+34)).decode()
+    assert hub.NODE_JOIN in script and hub.NODE_JOIN_DIGEST in script
+    assert hub.NODE not in script and '12.000000034' in script
     allowed=[]
     async def group(service,version,action,**kw):
         if action=='AuthorizeSecurityGroup':
@@ -856,20 +858,27 @@ async def network_test():
         except hub.web.HTTPBadRequest:pass
         else:assert False
     steps=[]
+    exit_code=0
     async def agent(s,v,action,**kw):
         steps.append(action)
         if action=='DescribeCloudAssistantStatus':return dict(InstanceCloudAssistantStatusSet=dict(InstanceCloudAssistantStatus=[dict(InstanceId='i-test',CloudAssistantStatus='true')]))
         if action=='DescribeInstances':return dict(Instances=dict(Instance=[dict(InstanceId='i-test',Status='Running',EipAddress=dict(IpAddress='9.9.9.9'))]))
         if action=='RunCommand':
-            assert kw['InstanceId.1']=='i-test' and kw['KeepCommand']=='false'
+            assert kw['InstanceId.1']=='i-test' and kw['KeepCommand']=='false' and kw['CommandContent']==script
             return dict(InvokeId='job')
-        return dict(Invocation=dict(InvocationResults=dict(InvocationResult=[dict(InstanceId='i-test',InvocationStatus='Success',ExitCode=0)])))
+        return dict(Invocation=dict(InvocationResults=dict(InvocationResult=[dict(InstanceId='i-test',InvocationStatus='Failed' if exit_code else 'Success',ExitCode=exit_code)])))
     with patch.object(asyncio,'sleep'):
-        await hub.install_assist(agent,'i-test','9.9.9.9','test',lambda *a:None)
-        try:await hub.install_assist(agent,'i-test','1.1.1.1','test',lambda *a:None)
+        assert await hub.install_assist(agent,'i-test','9.9.9.9',script,lambda *a:None) is True
+        exit_code=21
+        assert await hub.install_assist(agent,'i-test','9.9.9.9',script,lambda *a:None) is False
+        exit_code=1
+        try:await hub.install_assist(agent,'i-test','9.9.9.9',script,lambda *a:None)
         except hub.web.HTTPConflict:pass
         else:assert False
-    assert steps.count('RunCommand')==1
+        try:await hub.install_assist(agent,'i-test','1.1.1.1',script,lambda *a:None)
+        except hub.web.HTTPConflict:pass
+        else:assert False
+    assert steps.count('RunCommand')==3
     assert script.startswith('#!/bin/bash') and 'sha256sum -c' in script
 
 async def resource_test():
@@ -1167,6 +1176,7 @@ async def panel(root):
             for action in ('pause','resume','pause','delete'):
                 assert (await group_post(target='hk2',action=action)).status==303
             html=await (await client.get('/?view=join',headers=login)).text()
+            assert hub.NODE_JOIN in html and hub.NODE_JOIN_DIGEST in html
             invite=re.search(r'([0-9a-f]{64}) 0(?![0-9a-f])',html)[1]
             payload=dict(token='b'*64,used=0,net='ok',probe_ip='1.0.0.1')
             assert (await client.post('/api/join',headers=headers,json=payload)).status==403
