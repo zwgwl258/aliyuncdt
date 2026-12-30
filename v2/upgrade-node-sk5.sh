@@ -75,7 +75,7 @@ get(){
         printf '%s  %s\n' "$2" "$3" | sha256sum -c -
 }
 if (( need_probe || need_swap )); then
-    get c35b7ffa73642eb031183612c86ec023f7e97cdf 199f41545fcfd5e5d3eba074a0a9c22ab41a0405f0c3966f275d1c164eff59b8 node.sh
+    get 9942438c0fb4e0eb4ee976f9eb5d20d58eb763cb 48aeea9c15bd429a21c122d46720d7202fef573b86b474b5576f05972530025a node.sh
 fi
 if (( need_sk5 )); then
     get f98bc524ebc3e3450de3cc1e6126d9bd2567fb13 1e74818ca5dbc1eaa98ad70eaa36c2f4220e6b8174c44724d79a63c6072bfec2 sk5-debian.sh
