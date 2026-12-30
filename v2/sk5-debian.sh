@@ -53,8 +53,8 @@ def configure(cfg,local):
     if not re.fullmatch('[A-Za-z0-9_.-]{1,64}',user) or not re.fullmatch(r'\$6\$[./A-Za-z0-9]{1,16}\$[./A-Za-z0-9]{86}',verifier):raise ValueError()
     rules=f"""logoutput: stderr
 internal: {local} port = {port}
-external: {local}
 external.protocol: ipv4
+external: {local}
 user.privileged: root
 user.unprivileged: nobody
 clientmethod: none
