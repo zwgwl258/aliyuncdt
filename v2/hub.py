@@ -4,6 +4,7 @@ from pathlib import Path
 from aiohttp import web
 from jinja2 import Environment, FileSystemLoader
 import dispatch as d
+sys.path.insert(0,'/opt/cdt-hub/.proxy-deps') if os.path.isdir('/opt/cdt-hub/.proxy-deps') else None
 import reseller
 import dnspod
 
@@ -1072,6 +1073,10 @@ def make_app(root,auth,pin):
         return dict(host=cfg.get('host',''),port=cfg.get('port',1080),username=cfg.get('username',''),
                     enabled=cfg.get('enabled',False),has_secret=bool(cfg.get('secret')))
 
+    async def probe_proxy(client):
+        async with client.stream('GET','https://ecs.cn-hongkong.aliyuncs.com/') as resp:
+            return resp.status_code
+
     def proxy_config(cfg):
         import httpx
         user=cfg.get('username','')
@@ -1725,8 +1730,7 @@ def make_app(root,auth,pin):
                 try:
                     proxy=httpx.Proxy(f'socks5://{host}:{port}',auth=(user,password) if password else None) if password else proxy_config(cfg)
                     async with httpx.AsyncClient(proxy=proxy,trust_env=False,timeout=8) as client:
-                        async with asyncio.timeout(10),client.stream('GET','https://ecs.cn-hongkong.aliyuncs.com/') as resp:
-                            status=resp.status_code
+                        status=await asyncio.wait_for(probe_proxy(client),10)
                     return web.json_response(dict(message=f'连接成功：已通过 SOCKS5 到达阿里云 HTTPS（HTTP {status}）。'))
                 except (httpx.HTTPError,TimeoutError,ImportError,ValueError):
                     return web.json_response(dict(message='连接失败：请检查地址、账号密码和代理端的来源白名单。'),status=502)
