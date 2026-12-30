@@ -16,7 +16,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 
 首次成功巡检后及此后每小时检查到期节点。已过预计到期时间且最后心跳距今超过 24 小时，确认无对应 DNS 记录后自动归档。保留最后上报的月份和流量，当月累计包含自动归档节点。没有注册时间的旧节点不自动归档。
 
-首次安装及 --upgrade 均检查根分区可用空间。达到 800/600/500/400 MiB 时分别创建 500/300/200/100 MiB Swap，不足 400 MiB 跳过。已有 /cdtswap 或 cdtswap.swap 时不重复创建，其他 Swap 保留。同版本探针仅检查补装，不重启。用 swapon --show 核对。
+首次安装及 --upgrade 均检查根分区可用空间。达到 800/600/500/400 MiB 时分别创建 500/300/200/100 MiB Swap，不足 400 MiB 跳过。已有有效的 CDT Swap 时恢复启用或跳过，不重建文件，不改其他 Swap。已接入节点可用同一安装脚本加 --swap-only 只补装 Swap，不重启探针、NY 或 SK5。用 swapon --show 核对。
 
 批量 IP 核对：登录后粘贴含 IPv4 的文本，浏览器对照所有未归档节点，分别列出未匹配和已失联地址。只读，不上传粘贴文本。
 
@@ -31,13 +31,13 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/cd9fdd8444a1f3f2b305fd2574e838720ae69cff/v2/upgrade-ny.sh && echo "51e7dd52f1600b689de15a7594ade77b8febda38000bf958832cc3d0d0ca0714  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/689953705cba4a3cc8a0d6cc5b10b652b1a607de/v2/upgrade-ny.sh && echo "5fad968e11dade191d335a9081ff299cc01d56c46da68afe9ee5749b430756dd  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/aaf4f30accc9eb285a3b3d0117d7ebf10681f97b/v2/node.sh && echo "9276201d84b972d7953065cf7f9a72074a8b429a27fe1988bc23a19a681a0963  $f" | sha256sum -c - && bash "$f" --upgrade)
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/c35b7ffa73642eb031183612c86ec023f7e97cdf/v2/node.sh && echo "199f41545fcfd5e5d3eba074a0a9c22ab41a0405f0c3966f275d1c164eff59b8  $f" | sha256sum -c - && bash "$f" --upgrade)
 ```
 
 3. **先升级节点，再启用 NY**。在管理端「NY 后端」粘贴官方 rel_nodeclient 安装命令（-t UUID，-u HTTPS 面板地址），勾选启用并保存。仅提取经校验的参数，不执行网页输入的 Shell，不回显令牌。所有参与调度的节点共用该 NY 身份，请确认服务端支持并发连接。启用后旧节点、未完成安装或异常的节点将退出解析，已有业务请安排维护窗口。
@@ -58,7 +58,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/cd9fdd8444a1f3f2b305fd2574e838720ae69cff/v2/manager.sh && echo "44f4679c8a37049fca182bfa88f742a35f9f203a02e300155c3269e8eb781a47  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/689953705cba4a3cc8a0d6cc5b10b652b1a607de/v2/manager.sh && echo "4d3d67897939014f5f2ea62164e6d442e0070150f714ad47ffc8f807681d8745  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
@@ -206,7 +206,7 @@ systemctl disable --now cdt-node
 在已接入的 Debian V2 节点以 root 执行；可从有权限的云助手或批量 SSH 一次下发同一行。已经是当前版本的组件不动；只更新本月候补且 NY/SK5 均停止的节点。不重新注册，不修改 NY 和 DNS 调度或安全组。不支持的探针版本由原升级器拒绝覆盖。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/64184c539ed5b725c42284415380a93fcffe2437/v2/upgrade-node-sk5.sh && echo "0411f36a7e6b264afe35a51735bae4f4df92cb908cb61bec5caddbae9b15ec14  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/36106678bb53eb6ea6d007ce30a82de06a86945f/v2/upgrade-node-sk5.sh && echo "b42ceeca38257a4d49e4be89fbe4147cc204cb2b14dc3a60f263f0c3a019ccca  $f" | sha256sum -c - && bash "$f")
 ```
 
 ### 管理端单实例手动换址
