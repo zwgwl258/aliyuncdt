@@ -206,10 +206,10 @@ def archive_expired(db,cfg,now):
 ROOT=Path('/var/lib/cdt-hub')
 HERE=Path(__file__).resolve().parent
 TEMPLATE=Environment(loader=FileSystemLoader(HERE),autoescape=True).get_template('panel.html')
-NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/c35b7ffa73642eb031183612c86ec023f7e97cdf/v2/node.sh'
-DIGEST='199f41545fcfd5e5d3eba074a0a9c22ab41a0405f0c3966f275d1c164eff59b8'
-NODE_JOIN='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/36106678bb53eb6ea6d007ce30a82de06a86945f/v2/join-debian.sh'
-NODE_JOIN_DIGEST='b7726b30fa8a4e3d8f40026ea20cf2031711b44b736889c6a757fd8e418e2961'
+NODE='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/9942438c0fb4e0eb4ee976f9eb5d20d58eb763cb/v2/node.sh'
+DIGEST='48aeea9c15bd429a21c122d46720d7202fef573b86b474b5576f05972530025a'
+NODE_JOIN='https://raw.githubusercontent.com/zwgwl258/aliyuncdt/b82d9731ea0ffb8d333444fa36584403e6f3327e/v2/join-debian.sh'
+NODE_JOIN_DIGEST='e8414ebb7efc481a318aa589f5be14ab6e46d557a4ab8732f002cc8f397d7f1e'
 PHASE={'waiting':'候补','live':'已解析','adding':'加入中','removing':'退出中','retired':'已归档'}
 
 NY_LABEL={'legacy':'待升级','absent':'未安装','installing':'安装中','ready':'已就绪','running':'运行中','error':'异常'}
