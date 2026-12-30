@@ -1609,7 +1609,9 @@ def make_app(root,auth,pin):
         cmd=''
         if view=='join':
             cmd=install_command(get(1,None),0)
-        return html(view=view,csrf=sess[1],domain=get(4,''),cmd=cmd,groups=group_view(cfg,view=='setup'),cfg={k:cfg[k] for k in ('zone','sub','limit','ttl','lines') if k in cfg},
+            if req.query.get('preinstall_sk5')=='1':
+                cmd+=" && (s=$(mktemp) || exit 1; trap 'rm -f \"$s\"' EXIT; wget -qO \"$s\" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/180347a471e326648f5fdc5f3686895a74c869f7/v2/sk5-debian.sh && printf \"%s  %s\\n\" c91615bd0af9cc2af9911246b420e87d0bf66b2becb22e0fd50115a60cac5afa \"$s\" | sha256sum -c - && bash \"$s\" </dev/null || { echo \"SK5 setup failed; node enrollment succeeded.\" >&2; exit 1; })"
+        return html(view=view,csrf=sess[1],domain=get(4,''),cmd=cmd,preinstall_sk5=view=='join' and req.query.get('preinstall_sk5')=='1',groups=group_view(cfg,view=='setup'),cfg={k:cfg[k] for k in ('zone','sub','limit','ttl','lines') if k in cfg},
                     sk5=sk5_view(),sk5_nodes=db.execute("SELECT id,ip FROM nodes WHERE phase!='retired' ORDER BY id") if view=='pool' else [],request_sk5_saved=req.query.get('sk5_saved')=='1',ok=req.query.get('ok')=='1')
     async def inventory(req):
         if not session(req):raise web.HTTPUnauthorized()
