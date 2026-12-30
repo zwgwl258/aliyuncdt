@@ -561,19 +561,30 @@ if(el('cloudTabs')){
     search.placeholder={accounts:'搜索账号、UID、实例 ID 或 IP',jobs:'搜索 UID、操作或结果'}[name];
     render();
   };
+  const openCloud=(id,row)=>{
+    const box=el(id);
+    box.querySelector('form').reset();
+    if(row){
+      box.querySelector('[name=uid]').value=row.dataset.uid;
+      box.querySelector('small').textContent=row.cells[0].querySelector('b').textContent+' · UID '+row.dataset.uid;
+    }
+    box.showModal();
+  };
+  root.addEventListener('change',e=>{
+    const menu=e.target;
+    if(!menu.matches('.cloud-choice')||!menu.value)return;
+    const action=menu.value;
+    menu.selectedIndex=0;
+    if(action==='sync'||action==='bill'){
+      menu.form.elements.namedItem('action').value=action;
+      menu.form.requestSubmit();
+    }else openCloud(action,menu.closest('tr'));
+  });
   root.addEventListener('click',e=>{
     const b=e.target.closest('button');
     if(!b)return;
     if(b.dataset.tab)select(b.dataset.tab);
-    if(b.dataset.open){
-      const box=el(b.dataset.open),row=b.closest('tr');
-      box.querySelector('form').reset();
-      if(row){
-        box.querySelector('[name=uid]').value=row.dataset.uid;
-        box.querySelector('small').textContent=row.cells[0].querySelector('b').textContent+' · UID '+row.dataset.uid;
-      }
-      box.showModal();
-    }
+    if(b.dataset.open)openCloud(b.dataset.open,b.closest('tr'));
     if(b.hasAttribute('data-dismiss'))b.closest('dialog').close();
   });
   root.querySelectorAll('dialog').forEach(box=>box.onclose=()=>box.querySelector('form').reset());

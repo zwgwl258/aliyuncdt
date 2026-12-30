@@ -244,19 +244,14 @@
 #cloud.fleet table[data-list=accounts] :is(td,th):first-child{padding-left:15px}
 #cloud.fleet table[data-list=accounts] td:first-child small{display:block;max-width:145px;white-space:normal;overflow-wrap:anywhere;font-size:12px;color:#60798e}
 #cloud.fleet table[data-list=accounts] tbody tr:hover{background:#f7fbfc}
-#cloud.fleet td .cloud-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap;width:244px;padding:0}
-#cloud.fleet .cloud-actions>form{display:flex;gap:6px;flex:none}
-#cloud.fleet .cloud-actions>button,#cloud.fleet .cloud-actions>form button{height:31px;border-radius:7px;padding:0 9px;flex:none;white-space:nowrap;font-size:12px}
-#cloud.fleet .cloud-actions .bill-link{background:#e4f6f2;color:#006a60}
-#cloud.fleet .cloud-actions>.unlink{color:#ab3543;border-left:1px solid #e0e9ef;border-radius:0;margin-left:auto;padding:0 6px 0 10px}
-#cloud.fleet .cloud-actions>.unlink:hover{background:#ffefef}
+#cloud.fleet .cloud-choice{width:108px;height:32px;padding:0 8px;border:1px solid #c5d5df;background:#f7fafb;border-radius:6px;font-size:13px;cursor:pointer}
+#cloud.fleet .cloud-choice:is(:hover,:focus){border-color:#087664;background:white}
+#cloud.fleet .cloud-choice option{background:white;color:#192f42}
+#cloud.fleet .cloud-choice option[value=cloudRemove]{color:#ad3340}
 #cloud.fleet td dialog{white-space:normal;overflow-wrap:anywhere}
 #cloud.fleet td dialog form{display:grid;gap:12px}
 #cloud.fleet td dialog p{margin:0;padding:0}
 #cloud.fleet td dialog form button{justify-self:end;padding:9px 14px}
-#cloud.fleet .cloud-actions .probe-list{display:grid;gap:5px;flex:none}
-#cloud.fleet .probe-list:empty{display:none}
-#cloud.fleet .probe-list button{background:#087664;color:white;height:31px;border-radius:7px;padding:0 9px;font-size:12px;white-space:nowrap}
 #cloud.fleet td:first-child>b{display:block;max-width:145px;white-space:normal;overflow-wrap:anywhere}
 #cloud.fleet .slot small{max-width:155px;text-overflow:ellipsis;overflow:hidden}
 #cloud.fleet .scroll:focus-visible{outline:2px solid #087664;outline-offset:-2px}
@@ -384,15 +379,24 @@
 {% set state=health_map.get(a.uid,'待同步') %}<td><span class="pill {{'green' if state=='正常' else 'red' if state in ('已受限','已停服') else 'orange'}}" title="CDT 产品状态，不代表 EIP 已升级">{{state}}</span></td>
 <td>{% if a.uid in used_uids %}<span class="pill muted">已提交</span>{% elif a.rows or auto.ticket %}已有任务{% else %}未创建{% endif %}</td>
 <td>{{a.stamp[:10]}}<small>{{a.stamp[11:]}}</small></td>
-<td><div class="cloud-actions">{% if not a.rows and a.uid not in used_uids and not auto.ticket %}<button data-open="cloudLaunch" {% if not shared_image %}disabled title="请先设置全局共享镜像"{% endif %}>创建实例</button>{% endif %}
-<form method="post" action="/aliyun"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><button class="alt" name="action" value="sync" title="立即同步">同步</button> <button class="bill-link" name="action" value="bill">查询 CDT</button></form>
-<div class="probe-list">{% for r in a.rows if r[2]=='Running' and r[1] not in meters and r[1]!='—' %}
-<button class="alt" data-open="assist-{{a.uid}}-{{loop.index}}">安装探针{% if a.rows|length>1 %} · {{r[1]}}{% endif %}</button>
+<td><form method="post" action="/aliyun">
+<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><input type="hidden" name="action">
+<select class="cloud-choice" aria-label="{{a.label}} · 账号操作" autocomplete="off">
+<option value="" disabled selected>请选择</option>
+<option value="sync">立即同步</option>
+<option value="bill">查询 CDT</option>
+{% if not a.rows and a.uid not in used_uids and not auto.ticket %}<option value="cloudLaunch" {% if not shared_image %}disabled{% endif %}>创建实例{{'（请先设置镜像）' if not shared_image else ''}}</option>{% endif %}
+{% for r in a.rows if r[2]=='Running' and r[1] not in meters and r[1]!='—' %}
+<option value="assist-{{a.uid}}-{{loop.index}}">安装探针{% if a.rows|length>1 %} · {{r[1]}}{% endif %}</option>
+{% endfor %}
+<option value="cloudRemove">移除账号</option>
+</select></form>
+{% for r in a.rows if r[2]=='Running' and r[1] not in meters and r[1]!='—' %}
 <dialog id="assist-{{a.uid}}-{{loop.index}}"><div class="line"><h2>云助手安装探针</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small>
 <form method="post" action="/aliyun"><input type="hidden" name="uid" value="{{a.uid}}"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="instance" value="{{r[0]}}"><input type="hidden" name="ip" value="{{r[1]}}">
 <p>{{r[0]}} · {{r[1]}}</p><p class="note">使用云助手执行安装脚本，加入节点池并执行流量关机策略。不会重建实例或修改安全组。</p>
-<label><input required type="checkbox" name="confirm" value="yes"> 已核实目标实例，且无进行中的安装任务</label><button name="action" value="install">确认安装</button></form></dialog>{% endfor %}</div>
-<button class="link unlink" title="移除本地账号，不删除云资源" data-open="cloudRemove">移除</button></div></td></tr>{% endfor %}</tbody></table>
+<label><input required type="checkbox" name="confirm" value="yes"> 已核实目标实例，且无进行中的安装任务</label><button name="action" value="install">确认安装</button></form></dialog>{% endfor %}
+</td></tr>{% endfor %}</tbody></table>
 <table hidden data-list="jobs"><thead><tr><th>北京时间</th><th>账号 UID</th><th>操作</th><th>提交结果</th></tr></thead><tbody>
 {% for uid,op,stamp,result in jobs %}<tr><td>{{stamp}}</td><td>{{uid}}</td><td>{{{'InstallProbe':'安装探针','AutoRelease':'自动释放','ImportImage':'导入镜像','AutoCreate':'自动创建'}.get(op,'创建实例')}}</td><td class="result">{{result}}</td></tr>{% endfor %}
 </tbody></table></div>
