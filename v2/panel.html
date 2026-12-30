@@ -50,7 +50,7 @@
 #carrierUsage b{font-size:15px;color:#133044}
 #carrierUsage span.fast,#carrierUsage .fast b{background:#def7ef;color:#006b59}
 @media(max-width:1080px){ #carrierUsage{order:3;flex-basis:100%}}
-#accountBox{border:0;border-radius:16px;width:min(560px,94vw);padding:24px;color:inherit}
+#sk5Box,#accountBox{border:0;border-radius:16px;width:min(560px,94vw);padding:24px;color:inherit}
 #monthBox,#ipBox{border:0;border-radius:16px;width:min(720px,94vw);padding:22px;color:inherit;max-height:85vh;overflow:auto}
 #ipBox h2{margin:0}
 #ipBox form{display:flex;align-items:center;gap:12px;flex-wrap:wrap;border-top:1px solid #dde7ee;padding:14px 0}
@@ -83,8 +83,12 @@
 #monthBox tr:has(input:checked){background:#eaf9f5}
 #monthEmpty{text-align:center;padding:16px;color:#52697c}
 @media(max-width:690px){ .monthMetrics{grid-template-columns:repeat(2,1fr)} #monthBox{padding:12px}.monthBar form,.monthActions button[value="approve-stops"]{margin-left:0}}
-#monthBox::backdrop,#ipBox::backdrop,#accountBox::backdrop{background:#102b3e66}
-#accountBox h2,.agentTop h1{margin:0}
+#monthBox::backdrop,#ipBox::backdrop,#sk5Box::backdrop,#accountBox::backdrop{background:#102b3e66}
+#sk5Box{max-height:90dvh;box-shadow:0 24px 70px #081e3833}
+#sk5Box .note{margin:12px 0 16px;padding:0;line-height:1.65}
+#sk5Box .fields{display:grid;gap:14px}
+#sk5Box .fields button{justify-self:end;margin-top:4px}
+#sk5Box h2,#accountBox h2,.agentTop h1{margin:0}
 .agentTop{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:18px 0 12px}
 .agentTop form{margin-left:auto}
 .agentTop button{padding:8px 14px}
