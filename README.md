@@ -193,6 +193,14 @@ systemctl disable --now cdt-node
 
 旧节点需手动升级一次。cdt-update.timer 每 30 分钟加 0～5 分钟随机延迟检查。仅在候补、未解析、NY 未运行、未进入保护时更新。下载固定仓库 main/v2/node.sh，匹配管理端固定摘要且 NODE_BUILD 递增时仅替换内嵌 Python 主程序，不执行下载的安装脚本。启动检查失败尝试恢复 /usr/local/sbin/.cdt-node.previous。发布新节点程序必须递增 NODE_BUILD、更新安装器哈希及管理端固定摘要。系统服务文件或依赖变化仍需手动升级。查看日志：journalctl -u cdt-update；暂停：systemctl disable --now cdt-update.timer。
 
+### 月初批量维护：旧节点探针 + SK5
+
+在已接入的 Debian V2 节点以 root 执行；可从有权限的云助手或批量 SSH 一次下发同一行。已经是当前版本的组件不动；只更新本月候补且 NY/SK5 均停止的节点。不重新注册，不修改 NY 和 DNS 调度或安全组。不支持的探针版本由原升级器拒绝覆盖。
+
+```bash
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/623bd7c3b624dc6b3f0dc899449da1a594fe9c14/v2/upgrade-node-sk5.sh && echo "e210fb48e36498201c5e8126965a0fa725d21710a8aeca5736817932c6621c1f  $f" | sha256sum -c - && bash "$f")
+```
+
 ### 管理端单实例手动换址
 
 在管理端交互终端以 root 运行 `python3 -I /opt/cdt-hub/change_ip_cli.py 实例ID`。输入 CDT 管理员密码，核实节点和将释放的公网地址后输入 YES。只向本机面板提交一次，不开启自动换址。目标不在可操作名单时不提交；结果不明请核对实例记录，不要重复执行。
