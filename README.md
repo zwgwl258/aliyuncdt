@@ -31,7 +31,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/564a528f12ae89c6c0b4a47311b70037385246cb/v2/upgrade-ny.sh && echo "a55ea6194d6b6b4c3d9c26a4dd88409fa866b84eede3b5d5ed577aabdb6284a9  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/5e4dfb93da8afdce114474a4a19bea1d7ddadd3b/v2/upgrade-ny.sh && echo "80cdb555a3a45f0fc56945bea43e3d04e79b57213e112cdd9bc332344b6a54b2  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
@@ -58,7 +58,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/564a528f12ae89c6c0b4a47311b70037385246cb/v2/manager.sh && echo "5f6e7c61e26aaf4d50b59d35e9573f56d57c22c1200e46d5fd7eb0bba12c6205  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/5e4dfb93da8afdce114474a4a19bea1d7ddadd3b/v2/manager.sh && echo "7406bddbc847487976db35a80f5a47b9eaec1d9ca24403a021eab98331f56ebc  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
@@ -192,6 +192,8 @@ systemctl disable --now cdt-node
 ## 节点自动更新
 
 旧节点需手动升级一次。cdt-update.timer 每 30 分钟加 0～5 分钟随机延迟检查。仅在候补、未解析、NY 未运行、未进入保护时更新。下载固定仓库 main/v2/node.sh，匹配管理端固定摘要且 NODE_BUILD 递增时仅替换内嵌 Python 主程序，不执行下载的安装脚本。启动检查失败尝试恢复 /usr/local/sbin/.cdt-node.previous。发布新节点程序必须递增 NODE_BUILD、更新安装器哈希及管理端固定摘要。系统服务文件或依赖变化仍需手动升级。查看日志：journalctl -u cdt-update；暂停：systemctl disable --now cdt-update.timer。
+
+新节点：接入页复制命令和阿里云创建实例的云助手自动对接，共用校验过的接入包。先接入探针，再预装 SK5；代理是否启用由 SK5 面板控制，预装不会添加安全组入站规则。如预装失败，已接入的探针不会重新注册。
 
 ### 月初批量维护：旧节点探针 + SK5
 
