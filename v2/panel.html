@@ -288,9 +288,9 @@
 #cloud dialog small{display:block;margin:6px 0 12px}
 @media(max-width:680px){ #cloud .metrics{grid-template-columns:repeat(2,1fr);gap:8px} #cloud .toolbar{padding:10px} #cloud.fleet .tools{gap:5px} #cloud.fleet button{padding:7px 8px}}
 /* UI55 */
-#cloud.fleet [data-open^="cloud"]:not([data-open="cloudAdd"]){background:white;color:#244456;border:1px solid #cddde5}
-#cloud.fleet [data-open^="cloud"]:not([data-open="cloudAdd"]):hover{background:#e8f7f3;border-color:#168575;color:#086758}
-#cloud.fleet [data-open^="cloud"],#cloud.fleet dialog button{min-height:36px;border-radius:8px;font-weight:600}
+#cloud.fleet [data-tab="jobs"],#cloud.fleet [data-open^="cloud"]:not([data-open="cloudAdd"]){background:white;color:#244456;border:1px solid #cddde5}
+#cloud.fleet [data-tab="jobs"]:is(:hover,[aria-pressed=true]),#cloud.fleet [data-open^="cloud"]:not([data-open="cloudAdd"]):hover{background:#e8f7f3;border-color:#168575;color:#086758}
+#cloud.fleet [data-tab="jobs"],#cloud.fleet [data-open^="cloud"],#cloud.fleet dialog button{min-height:36px;border-radius:8px;font-weight:600}
 #cloud.fleet dialog{padding:0 24px 22px;box-shadow:0 20px 70px #0f2c4040;line-height:1.65;overflow-wrap:anywhere;background:white;color:#17354e}
 #cloud.fleet dialog::backdrop{background:#102e4066}
 #cloud.fleet dialog>.line{margin:0 -24px 18px;padding:15px 24px;background:#f6fafb;border-bottom:1px solid #deeaef;display:flex;align-items:center;justify-content:space-between}
@@ -405,13 +405,13 @@
 {% elif view=='aliyun' %}
 <div id="cloud" class="fleet">
 
-<div class="line"><div class="tools"><h1>阿里云 · 国际站</h1><span class="pill green">中国香港</span></div><div class="tools"><button class="alt" data-open="cloudIngress">安全组入站 · {{inbound|length}}</button><button data-open="cloudAuto">自动调度 · {{"开启" if apolicy.create or apolicy.timer or apolicy.traffic else "关闭"}}</button><button class="alt cloud-image" title="{{shared_image or '未设置'}}" data-open="cloudImage">全局镜像设置 · {{'已配置' if shared_image else '未设置'}}</button><button data-open="cloudAdd">＋ 添加账号</button></div></div>
+<div class="line"><div class="tools"><h1>阿里云 · 国际站</h1><span class="pill green">中国香港</span></div><div class="tools"><button class="alt" data-tab="jobs">日志 · {{jobs|length}}</button><button class="alt" data-open="cloudIngress">安全组入站 · {{inbound|length}}</button><button data-open="cloudAuto">自动调度 · {{"开启" if apolicy.create or apolicy.timer or apolicy.traffic else "关闭"}}</button><button class="alt cloud-image" title="{{shared_image or '未设置'}}" data-open="cloudImage">全局镜像设置 · {{'已配置' if shared_image else '未设置'}}</button><button data-open="cloudAdd">＋ 添加账号</button></div></div>
 <div class="metrics">
 {% for title,num in [('接入账号',accounts|length),('ECS 实例',allrows|length),('运行中',allrows|selectattr('2','equalto','Running')|list|length),('已停止',allrows|selectattr('2','equalto','Stopped')|list|length)] %}
 <div><small>{{title}}</small><strong>{{num}}</strong></div>{% endfor %}
 </div>
 <div class="box">
-<div class="line toolbar"><div id="cloudTabs" class="tools"><button data-tab="accounts">账号与实例</button><button data-tab="jobs">部署记录 · {{jobs|length}}</button></div>
+<div class="line toolbar"><div id="cloudTabs" class="tools"><button data-tab="accounts">账号与实例</button></div>
 <div class="tools"><input id="cloudSearch" type="search" aria-label="搜索当前列表"><a href="/?view=aliyun" id="cloudRefresh">刷新</a></div></div>
 <div class="scroll" tabindex="0" aria-label="阿里云列表，可横向滚动">
 <table data-list="accounts"><thead><tr><th>账号 / UID</th><th>实例 / 状态</th><th>公网 IPv4</th><th>计划释放</th><th>本月用量</th><th>估算剩余</th><th title="同步时查询 CDT 产品实例">CDT 状态</th><th>创建资格</th><th title="北京时间">上次同步</th><th>操作</th></tr></thead><tbody>
