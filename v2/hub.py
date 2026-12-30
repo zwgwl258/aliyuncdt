@@ -1610,7 +1610,7 @@ def make_app(root,auth,pin):
         if view=='join':
             cmd=install_command(get(1,None),0)
         return html(view=view,csrf=sess[1],domain=get(4,''),cmd=cmd,groups=group_view(cfg,view=='setup'),cfg={k:cfg[k] for k in ('zone','sub','limit','ttl','lines') if k in cfg},
-                    ok=req.query.get('ok')=='1')
+                    sk5=get(34,{}),request_sk5_saved=req.query.get('sk5_saved')=='1',ok=req.query.get('ok')=='1')
     async def inventory(req):
         if not session(req):raise web.HTTPUnauthorized()
         cutoff=int(time.time())-180
@@ -1950,6 +1950,19 @@ def make_app(root,auth,pin):
                 res.del_cookie('cdt')
                 return res
             return web.HTTPSeeOther('/?view=access&ok=1')
+        if req.path=='/sk5':
+            port=form.get('port','').strip()
+            user=form.get('username','').strip()
+            proxy_password=form.get('password','')
+            if not port.isdecimal() or not 1<=int(port)<=65535 or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}',user):
+                raise web.HTTPBadRequest(text='请填写有效端口及账号')
+            if proxy_password and (not 8<=len(proxy_password)<=128 or any(ord(c)<33 or ord(c)>126 for c in proxy_password)):
+                raise web.HTTPBadRequest(text='密码须为 8～128 位可见字符')
+            old=get(34,{})
+            if not proxy_password and not old.get('secret'):raise web.HTTPBadRequest(text='首次保存必须设置密码')
+            secret=reseller.credentials(keyfile,values=[proxy_password]) if proxy_password else old['secret']
+            put(34,dict(port=int(port),username=user,secret=secret))
+            return web.HTTPSeeOther('/?view=pool&sk5_saved=1')
         if req.path=='/ny':
             cfg=get(3,{})
             enabled=form.get('enabled')=='on'
@@ -2268,7 +2281,7 @@ def make_app(root,auth,pin):
     app=web.Application(middlewares=[secure],client_max_size=8192)
     app.cleanup_ctx.append(lifecycle)
     app.add_routes([web.get('/',home),web.get('/panel.js',script),web.get('/panel-script',script),web.get('/data',data),web.get('/dns-log',dns_log),web.get('/inventory',inventory),web.post('/login',login),
-        web.post('/aliyun',setting),web.post('/reseller',setting),web.post('/shutdown-time',setting),web.post('/access',setting),web.post('/ny',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
+        web.post('/aliyun',setting),web.post('/reseller',setting),web.post('/shutdown-time',setting),web.post('/access',setting),web.post('/ny',setting),web.post('/sk5',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
         web.post('/api/join',node),web.post('/api/beat',node),web.post('/api/update',node)])
     return app
 

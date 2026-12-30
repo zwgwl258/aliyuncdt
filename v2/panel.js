@@ -603,3 +603,5 @@ if(el('cloudTabs')){
   if(releases.length)setInterval(updateRelease,60000);
   select(location.hash==='#jobs'?'jobs':'accounts');
 }
+
+if(el('sk5Open')){el('sk5Open').onclick=()=>el('sk5Box').showModal();el('sk5Close').onclick=()=>el('sk5Box').close();}
