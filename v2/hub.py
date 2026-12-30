@@ -817,6 +817,30 @@ async def cdt_bill(rpc,uid,cycle):
                 total=sum(public) if public and None not in public else None)
 
 
+async def check_loss(db,cloud_key,bindings,submitting,now):
+    pending=db.execute("""SELECT p.node,n.seen,p.uid,a.encrypted FROM cloud_probe p
+        JOIN nodes n ON n.id=p.node AND n.token=p.digest
+        JOIN aliyun_accounts a ON a.uid=p.uid
+        LEFT JOIN cloud_loss l ON l.node=n.id
+        LEFT JOIN cloud_auto c ON c.uid=p.uid AND c.node=n.id
+        WHERE n.phase!='retired' AND n.seen>0 AND n.seen<=? AND n.cloud_drain=0
+          AND coalesce(c.report,0)=0 AND coalesce(l.seen,0)!=n.seen
+        ORDER BY n.seen""",(now-180,)).fetchall()
+    for node,seen,uid,encrypted in pending:
+        if uid in bindings or uid in submitting:continue
+        db.execute("INSERT OR REPLACE INTO cloud_loss VALUES(?,?)",(node,seen))
+        submitting.add(uid)
+        try:
+            creds=reseller.credentials(cloud_key,token=encrypted)
+            account,rows=await asyncio.wait_for(aliyun_inventory(*creds),45)
+            if account!=uid:raise ValueError()
+            db.execute("""UPDATE aliyun_accounts SET inventory=?,stamp=? WHERE uid=? AND encrypted=?
+                AND EXISTS(SELECT 1 FROM nodes WHERE id=? AND seen=? AND phase!='retired')""",
+                (json.dumps(rows),dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S'),uid,encrypted,node,seen))
+        except Exception as exc:print('阿里云失联核实失败',uid,node,type(exc).__name__,flush=True)
+        finally:submitting.discard(uid)
+        break
+
 def auto_due(r,c):
     times=[]
     if c.get('timer'):times.append(r['born']+3600*c['hours'])
@@ -1305,7 +1329,7 @@ def make_app(root,auth,pin):
         due=auto_due(r,c)
         drain=bool(due and now>=due-900)
         db.execute('UPDATE nodes SET cloud_drain=? WHERE id=? AND ip=?',(int(drain),r['node'],r['ip']))
-        if not drain and not (r['report'] and c['traffic'] and not r['stopped']):return
+        if (not due or now<due) and not (r['report'] and c['traffic'] and not r['stopped']):return
         def ready():
             return db.execute("""SELECT 1 FROM nodes WHERE id=? AND ip=? AND phase='waiting' AND cloud_drain=1
                 AND NOT failures AND rid IS NULL AND alias_id IS NULL AND old_ip IS NULL AND ny_until<=?""",
@@ -1329,8 +1353,12 @@ def make_app(root,auth,pin):
         if msg=='已释放':
             db.execute("UPDATE cloud_auto SET ticket='',enabled=0 WHERE uid=?",(uid,))
             archive_released(db,r['node'],r['ip'])
+            remaining=[x for x in json.loads(r['inventory']) if x[0]!=r['ecs']]
+            db.execute("UPDATE aliyun_accounts SET inventory=? WHERE uid=?",(json.dumps(remaining),uid))
             db.execute("INSERT INTO cloud_jobs VALUES(?,?,?,?,?)",(secrets.token_hex(16),uid,'AutoRelease',now,r['ecs']+' / '+r['alloc']+' 已释放'))
         db.execute('UPDATE cloud_auto SET note=? WHERE uid=?',('等待退解析' if drain and not clear and now>=due else msg,uid))
+    db.execute("CREATE TABLE IF NOT EXISTS cloud_loss(node INTEGER PRIMARY KEY,seen INTEGER)")
+    retry_after={}
     async def auto_loop():
         since=0
         while True:
@@ -1344,6 +1372,7 @@ def make_app(root,auth,pin):
                     except Exception as exc:db.execute('UPDATE cloud_auto SET note=? WHERE uid=?',('请核对资源 · '+type(exc).__name__,r['uid']))
                     finally:submitting.discard(r['uid'])
                 now=int(time.time())
+                await check_loss(db,cloud_key,bindings,submitting,now)
                 if get(32,defaults)!=c or not c.get('monthly') or not c['create'] or not shortage(now):
                     since=0
                     continue
@@ -1356,20 +1385,26 @@ def make_app(root,auth,pin):
                 _,params=cloud_plan({},image)
                 for r in db.execute("SELECT * FROM aliyun_accounts LEFT JOIN cloud_auto USING(uid) WHERE coalesce(ticket,'')='' ORDER BY uid").fetchall():
                     uid=r['uid']
-                    if unavailable(uid,now):continue
+                    if unavailable(uid,now) or json.loads(r['inventory']) or retry_after.get(uid,0)>now:continue
+                    retry_after[uid]=now+900
                     try:
                         creds=reseller.credentials(cloud_key,token=r['encrypted'])
                         account,rows=await asyncio.wait_for(aliyun_inventory(*creds),45)
-                        if account!=uid or rows or await health(uid,*creds)!='正常':continue
+                        if account!=uid:break
+                        state=await health(uid,*creds) if not rows else None
+                        if rows or state!='正常':
+                            db.execute("UPDATE aliyun_accounts SET inventory=?,stamp=? WHERE uid=? AND encrypted=?",
+                                       (json.dumps(rows),dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S'),uid,r['encrypted']))
+                            break
                     except Exception:
                         db.execute("UPDATE cloud_auto SET note='库存查询失败' WHERE uid=?",(uid,))
-                        continue
-                    if account!=uid or rows:continue
+                        break
                     if db.execute('SELECT 1 FROM cloud_jobs WHERE uid=? AND created>=?',(uid,now)).fetchone():continue
                     if not shortage(time.time()) or get(32,defaults)!=c or get(31,'')!=image:break
                     ticket=secrets.token_hex(16)
                     now=int(time.time())
                     if unavailable(uid,now) or not db.execute('SELECT 1 FROM aliyun_accounts WHERE uid=? AND encrypted=?',(uid,r['encrypted'])).fetchone():continue
+                    retry_after.pop(uid,None)
                     db.execute("INSERT OR REPLACE INTO cloud_auto(uid,ticket,born,note) VALUES(?,?,?,'正在部署')",(uid,ticket,now))
                     db.execute("INSERT INTO cloud_jobs VALUES(?,?,?,?,?)",(ticket,uid,'AutoCreate',now,'待核对'))
                     bindings[uid]=asyncio.create_task(bind_job(uid,r['encrypted'],'香港',ticket,dict(params,DryRun='false',ClientToken=ticket,_rules=get(33,[])),True,True))
@@ -1377,6 +1412,10 @@ def make_app(root,auth,pin):
                     break
             except Exception as exc:print('自动调度暂停本轮',type(exc).__name__,flush=True)
 
+    def cache_created(uid,instance,ip='—',status='Pending'):
+        stamp=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S')
+        db.execute('UPDATE aliyun_accounts SET inventory=?,stamp=? WHERE uid=?',
+                   (json.dumps([[instance,ip,status,'—']]),stamp,uid))
     async def bind_job(uid,encrypted,instance,ticket,deploy=None,probe=False,public=True,existing=''):
         ref=instance
         stage='核实账号'
@@ -1395,12 +1434,14 @@ def make_app(root,auth,pin):
                 op=(uid,'deploy',(deploy,progress))
                 data=await asyncio.wait_for(aliyun_inventory(ak,secret,op),240)
                 instance=data['InstanceIdSets']['InstanceIdSet'][0]
+                cache_created(uid,instance)
                 progress('实例已提交',instance)
                 if not public:return
             ip=existing
             if not ip:
                 op=(uid,'attach',(instance,ticket,progress))
                 ip=await asyncio.wait_for(aliyun_inventory(ak,secret,op),480)
+                cache_created(uid,instance,ip,'Running')
                 progress('绑定已核实',ip)
             if probe:
                 if db.execute("SELECT 1 FROM nodes WHERE phase!='retired' AND (ip=? OR old_ip=?)",(ip,ip)).fetchone():
@@ -1739,6 +1780,7 @@ def make_app(root,auth,pin):
                             plans[ticket]=(now+300,uid,sess[1],row[0],op,params,public,probe)
                             return html(view='cloudConfirm',probe=probe,deferred=data.get('deferred'),csrf=sess[1],uid=uid,op=op,params=params,ticket=ticket,public=public)
                         result=data['InstanceIdSets']['InstanceIdSet'][0]
+                        cache_created(uid,result)
                         if public:
                             bindings[uid]=asyncio.create_task(bind_job(uid,row[0],result,ticket))
                         result='已提交 · '+result
@@ -1761,18 +1803,21 @@ def make_app(root,auth,pin):
                 ak=form.get('ak','').strip()
                 secret=form.get('secret','').strip()
                 if not 1<=len(label)<=40 or not re.fullmatch('[a-zA-Z0-9]{8,128}',ak) or not 8<=len(secret)<=256:raise web.HTTPBadRequest()
+                uid=uid.strip()
+                if not re.fullmatch('[1-9][0-9]{0,19}',uid):raise web.HTTPBadRequest(text='请输入主账号数字 UID')
+                encrypted=reseller.credentials(cloud_key,values=[ak,secret])
+                if not db.execute('INSERT OR IGNORE INTO aliyun_accounts VALUES(?,?,?,?,?)',
+                        (uid,label,encrypted,'[]','')).rowcount:
+                    raise web.HTTPConflict(text='该账号已接入，请勿重复添加')
+                raise web.HTTPSeeOther('/?view=aliyun')
             else:raise web.HTTPBadRequest()
             try:account,rows=await asyncio.wait_for(aliyun_inventory(ak,secret),45)
             except web.HTTPException:raise
             except Exception:raise web.HTTPBadGateway(text='阿里云同步失败，保留原数据，请检查网络和授权') from None
+            if account!=uid:raise web.HTTPConflict(text='凭据所属主账号 UID 不符，请核对')
             state=await health(account,ak,secret)
             stamp=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S')
-            if action=='add':
-                encrypted=reseller.credentials(cloud_key,values=[ak,secret])
-                if not db.execute('INSERT OR IGNORE INTO aliyun_accounts VALUES(?,?,?,?,?)',
-                        (account,label,encrypted,json.dumps(rows),stamp)).rowcount:
-                    raise web.HTTPConflict(text='该账号已接入，请勿重复添加')
-            elif uid in bindings or account!=uid or not db.execute('UPDATE aliyun_accounts SET inventory=?,stamp=? WHERE uid=? AND encrypted=?',
+            if uid in bindings or account!=uid or not db.execute('UPDATE aliyun_accounts SET inventory=?,stamp=? WHERE uid=? AND encrypted=?',
                     (json.dumps(rows),stamp,uid,row[0])).rowcount:raise web.HTTPConflict()
             db.execute('INSERT OR REPLACE INTO cloud_health VALUES(?,?)',(account,state))
             raise web.HTTPSeeOther('/?view=aliyun')

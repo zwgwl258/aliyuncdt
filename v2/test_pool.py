@@ -985,10 +985,12 @@ async def relink_test(root):
             saved=json.loads(db.execute('SELECT data FROM settings WHERE id=32').fetchone()[0])
             assert not any(saved[k] for k in ('timer','traffic','create'))
             real_inventory=hub.aliyun_inventory
-            with patch.object(hub,'aliyun_inventory',return_value=('123',[['i-demo',ip,'Running','small']])):
-                args=dict(action='add',label='test',ak='dummykey',secret='demoSecret')
+            with patch.object(hub,'aliyun_inventory',return_value=('123',[['i-demo',ip,'Running','small']])) as add_api:
+                args=dict(action='add',uid='123',label='test',ak='dummykey',secret='demoSecret')
                 assert (await cloud(**args)).status==303
                 assert (await cloud(**args)).status==409
+                assert '待验证' in await (await client.get('/?view=aliyun',headers=login)).text()
+                add_api.assert_not_called()
                 assert (await cloud(action='sync',uid='123')).status==303
                 page=await (await client.get('/?view=aliyun',headers=login)).text()
                 assert 'i-demo' in page and 'demoSecret' not in page
@@ -1097,6 +1099,11 @@ async def relink_test(root):
                             payload['used']=amount*d.GB
                             assert (await client.post('/api/beat',headers=h,json=payload)).status==200
                     assert db.execute("SELECT used FROM cloud_usage WHERE uid='123' AND ecs='i-test'").fetchone()[0]==8*d.GB
+                    with patch.object(hub,'aliyun_inventory',return_value=('123',[])) as lost, patch.object(hub.reseller,'credentials',return_value=('fake','fake')):
+                        seen=db.execute("SELECT seen FROM nodes WHERE ip='9.9.9.9'").fetchone()[0]
+                        for age,count in [(179,0),(180,1),(300,1)]:
+                            await hub.check_loss(db,None,{},set(),seen+age)
+                            assert lost.await_count==count
                     db.execute("DELETE FROM nodes WHERE ip='9.9.9.9'")
                     account_page=await (await client.get('/?view=aliyun',headers=login)).text()
                     assert '128.00 GB' in account_page and '72.00 GB' in account_page
