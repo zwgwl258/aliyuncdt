@@ -70,7 +70,7 @@ print(ip)
 CHECK
 )
 echo "管理端公网 IPv4：$public_ip"
-src=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/6a508649140831c98a2ce33ff954d35ed3ce4007/v2
+src=https://raw.githubusercontent.com/zwgwl258/aliyuncdt/a3e4b398b48752adc00fc21243500c948c671d37/v2
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 (
@@ -81,11 +81,11 @@ trap 'rm -rf -- "$tmp"' EXIT
     sha256sum -c - <<'HASHES'
 ccd3629d6dcb93c58859ad131b4b10f6b64d9680887b1f4e137f81f079f058cd  change_ip_cli.py
 4015f021eb0ca27448d1c0613fc136001364ebdb244fbb49ae95d9718aee6df2  reseller.py
-b4dd300f1310e53911483c5244fb536933038628a41fbcd74f4af8dd958ba924  hub.py
+505bcab26b9a9fdcd63fff692e715e5a1727af04078cebb7085fca12bc5fde07  hub.py
 f7cad7b886a44b5bdfd927232ec952fd57a08774a4212da1ff1443a32bc21e82  dispatch.py
 6b1a569599c7765dfe7ad1946b7b29754f443e32626e54a30ca25deb265bb4ec  dnspod.py
 d68b7ab6dc481dc9ab7389dc211b31fee11395a62abe850a28a3a30a26d2f812  panel.js
-fa89c7e60a8cf636e8e0d743da2abd6ac0fd522edc49e0a78bbcb0b29a91f1b2  panel.html
+341a857264356cad8f7998748adcf7582d01092ec11e8430fade70a87e8dde04  panel.html
 HASHES
 )
 if [[ $pm != apt-get ]]; then
