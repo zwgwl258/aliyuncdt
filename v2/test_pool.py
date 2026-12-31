@@ -1789,6 +1789,101 @@ def sk5_failover():
     db.close()
     print('PASS: SK5 read-only NY selection, ineligible peers, sticky target and delayed failover')
 
+async def cloud_account_autosync_test(root):
+    from decimal import Decimal
+    from types import SimpleNamespace
+    root.mkdir()
+    auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
+    headers={'Host':'1.1.1.1:8787','Origin':'https://1.1.1.1:8787'}
+    start=int(hub.dt.datetime(2027,4,30,19,0,tzinfo=d.TZ).timestamp())
+    clock=SimpleNamespace(now=start,monotonic=time.monotonic)
+    clock.time=lambda:clock.now
+    calls=[]
+    block_first=asyncio.Event()
+    started_first=asyncio.Event()
+    async def inventory(ak,secret,operation=None,proxy=None):
+        uid=ak.removeprefix('TESTKEY')
+        calls.append((uid,operation[1] if operation else 'inventory',operation[2] if operation else None))
+        if operation:
+            assert operation[0]==uid and operation[1]=='bill'
+            if uid=='200' and not block_first.is_set():
+                started_first.set()
+                await block_first.wait()
+            if uid=='100':raise hub.web.HTTPForbidden(text='账单授权不足')
+            return dict(hub.cloud_bill_report(),states=[('cdt','Normal','—')],total=Decimal('12.345'),
+                        rows=[('internet_traffic','cn-hongkong','GB',Decimal('12.345'))],received=1,matched=1,public=True)
+        return uid,[['i-test'+uid,'—','Running','test','']]
+    with patch.object(hub,'time',clock),patch.object(hub,'aliyun_inventory',inventory):
+        async def login(client):
+            result=await client.post('/login',headers=headers,data=dict(username='admin',password='testing'),allow_redirects=False)
+            assert result.status==303
+            h=dict(headers,Cookie='cdt='+result.cookies['cdt'].value)
+            page=await (await client.get('/?view=aliyun',headers=h)).text()
+            csrf=re.search('name="csrf" value="([0-9a-f]+)"',page)[1]
+            async def post(action,**kw):
+                return await client.post('/aliyun',headers=h,data=dict(csrf=csrf,action=action,**kw),allow_redirects=False)
+            return h,post
+        async def done(db,uid,cycle='2027-04'):
+            for _ in range(100):
+                row=db.execute('SELECT * FROM cloud_account_sync WHERE uid=? AND cycle=?',(uid,cycle)).fetchone()
+                if row and row['finished']:return row
+                await asyncio.sleep(.01)
+            raise AssertionError('monthly sync did not finish')
+        async with TestClient(TestServer(hub.make_app(root,auth,'a'*64))) as client:
+            h,post=await login(client)
+            db=d.connect(root/'pool.sqlite')
+            try:
+                for uid in ('200','100','300'):
+                    assert (await post('add',uid=uid,label=uid,ak='TESTKEY'+uid,secret='secret-test')).status==303
+                assert '自动同步 · 关闭' in await (await client.get('/?view=aliyun',headers=h)).text() and not calls
+                assert (await post('monthly_sync',enabled='yes')).status==303
+                await asyncio.wait_for(started_first.wait(),1)
+                assert (await post('monthly_sync',enabled='yes')).status==303
+                assert db.execute('SELECT uid FROM cloud_account_sync').fetchall()[0][0]=='200'
+                block_first.set()
+                first=await done(db,'200')
+                assert first['started']==start and first['bill_error']==first['inventory_error']==''
+                assert calls==[('200','bill','2027-04'),('200','inventory',None)]
+                page=await (await client.get('/?view=aliyun',headers=h)).text()
+                assert '已尝试 1 / 3' in page and 'i-test200' in page and '查看自动账单' in page
+                res=await post('cached_bill',uid='200')
+                text=await res.text()
+                assert res.status==200 and '12.345 GB' in text and '自动同步快照' in text
+                assert len(calls)==2
+                clock.now=start+3599
+                assert (await post('monthly_sync',enabled='yes')).status==303
+                await asyncio.sleep(.03)
+                assert len(calls)==2
+            finally:db.close()
+        async with TestClient(TestServer(hub.make_app(root,auth,'a'*64))) as client:
+            h,post=await login(client)
+            db=d.connect(root/'pool.sqlite')
+            try:
+                await asyncio.sleep(.03)
+                assert len(calls)==2  # Restart did not reset the persisted hourly interval.
+                clock.now=start+3600
+                assert (await post('monthly_sync',enabled='yes')).status==303
+                second=await done(db,'100')
+                assert second['started']==start+3600 and second['bill_error']=='账单授权不足' and not second['inventory_error']
+                assert calls[-2:]==[('100','bill','2027-04'),('100','inventory',None)]
+                res=await post('cached_bill',uid='100')
+                assert res.status==200 and '账单授权不足' in await res.text()
+                clock.now=start+7200
+                assert (await post('monthly_sync',enabled='yes')).status==303
+                assert (await done(db,'300'))['started']==start+7200
+                clock.now=start+10800
+                assert (await post('monthly_sync',enabled='yes')).status==303
+                await asyncio.sleep(.03)
+                assert len(calls)==6  # An April failure is also an April attempt, not an automatic retry.
+                clock.now=int(hub.dt.datetime(2027,5,1,0,0,tzinfo=d.TZ).timestamp())
+                assert (await post('monthly_sync',enabled='yes')).status==303
+                assert (await done(db,'200','2027-05'))['started']==clock.now
+                assert calls[-2:]==[('200','bill','2027-05'),('200','inventory',None)]
+                assert (await post('monthly_sync')).status==303
+                assert '自动同步 · 关闭' in await (await client.get('/?view=aliyun',headers=h)).text()
+            finally:db.close()
+    print('PASS: hourly one-account sync, one attempt per Beijing month, persisted restart limits, cached CDT and isolated errors')
+
 async def sk5_api_follow(root):
     import hashlib,json,httpx
     from contextlib import asynccontextmanager
@@ -2042,5 +2137,6 @@ if __name__=='__main__':
         asyncio.run(inventory_http())
         asyncio.run(relink_test(Path(tmp)/'relink'))
         asyncio.run(cloud_create_guard_test(Path(tmp)/'cloud-create'))
+        asyncio.run(cloud_account_autosync_test(Path(tmp)/'cloud-account-sync'))
         asyncio.run(sk5_api_follow(Path(tmp)/'sk5-api'))
         asyncio.run(panel(Path(tmp)))

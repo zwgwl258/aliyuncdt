@@ -823,6 +823,16 @@ async def cdt_instances(rpc):
     raise web.HTTPUnprocessableEntity(text='结果过多，未完成查询')
 
 
+def cloud_bill_report():
+    return dict(states=[],rows=[],public=False,eip=False,total=None,received=0,matched=0,instance_error='',bill_error='')
+
+def cloud_health_label(states):
+    if not states:return '未查到'
+    codes={v for _,status,sub in states for v in (status,sub)}
+    for code,label in [('Expired','已停服'),('BandwidthLimited','已受限'),('WaitForLimit','即将受限'),('WaitForExpire','即将停服'),('Creating','创建中')]:
+        if code in codes:return label
+    return '正常' if codes<= {'Normal','—'} and all(s=='Normal' for _,s,_ in states) else '未知'
+
 async def cdt_bill(rpc,uid,cycle):
     from decimal import Decimal
     params=dict(BillingCycle=cycle,ProductCode='cdt',BillOwnerId=uid,IsBillingItem='true',
@@ -935,6 +945,7 @@ async def check_loss(db,cloud_key,bindings,submitting,now,inventory=None,gate=No
 
 CLOUD_ACTIVE=('Running','Starting','Pending')
 CLOUD_HARD_BYTES=195*d.GB
+CLOUD_SYNC_INTERVAL=3600
 
 def cloud_probe_blocked(db,cycle,exit_gb):
     return {uid for uid, in db.execute("""SELECT uid FROM cloud_month_exit WHERE cycle=?
@@ -1144,8 +1155,7 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
                 return cdt_overseas_bytes(data)
             if action=='health':return await cdt_instances(rpc)
             if action=='bill':
-                report=dict(states=[],rows=[],public=False,eip=False,total=None,received=0,matched=0,
-                            instance_error='',bill_error='')
+                report=cloud_bill_report()
                 for name,timeout in [('instance',15),('bill',25)]:
                     query=cdt_instances(rpc) if name=='instance' else cdt_bill(rpc,uid,params)
                     try:
@@ -1534,6 +1544,12 @@ def make_app(root,auth,pin):
     db.execute("""CREATE TABLE IF NOT EXISTS aliyun_quota(
         uid TEXT PRIMARY KEY,cycle TEXT NOT NULL,used INTEGER,checked TEXT,note TEXT NOT NULL)""")
     quota_pending=set()
+    db.execute("""CREATE TABLE IF NOT EXISTS cloud_account_sync(
+        cycle TEXT NOT NULL,uid TEXT NOT NULL,started INTEGER NOT NULL,finished INTEGER NOT NULL DEFAULT 0,
+        inventory_error TEXT NOT NULL DEFAULT '',bill_error TEXT NOT NULL DEFAULT '',bill TEXT NOT NULL DEFAULT '{}',
+        PRIMARY KEY(cycle,uid))""")
+    cloud_sync_wake=asyncio.Event()
+    cloud_sync_active=None
     cloud_key=root/'aliyun.key'
     db.execute("CREATE TABLE IF NOT EXISTS cloud_jobs(ticket TEXT PRIMARY KEY,uid TEXT,action TEXT,created INTEGER,result TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS cloud_create_guard(ticket TEXT PRIMARY KEY,state TEXT NOT NULL,ecs TEXT DEFAULT '')")
@@ -1642,12 +1658,79 @@ def make_app(root,auth,pin):
     async def health(uid,ak,secret):
         try:
             states=await asyncio.wait_for(cloud_inventory(ak,secret,(uid,'health',None)),12)
-            if not states:return '未查到'
-            codes={v for _,status,sub in states for v in (status,sub)}
-            for code,label in [('Expired','已停服'),('BandwidthLimited','已受限'),('WaitForLimit','即将受限'),('WaitForExpire','即将停服'),('Creating','创建中')]:
-                if code in codes:return label
-            return '正常' if codes<= {'Normal','—'} and all(s=='Normal' for _,s,_ in states) else '未知'
+            return cloud_health_label(states)
         except Exception:return '查询失败'
+    async def sync_cloud_account(uid,encrypted,creds,state=None):
+        current=db.execute('SELECT inventory,stamp FROM aliyun_accounts WHERE uid=? AND encrypted=?',
+                           (uid,encrypted)).fetchone()
+        if not current or uid in bindings or uid in submitting:raise web.HTTPConflict(text='账号有任务或已变更，未同步')
+        sync_guard=pending_create(uid,time.time())
+        try:account,rows=await asyncio.wait_for(cloud_inventory(*creds),45)
+        except web.HTTPException:raise
+        except Exception:raise web.HTTPBadGateway(text='阿里云同步失败，保留原数据，请检查网络和授权') from None
+        if account!=uid:raise web.HTTPConflict(text='凭据所属主账号 UID 不符，请核对')
+        if state is None:state=await health(account,*creds)
+        stamp=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S')
+        encoded=json.dumps(rows)
+        if uid in bindings or uid in submitting or not db.execute(
+            'UPDATE aliyun_accounts SET inventory=?,stamp=? WHERE uid=? AND encrypted=? AND inventory=? AND stamp=?',
+            (encoded,stamp,uid,encrypted,*current)).rowcount:
+            raise web.HTTPConflict(text='账号或库存有变化，已保留较新的数据')
+        db.execute('INSERT OR REPLACE INTO cloud_health VALUES(?,?)',(account,state))
+        reconcile_create_sync(uid,sync_guard,rows)
+        async with gate:
+            fresh=db.execute('SELECT inventory,stamp FROM aliyun_accounts WHERE uid=? AND encrypted=?',(uid,encrypted)).fetchone()
+            if fresh and tuple(fresh)==(encoded,stamp) and uid not in bindings and uid not in submitting:
+                reconcile_cloud_nodes(db,uid,rows,int(time.time()))
+        wake.set()
+
+    def last_account_sync():
+        return db.execute('SELECT coalesce(max(started),0) FROM cloud_account_sync').fetchone()[0]
+
+    async def monthly_account_sync():
+        nonlocal cloud_sync_active
+        now=int(time.time())
+        if cloud_sync_active or not get(36,False) or now<last_account_sync()+CLOUD_SYNC_INTERVAL:return
+        cycle=d.month(now)
+        rows=db.execute("""SELECT a.uid,a.encrypted FROM aliyun_accounts a WHERE NOT EXISTS
+            (SELECT 1 FROM cloud_account_sync s WHERE s.uid=a.uid AND s.cycle=?)
+            ORDER BY a.added_order,a.uid""",(cycle,)).fetchall()
+        account=next((r for r in rows if r['uid'] not in bindings and r['uid'] not in submitting),None)
+        if not account:return
+        uid,encrypted=account
+        db.execute('INSERT INTO cloud_account_sync(cycle,uid,started) VALUES(?,?,?)',(cycle,uid,now))
+        cloud_sync_active=uid
+        bill=cloud_bill_report()
+        inventory_error=''
+        try:
+            try:
+                creds=reseller.credentials(cloud_key,token=encrypted)
+            except Exception:
+                inventory_error=bill['bill_error']=bill['instance_error']='无法读取已保存的账号凭据'
+            else:
+                try:bill=await asyncio.wait_for(cloud_inventory(*creds,(uid,'bill',cycle)),55)
+                except web.HTTPException as exc:bill['bill_error']=bill['instance_error']=exc.text
+                except Exception:bill['bill_error']=bill['instance_error']='CDT 账单未查到，请检查网络和授权'
+                state='查询失败' if bill['instance_error'] else cloud_health_label(bill['states'])
+                try:await sync_cloud_account(uid,encrypted,creds,state)
+                except web.HTTPException as exc:inventory_error=exc.text
+                except Exception:inventory_error='库存同步未完成，已保留原数据'
+            if not db.execute('SELECT 1 FROM aliyun_accounts WHERE uid=? AND encrypted=?',(uid,encrypted)).fetchone():
+                bill=cloud_bill_report()
+                inventory_error=bill['bill_error']=bill['instance_error']='账号已移除或变更，本次结果未保存'
+            bill_error=bill.pop('bill_error')
+            db.execute("""UPDATE cloud_account_sync SET finished=?,inventory_error=?,bill_error=?,bill=?
+                WHERE cycle=? AND uid=?""",(int(time.time()),inventory_error,bill_error,json.dumps(bill,default=str),cycle,uid))
+        finally:cloud_sync_active=None
+
+    async def account_sync_clock():
+        while True:
+            cloud_sync_wake.clear()
+            try:await monthly_account_sync()
+            except Exception as exc:print('阿里云账号自动同步未完成',type(exc).__name__,flush=True)
+            try:await asyncio.wait_for(cloud_sync_wake.wait(),60)
+            except asyncio.TimeoutError:pass
+
     def managed(uid):
         return db.execute('SELECT * FROM cloud_auto WHERE uid=?',(uid,)).fetchone()
     def shortage(now):
@@ -1961,7 +2044,16 @@ def make_app(root,auth,pin):
             quota={uid:dict(used=used/CDT_GB if used is not None else None,checked=checked,note=note)
                    for uid,used,checked,note in db.execute('SELECT uid,used,checked,note FROM aliyun_quota WHERE cycle=?',(cycle,))}
             blocked=probe_blocked(now)
+            sync_runs={r['uid']:dict(r) for r in db.execute(
+                'SELECT uid,started,finished,inventory_error,bill_error FROM cloud_account_sync WHERE cycle=?',(cycle,))}
+            sync_count=0
             for account in accounts:
+                run=sync_runs.get(account['uid'])
+                if run:
+                    sync_count+=1
+                    run['status']=('有失败' if run['inventory_error'] or run['bill_error'] else '已同步') if run['finished'] else (
+                        '同步中' if account['uid']==cloud_sync_active else '未完成')
+                account['monthly_sync']=run
                 account['usage']=usage.get(account['uid'])
                 account['quota']=quota.get(account['uid'],{})
                 account['active']=any(r[2] in CLOUD_ACTIVE for r in account['rows'])
@@ -1982,7 +2074,11 @@ def make_app(root,auth,pin):
             for item in db.execute('SELECT * FROM cloud_auto'):
                 due=auto_due(item,policy) if item['ticket'] else 0
                 autos[item['uid']]=dict(item,due=dt.datetime.fromtimestamp(due,d.TZ).isoformat() if due else '')
-            return html(view=view,csrf=sess[1],account_saved=req.query.get('account_saved')=='1',
+            last_sync_start=last_account_sync()
+            monthly_sync=dict(enabled=get(36,False),cycle=cycle,count=sync_count,total=len(accounts),
+                              active=cloud_sync_active,next_slot=dt.datetime.fromtimestamp(last_sync_start+CLOUD_SYNC_INTERVAL,d.TZ).strftime('%m-%d %H:%M')
+                              if last_sync_start and now<last_sync_start+CLOUD_SYNC_INTERVAL else '')
+            return html(view=view,csrf=sess[1],account_saved=req.query.get('account_saved')=='1',monthly_sync=monthly_sync,
                 make_ticket=lambda:secrets.token_hex(16),inbound=get(33,[]),apolicy=policy,health_map=health_map,used_uids=used_uids,autos=autos,meters=meters,cloud_links=links,allrows=allrows,accounts=accounts,shared_image=get(31,''),api_proxy=proxy_view(),jobs=db.execute(
                 "SELECT uid,action,datetime(created,'unixepoch','+8 hours'),result FROM cloud_jobs ORDER BY rowid DESC LIMIT 20").fetchall())
         if view=='reseller':
@@ -2190,6 +2286,19 @@ def make_app(root,auth,pin):
         if req.path=='/aliyun':
             uid=form.get('uid','')
             action=form.get('action')
+            if action=='monthly_sync':
+                put(36,form.get('enabled')=='yes')
+                cloud_sync_wake.set()
+                raise web.HTTPSeeOther('/?view=aliyun')
+            if action=='cached_bill':
+                cycle=d.month(time.time())
+                saved=db.execute("""SELECT s.* FROM cloud_account_sync s JOIN aliyun_accounts a USING(uid)
+                    WHERE s.uid=? AND s.cycle=? AND s.finished>0""",(uid,cycle)).fetchone()
+                if not saved:raise web.HTTPNotFound(text='本月暂无自动账单查询记录')
+                bill=json.loads(saved['bill'])
+                stamp=dt.datetime.fromtimestamp(saved['finished'],d.TZ).strftime('%m-%d %H:%M')
+                return html(view='cloudBill',uid=uid,cycle=cycle,stamp=stamp,cached=True,
+                            inventory_error=saved['inventory_error'],bill_error=saved['bill_error'],**bill)
             if action=='inbound':
                 rules=inbound_rules(form.get('rules',''))
                 if rules and form.get('confirm')!='yes':raise web.HTTPBadRequest(text='请确认入站范围')
@@ -2251,6 +2360,8 @@ def make_app(root,auth,pin):
                 db.execute('DELETE FROM cloud_health WHERE uid=?',(uid,))
                 db.execute('DELETE FROM cloud_auto WHERE uid=?',(uid,))
                 db.execute('DELETE FROM aliyun_quota WHERE uid=?',(uid,))
+                # Retain attempt timestamps for the monthly/hourly limits, but not the removed account's bill.
+                db.execute("UPDATE cloud_account_sync SET bill='{}',inventory_error='',bill_error='',finished=0 WHERE uid=?",(uid,))
                 db.execute('DELETE FROM aliyun_accounts WHERE uid=?',(uid,))
                 raise web.HTTPSeeOther('/?view=aliyun')
             if action=='save_image':
@@ -2398,20 +2509,7 @@ def make_app(root,auth,pin):
                 if wants_json:return web.json_response(dict(saved=True),status=201)
                 raise web.HTTPSeeOther('/?view=aliyun&account_saved=1')
             else:raise web.HTTPBadRequest()
-            sync_guard=pending_create(uid,time.time()) if uid not in bindings and uid not in submitting else None
-            try:account,rows=await asyncio.wait_for(cloud_inventory(ak,secret),45)
-            except web.HTTPException:raise
-            except Exception:raise web.HTTPBadGateway(text='阿里云同步失败，保留原数据，请检查网络和授权') from None
-            if account!=uid:raise web.HTTPConflict(text='凭据所属主账号 UID 不符，请核对')
-            state=await health(account,ak,secret)
-            stamp=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S')
-            if uid in bindings or uid in submitting or account!=uid or not db.execute('UPDATE aliyun_accounts SET inventory=?,stamp=? WHERE uid=? AND encrypted=?',
-                    (json.dumps(rows),stamp,uid,row[0])).rowcount:raise web.HTTPConflict()
-            db.execute('INSERT OR REPLACE INTO cloud_health VALUES(?,?)',(account,state))
-            reconcile_create_sync(uid,sync_guard,rows)
-            async with gate:
-                reconcile_cloud_nodes(db,uid,rows,int(time.time()))
-            wake.set()
+            await sync_cloud_account(uid,row[0],(ak,secret))
             raise web.HTTPSeeOther('/?view=aliyun')
         if req.path=='/reseller':
             nonlocal sync_task,sync_error,session_jar
@@ -2892,9 +2990,11 @@ def make_app(root,auth,pin):
         clock=asyncio.create_task(sync_clock())
         task=asyncio.create_task(worker())
         auto=asyncio.create_task(auto_loop())
+        account_clock=asyncio.create_task(account_sync_clock())
         yield
         auto.cancel()
-        await asyncio.gather(auto,return_exceptions=True)
+        account_clock.cancel()
+        await asyncio.gather(auto,account_clock,return_exceptions=True)
         for job in bindings.values():job.cancel()
         await asyncio.gather(*bindings.values(),return_exceptions=True)
         clock.cancel()

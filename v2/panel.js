@@ -617,7 +617,7 @@ if(el('cloudTabs')){
     if(!menu.matches('.cloud-choice')||!menu.value)return;
     const action=menu.value;
     menu.selectedIndex=0;
-    if(action==='sync'||action==='bill'||action==='quota'){
+    if(action==='sync'||action==='bill'||action==='quota'||action==='cached_bill'){
       menu.form.elements.namedItem('action').value=action;
       menu.form.requestSubmit();
     }else openCloud(action,menu.closest('tr'));
