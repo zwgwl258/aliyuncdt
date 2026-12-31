@@ -1357,7 +1357,7 @@ async def cloud_create_guard_test(root):
                 assert '0.32 GB' in small and 'value="cloudLaunch"' in small and '退解析达标' not in small
                 token='b'*64
                 digest=hub.hashlib.sha256(token.encode()).hexdigest()
-                node_id=db.execute("INSERT INTO nodes(ip,token,cycle,seen) VALUES(?,?,?,?)",
+                node_id=db.execute("INSERT INTO nodes(ip,token,cycle,seen,used) VALUES(?,?,?,?,0)",
                                    ('1.0.0.1',digest,period,current)).lastrowid
                 db.execute('INSERT INTO cloud_probe VALUES(?,?,?,?)',(node_id,digest,'500','i-probe'))
                 db.execute("UPDATE aliyun_accounts SET inventory=? WHERE uid='500'",
