@@ -934,22 +934,12 @@ async def check_loss(db,cloud_key,bindings,submitting,now,inventory=None,gate=No
         break
 
 CLOUD_ACTIVE=('Running','Starting','Pending')
+CLOUD_HARD_BYTES=195*d.GB
 
-def cloud_month_used(db,now):
-    cycle=d.month(now)
-    start=dt.datetime.fromtimestamp(now,d.TZ).replace(day=1,hour=0,minute=0,second=0,microsecond=0)
-    end=(start+dt.timedelta(days=32)).replace(day=1)
-    used={u for u, in db.execute("""SELECT uid FROM cloud_month_use WHERE cycle=?
-        UNION SELECT uid FROM cloud_usage WHERE cycle=? AND used>0""",(cycle,cycle))}
-    for uid,action,result,instance,state in db.execute("""SELECT j.uid,j.action,j.result,g.ecs,g.state
-        FROM cloud_jobs j LEFT JOIN cloud_create_guard g USING(ticket) WHERE j.created>=? AND j.created<?
-        AND j.action IN ('AutoCreate','RunInstances','AutoRelease','CloudGone','dispose')""",
-        (int(start.timestamp()),int(end.timestamp()))):
-        if (action in ('AutoRelease','CloudGone') or action=='dispose' and (result or '').endswith('已核实完成')
-                or action in ('AutoCreate','RunInstances') and (instance or state is None
-                    and re.search(r'(?:^| · )i-[A-Za-z0-9]+(?: · |$)',result or ''))):
-            used.add(uid)
-    return used
+def cloud_probe_blocked(db,cycle,exit_gb):
+    return {uid for uid, in db.execute("""SELECT uid FROM cloud_month_exit WHERE cycle=?
+        UNION SELECT uid FROM cloud_usage WHERE cycle=? GROUP BY uid HAVING sum(used)>=?""",
+        (cycle,cycle,min(exit_gb*d.GB,CLOUD_HARD_BYTES)))}
 
 def auto_create_enabled(c):
     return c.get('monthly') and c.get('create') and c.get('payg_confirmed') is True
@@ -1542,7 +1532,7 @@ def make_app(root,auth,pin):
     cloud_key=root/'aliyun.key'
     db.execute("CREATE TABLE IF NOT EXISTS cloud_jobs(ticket TEXT PRIMARY KEY,uid TEXT,action TEXT,created INTEGER,result TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS cloud_create_guard(ticket TEXT PRIMARY KEY,state TEXT NOT NULL,ecs TEXT DEFAULT '')")
-    db.execute("""CREATE TABLE IF NOT EXISTS cloud_month_use(cycle TEXT NOT NULL,uid TEXT NOT NULL,
+    db.execute("""CREATE TABLE IF NOT EXISTS cloud_month_exit(cycle TEXT NOT NULL,uid TEXT NOT NULL,
         PRIMARY KEY(cycle,uid))""")
     plans={}
     bindings={}
@@ -1568,6 +1558,11 @@ def make_app(root,auth,pin):
             LEFT JOIN cloud_base b ON b.node=p.node AND b.cycle=? WHERE p.node=? AND digest=?
             ON CONFLICT(cycle,uid,ecs) DO UPDATE SET used=excluded.used
             WHERE excluded.used>cloud_usage.used""",(cycle,used,cycle,node,key))
+        db.execute("""INSERT OR IGNORE INTO cloud_month_exit
+            SELECT ?,p.uid FROM cloud_probe p JOIN nodes n ON n.id=p.node AND n.token=p.digest
+            WHERE p.node=? AND p.digest=? AND n.cycle=?
+            AND (n.reached_at IS NOT NULL OR ?>=n.exit_gb*? OR ?>=?)""",
+            (cycle,node,key,cycle,used,d.GB,used,CLOUD_HARD_BYTES))
     for entry in db.execute("""SELECT n.id,n.token,n.cycle,n.used FROM nodes n JOIN cloud_probe p
             ON n.id=p.node AND n.token=p.digest WHERE n.seen>0""").fetchall():
         account_usage(*entry)
@@ -1601,10 +1596,13 @@ def make_app(root,auth,pin):
         db.execute('INSERT INTO cloud_jobs VALUES(?,?,?,?,?)',(ticket,uid,op,now,result))
         db.execute("INSERT INTO cloud_create_guard(ticket,state) VALUES(?,'prepared')",(ticket,))
 
+    def probe_blocked(now):
+        return cloud_probe_blocked(db,d.month(now),d.threshold(get(7,d.DEFAULT_POLICY),now))
+
     def create_payload(params,ticket,auto_uid=None):
         def before_submit():
-            if auto_uid is not None and auto_uid in cloud_month_used(db,time.time()):
-                raise web.HTTPConflict(text='账号本月已使用，未提交创建 ECS')
+            if auto_uid is not None and auto_uid in probe_blocked(time.time()):
+                raise web.HTTPConflict(text='账号已达本月探针流量线，未提交创建 ECS')
             # Flush the marker before sending even if the host loses power during the request.
             db.execute('PRAGMA synchronous=FULL')
             try:updated=db.execute("UPDATE cloud_create_guard SET state='sent' WHERE ticket=? AND state='prepared'",(ticket,))
@@ -1617,12 +1615,6 @@ def make_app(root,auth,pin):
             raise ValueError('创建响应没有有效实例 ID')
         db.execute("UPDATE cloud_create_guard SET state='accepted',ecs=? WHERE ticket=? AND state IN ('prepared','sent')",
                    (instance,ticket))
-        db.execute("INSERT OR IGNORE INTO cloud_month_use SELECT ?,uid FROM cloud_jobs WHERE ticket=?",
-                   (d.month(time.time()),ticket))
-
-    def remember_cloud_running(uid,rows,now):
-        if any(row[2] in CLOUD_ACTIVE for row in rows):
-            db.execute('INSERT OR IGNORE INTO cloud_month_use VALUES(?,?)',(d.month(now),uid))
 
     def observed_create(uid,instance):
         db.execute("""UPDATE cloud_create_guard SET state='cleared' WHERE state='accepted' AND ecs=?
@@ -1640,9 +1632,8 @@ def make_app(root,auth,pin):
             ON CONFLICT(ticket) DO UPDATE SET state='cleared' WHERE state='prepared'""",(ticket,))
         db.execute("UPDATE cloud_auto SET ticket='',enabled=0,note='已同步确认未创建' WHERE uid=? AND ticket=?",(uid,ticket))
         db.execute("UPDATE cloud_jobs SET result=result||' · 已同步确认无实例，可重新预检' WHERE ticket=?",(ticket,))
-    def unavailable(uid,now,month_used):
-        return (uid in month_used or occupied(uid,now)
-                or spent(uid,d.month(now))>=d.threshold(get(7,d.DEFAULT_POLICY),now)*d.GB)
+    def unavailable(uid,now,blocked):
+        return uid in blocked or occupied(uid,now)
     async def health(uid,ak,secret):
         try:
             states=await asyncio.wait_for(cloud_inventory(ak,secret,(uid,'health',None)),12)
@@ -1768,10 +1759,10 @@ def make_app(root,auth,pin):
                 if count>=c['daily'] or now-(recent or 0)<600:continue
                 image=get(31,'')
                 _,params=cloud_plan({},image)
-                month_used=cloud_month_used(db,now)
+                blocked=probe_blocked(now)
                 for r in db.execute("SELECT * FROM aliyun_accounts LEFT JOIN cloud_auto USING(uid) WHERE coalesce(ticket,'')='' ORDER BY added_order,uid").fetchall():
                     uid=r['uid']
-                    if unavailable(uid,now,month_used) or json.loads(r['inventory']) or retry_after.get(uid,0)>now:continue
+                    if unavailable(uid,now,blocked) or json.loads(r['inventory']) or retry_after.get(uid,0)>now:continue
                     retry_after[uid]=now+900
                     try:
                         creds=reseller.credentials(cloud_key,token=r['encrypted'])
@@ -1779,9 +1770,8 @@ def make_app(root,auth,pin):
                         if account!=uid:break
                         state=await health(uid,*creds) if not rows else None
                         if rows or state!='正常':
-                            if db.execute("UPDATE aliyun_accounts SET inventory=?,stamp=? WHERE uid=? AND encrypted=?",
-                                          (json.dumps(rows),dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S'),uid,r['encrypted'])).rowcount:
-                                remember_cloud_running(uid,rows,time.time())
+                            db.execute("UPDATE aliyun_accounts SET inventory=?,stamp=? WHERE uid=? AND encrypted=?",
+                                       (json.dumps(rows),dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S'),uid,r['encrypted']))
                             break
                     except Exception:
                         db.execute("UPDATE cloud_auto SET note='库存查询失败' WHERE uid=?",(uid,))
@@ -1790,7 +1780,7 @@ def make_app(root,auth,pin):
                     if not shortage(time.time()) or get(32,defaults)!=c or get(31,'')!=image:break
                     ticket=secrets.token_hex(16)
                     now=int(time.time())
-                    if unavailable(uid,now,cloud_month_used(db,now)) or not db.execute('SELECT 1 FROM aliyun_accounts WHERE uid=? AND encrypted=?',(uid,r['encrypted'])).fetchone():continue
+                    if unavailable(uid,now,probe_blocked(now)) or not db.execute('SELECT 1 FROM aliyun_accounts WHERE uid=? AND encrypted=?',(uid,r['encrypted'])).fetchone():continue
                     retry_after.pop(uid,None)
                     db.execute("INSERT OR REPLACE INTO cloud_auto(uid,ticket,born,note) VALUES(?,?,?,'正在部署')",(uid,ticket,now))
                     reserve_create(ticket,uid,'AutoCreate',now,'待核对')
@@ -1965,13 +1955,14 @@ def make_app(root,auth,pin):
             usage=dict(db.execute("SELECT uid,sum(used) FROM cloud_usage WHERE cycle=? GROUP BY uid",(cycle,)))
             quota={uid:dict(used=used/CDT_GB if used is not None else None,checked=checked,note=note)
                    for uid,used,checked,note in db.execute('SELECT uid,used,checked,note FROM aliyun_quota WHERE cycle=?',(cycle,))}
-            used_this_month=cloud_month_used(db,now)
+            blocked=probe_blocked(now)
             for account in accounts:
                 account['usage']=usage.get(account['uid'])
                 account['quota']=quota.get(account['uid'],{})
                 account['active']=any(r[2] in CLOUD_ACTIVE for r in account['rows'])
-                account['used_this_month']=account['uid'] in used_this_month
-            accounts.sort(key=lambda a:0 if a['active'] else 2 if a['used_this_month'] else 1)
+                account['probe_blocked']=account['uid'] in blocked
+                account['exhausted']=(account['usage'] or 0)>=CLOUD_HARD_BYTES
+            accounts.sort(key=lambda a:2 if a['probe_blocked'] else 0 if a['active'] else 1)
             allrows=[row for account in accounts for row in account['rows']]
             seen=set()
             for item in allrows:
@@ -1981,7 +1972,7 @@ def make_app(root,auth,pin):
             policy=get(32,defaults)
             policy=dict(policy,create=auto_create_enabled(policy))
             health_map=dict(db.execute('SELECT uid,state FROM cloud_health'))
-            used_uids={a['uid'] for a in accounts if occupied(a['uid'],now) or (a['usage'] or 0)>=195*d.GB}
+            used_uids={a['uid'] for a in accounts if occupied(a['uid'],now) or a['exhausted']}
             autos={}
             for item in db.execute('SELECT * FROM cloud_auto'):
                 due=auto_due(item,policy) if item['ticket'] else 0
@@ -2409,7 +2400,6 @@ def make_app(root,auth,pin):
                     (json.dumps(rows),stamp,uid,row[0])).rowcount:raise web.HTTPConflict()
             db.execute('INSERT OR REPLACE INTO cloud_health VALUES(?,?)',(account,state))
             reconcile_create_sync(uid,sync_guard,rows)
-            remember_cloud_running(uid,rows,time.time())
             async with gate:
                 reconcile_cloud_nodes(db,uid,rows,int(time.time()))
             wake.set()
