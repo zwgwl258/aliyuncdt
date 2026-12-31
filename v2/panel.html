@@ -566,7 +566,7 @@
 <label>密码<input name="password" type="password" autocomplete="new-password" placeholder="{{'原地址与账号不变可留空' if api_proxy.has_secret else '无认证可留空'}}"></label>
 </fieldset>
 <fieldset id="cloudProxyFollow" {% if api_proxy.mode!='follow' %}hidden disabled{% endif %}>
-<p class="note">SK5 状态：{{api_proxy.sk5_state}}{% if api_proxy.sk5_node %} · #{{api_proxy.sk5_node}} · {{api_proxy.sk5_ip}}:{{api_proxy.sk5_port}}{% endif %}。跟随多节点待命时会先测试可用出口；没有可用节点不走直连。</p>
+<p class="note">SK5 状态：{{api_proxy.sk5_state}}{% if api_proxy.sk5_node %} · {% if api_proxy.sk5_pool %}当前出口 {% endif %}#{{api_proxy.sk5_node}} · {{api_proxy.sk5_ip}}:{{api_proxy.sk5_port}}{% endif %}。{% if api_proxy.sk5_pool %}从就绪节点随机选可用出口，固定 30 分钟。到期或失效后，下次请求重新选择；已开始的请求不重发。{% endif %}没有可用节点不走直连。</p>
 <label>当前 SK5 密码<input name="follow_password" type="password" autocomplete="new-password" placeholder="{{'SK5 密码未更改可留空' if api_proxy.follow_saved else '首次设置需要填写'}}"></label>
 </fieldset>
 <p role="status" id="cloudProxyStatus"></p>

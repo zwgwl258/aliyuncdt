@@ -1901,22 +1901,61 @@ async def sk5_api_follow(root):
             calls.clear()
             bad.clear()
             slow.add('socks5://8.8.8.8:1080')
-            assert (await post('/aliyun',action='sync',uid='123')).status==303
-            assert calls==['socks5://9.9.9.9:1080']*2
-            transport_fault.add('socks5://9.9.9.9:1080')
-            calls.clear()
-            assert (await post('/aliyun',action='sync',uid='123')).status==502
-            assert calls==['socks5://9.9.9.9:1080']  # No replay after the RPC starts.
-            calls.clear()
-            assert (await post('/aliyun',action='sync',uid='123')).status==303
-            assert calls==['socks5://8.8.8.8:1080']*2
-            db.execute("UPDATE nodes SET ny='ready' WHERE id IN (1,2)")
-            assert not (await poll('8.8.8.8','a'*64,first['rev']))['enabled']
-            assert not (await poll('9.9.9.9','b'*64,second['rev']))['enabled']
-            calls.clear()
-            assert (await post('/aliyun',action='sync',uid='123')).status==503 and calls==[]
+            preferred=1
+            def choose_first(_,targets):
+                targets.sort(key=lambda item:item['node']!=preferred)
+            clock=SimpleNamespace(offset=0,time=time.time)
+            clock.monotonic=lambda:time.monotonic()+clock.offset
+            async def refresh_ready():
+                await poll('8.8.8.8','a'*64,first['rev'])
+                await poll('9.9.9.9','b'*64,second['rev'])
+            with patch.object(hub,'time',clock),patch.object(hub.secrets.SystemRandom,'shuffle',choose_first):
+                first_route='socks5://8.8.8.8:1080'
+                second_route='socks5://9.9.9.9:1080'
+                probes.clear()
+                assert (await post('/aliyun',action='sync',uid='123')).status==303
+                assert calls==[first_route]*2 and probes==[first_route]  # Random choice, not fastest or most quota.
+                body=await (await client.get('/?view=aliyun',headers=user)).text()
+                assert '当前出口 #1' in body and '固定 30 分钟' in body
+                preferred=2
+                clock.offset+=1795
+                await refresh_ready()
+                calls.clear()
+                probes.clear()
+                assert (await post('/aliyun',action='sync',uid='123')).status==303
+                assert calls==[first_route]*2 and not probes
+                clock.offset+=10
+                preferred=1
+                bad.add(first_route)
+                await refresh_ready()
+                calls.clear()
+                assert (await post('/aliyun',action='sync',uid='123')).status==303
+                assert calls==[second_route]*2 and probes==[first_route,second_route]
+                bad.clear()
+                clock.offset+=21
+                await refresh_ready()
+                transport_fault.add(second_route)
+                calls.clear()
+                assert (await post('/aliyun',action='sync',uid='123')).status==502
+                assert calls==[second_route]  # No replay after the RPC starts.
+                transport_fault.clear()
+                preferred=2
+                calls.clear()
+                assert (await post('/aliyun',action='sync',uid='123')).status==303
+                assert calls==[first_route]*2  # The failed peer is in cooldown even if shuffled first.
+                clock.offset+=21
+                db.execute("UPDATE nodes SET ny='ready' WHERE id=1")
+                assert not (await poll('8.8.8.8','a'*64,first['rev']))['enabled']
+                await poll('9.9.9.9','b'*64,second['rev'])
+                calls.clear()
+                assert (await post('/aliyun',action='sync',uid='123')).status==303
+                assert calls==[second_route]*2  # Readiness loss breaks the lease before 30 minutes.
+                db.execute("UPDATE nodes SET ny='ready' WHERE id=2")
+                assert not (await poll('9.9.9.9','b'*64,second['rev']))['enabled']
+                calls.clear()
+                assert (await post('/aliyun',action='sync',uid='123')).status==503 and calls==[]
     db.close()
-    print('PASS: SK5 single and multi-node modes; API pool probes, switches after transport failure, no replays or direct fallback')
+    print('PASS: SK5 random API exit, 30-minute reuse, timed rotation, early failover, no replay or direct fallback')
 
 
 async def native_release_test():

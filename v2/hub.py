@@ -1204,6 +1204,7 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
         if len({r[0] for r in rows})!=result['TotalCount']:raise ValueError()
         return account_id,rows
 
+SK5_FOLLOW_SECONDS=30*60
 SK5_NY_ELIGIBLE="""phase!='retired' AND ny='running' AND seen>? AND net!='bad'
     AND cloud_drain=0 AND cloud_gone IS NULL AND cycle=? AND reached_at IS NULL AND used<exit_gb*1000000000"""
 
@@ -1267,13 +1268,15 @@ def make_app(root,auth,pin):
         cfg=get(35,{})
         sk5=sk5_view()
         current=follow_choice.get('target',{})
-        if (not sk5.get('pool') or current.get('rev')!=sk5.get('rev') or
-                not any(r['id']==current.get('node') and r['ip']==current.get('host') for r in sk5_pool_nodes(sk5))):
+        if (not cfg.get('enabled') or cfg.get('mode')!='follow' or not sk5.get('pool')
+                or time.monotonic()>=follow_choice.get('until',0)
+                or current.get('rev')!=sk5.get('rev')
+                or not any(r['id']==current.get('node') and r['ip']==current.get('host') for r in sk5_pool_nodes(sk5))):
             current={}
         return dict(host=cfg.get('host',''),port=cfg.get('port',1080),username=cfg.get('username',''),
                     enabled=cfg.get('enabled',False),has_secret=bool(cfg.get('secret')),
                     mode=cfg.get('mode','manual'),follow_saved=bool(cfg.get('follow_secret')),
-                    sk5_state=sk5['state'],sk5_node=current.get('node') or sk5.get('node'),
+                    sk5_state=sk5['state'],sk5_pool=bool(sk5.get('pool')),sk5_node=current.get('node') or sk5.get('node'),
                     sk5_ip=current.get('host') or sk5.get('ip'),sk5_port=sk5.get('port'))
 
     async def probe_proxy(client):
@@ -1290,7 +1293,7 @@ def make_app(root,auth,pin):
     async def probe_pool(targets,password,failed=None):
         import httpx
         order=list(targets)
-        if failed is None:secrets.SystemRandom().shuffle(order)
+        secrets.SystemRandom().shuffle(order)
         pending=iter(order)
         async def probe(client):
             status=await probe_proxy(client)
@@ -1307,7 +1310,9 @@ def make_app(root,auth,pin):
                     pass
                 if failed is not None:failed[(target['host'],target['port'])]=time.monotonic()+20
             return None
-        tasks=[asyncio.create_task(check()) for _ in range(min(4,len(order)))]
+        # Connection tests may race; live selection follows the shuffled order, not relative latency.
+        workers=4 if failed is None else 1
+        tasks=[asyncio.create_task(check()) for _ in range(min(workers,len(order)))]
         try:
             for task in asyncio.as_completed(tasks,timeout=9):
                 result=await task
@@ -1337,7 +1342,7 @@ def make_app(root,auth,pin):
             target,proxy,_=await probe_pool(eligible,password,follow_backoff)
             if cfg!=get(35,{}) or target not in follow_targets():
                 raise web.HTTPServiceUnavailable(text='SK5 出口已切换，请重试。')
-            follow_choice.update(target=target,secret=cfg['follow_secret'],until=time.monotonic()+20)
+            follow_choice.update(target=target,secret=cfg['follow_secret'],until=time.monotonic()+SK5_FOLLOW_SECONDS)
             return target,proxy
 
     async def cloud_inventory(*args):
@@ -2120,6 +2125,8 @@ def make_app(root,auth,pin):
             old=get(35,{})
             if action=='disable':
                 put(35,dict(old,enabled=False))
+                follow_choice.clear()
+                follow_backoff.clear()
                 return web.json_response(dict(message='已关闭，阿里云 API 恢复直连。'))
             mode=form.get('mode','manual')
             if mode not in ('manual','follow'):raise web.HTTPBadRequest()
@@ -2177,6 +2184,8 @@ def make_app(root,auth,pin):
                 put(35,dict(old,enabled=True,mode='follow',follow_secret=cfg['secret'],follow_key=target['key']))
             else:
                 put(35,dict(old,mode='manual',enabled=True,**cfg))
+            follow_choice.clear()
+            follow_backoff.clear()
             return web.json_response(dict(message='已启用，后续阿里云 API 请求将通过代理。'))
         if req.path=='/aliyun':
             uid=form.get('uid','')
