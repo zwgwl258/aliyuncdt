@@ -1511,7 +1511,13 @@ def make_app(root,auth,pin):
     sync_error=''
     session_jar=None
     db.execute("CREATE TABLE IF NOT EXISTS aliyun_cdt(uid TEXT PRIMARY KEY,status TEXT,checked TEXT)")
-    db.execute("CREATE TABLE IF NOT EXISTS aliyun_accounts(uid TEXT PRIMARY KEY,label TEXT,encrypted TEXT,inventory TEXT,stamp TEXT)")
+    db.execute("""CREATE TABLE IF NOT EXISTS aliyun_accounts(
+        uid TEXT PRIMARY KEY,label TEXT,encrypted TEXT,inventory TEXT,stamp TEXT,added_order INTEGER NOT NULL DEFAULT 0)""")
+    if 'added_order' not in {r[1] for r in db.execute('PRAGMA table_info(aliyun_accounts)')}:
+        db.execute('ALTER TABLE aliyun_accounts ADD COLUMN added_order INTEGER NOT NULL DEFAULT 0')
+    # Older databases did not record addition times; preserve their existing insertion order.
+    last_added=db.execute('SELECT coalesce(max(added_order),0) FROM aliyun_accounts').fetchone()[0]
+    db.execute('UPDATE aliyun_accounts SET added_order=?+rowid WHERE added_order=0',(last_added,))
     db.execute("""CREATE TABLE IF NOT EXISTS aliyun_quota(
         uid TEXT PRIMARY KEY,cycle TEXT NOT NULL,used INTEGER,checked TEXT,note TEXT NOT NULL)""")
     quota_pending=set()
@@ -1917,7 +1923,7 @@ def make_app(root,auth,pin):
         cfg=get(2,{})
         if view=='aliyun':
             accounts=[dict(uid=u,label=l,rows=json.loads(i),stamp=t,cdt=c,checked=k) for u,l,i,t,c,k in
-                db.execute("SELECT uid,label,inventory,stamp,status,checked FROM aliyun_accounts LEFT JOIN aliyun_cdt USING(uid) ORDER BY label,uid")]
+                db.execute("SELECT uid,label,inventory,stamp,status,checked FROM aliyun_accounts LEFT JOIN aliyun_cdt USING(uid) ORDER BY added_order,uid")]
             meters={ip:(node,used) for ip,node,used in db.execute(
                 'SELECT ip,min(id),max(used) FROM nodes WHERE archived_at IS NULL GROUP BY ip HAVING count(*)=1 AND max(cycle)=?',
                 (d.month(time.time()),))}
@@ -2349,7 +2355,8 @@ def make_app(root,auth,pin):
                 if not re.fullmatch('[1-9][0-9]{0,19}',uid):
                     return reject(web.HTTPBadRequest,'请输入主账号数字 UID。')
                 encrypted=reseller.credentials(cloud_key,values=[ak,secret])
-                if not db.execute("""INSERT INTO aliyun_accounts(uid,label,encrypted,inventory,stamp) VALUES(?,?,?,?,?)
+                if not db.execute("""INSERT INTO aliyun_accounts(uid,label,encrypted,inventory,stamp,added_order)
+                    VALUES(?,?,?,?,?,(SELECT coalesce(max(added_order),0)+1 FROM aliyun_accounts))
                     ON CONFLICT(uid) DO NOTHING""",(uid,label,encrypted,'[]','')).rowcount:
                     return reject(web.HTTPConflict,'该 UID 已接入。若刚刚已点过保存，请刷新列表核对，不用重复添加。')
                 if wants_json:return web.json_response(dict(saved=True),status=201)

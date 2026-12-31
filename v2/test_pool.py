@@ -1292,6 +1292,11 @@ async def cloud_quota_api_test():
 
 async def cloud_create_guard_test(root):
     root.mkdir()
+    legacy=d.connect(root/'pool.sqlite')
+    legacy.execute("CREATE TABLE aliyun_accounts(uid TEXT PRIMARY KEY,label TEXT,encrypted TEXT,inventory TEXT,stamp TEXT)")
+    legacy.executemany("INSERT INTO aliyun_accounts VALUES(?,?,'unused','[]','')",
+                       [('510','z-first'),('500','a-second')])
+    legacy.close()
     auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
     headers={'Host':'1.1.1.1:8787','Origin':'https://1.1.1.1:8787'}
     with patch.object(hub,'ipv4',return_value='1.0.0.1'):
@@ -1328,6 +1333,13 @@ async def cloud_create_guard_test(root):
             db=d.connect(root/'pool.sqlite')
             try:
                 import json
+                assert re.findall(r'<tr data-uid="(\d+)"',await page())==['510','500','123']
+                assert (await add_json(uid='101',label='a-new')).status==201
+                db.execute("UPDATE aliyun_accounts SET stamp='2026-12-31 16:00:00' WHERE uid='500'")
+                db.execute('VACUUM')
+                assert re.findall(r'<tr data-uid="(\d+)"',await page())==['510','500','123','101']
+                db.execute("DELETE FROM aliyun_accounts WHERE uid!='123'")
+                print('PASS: Aliyun account addition order survives legacy migration, sync and VACUUM')
                 cycle=d.month(time.time())
                 db.execute("INSERT INTO cloud_usage VALUES(?,'123','isolated-test',320000000)",(cycle,))
                 assert '待查询' in await page() and '0.32 GB' in await page() and '200.00 GB' not in await page()
