@@ -1338,8 +1338,34 @@ async def cloud_create_guard_test(root):
                 db.execute("UPDATE aliyun_accounts SET stamp='2026-12-31 16:00:00' WHERE uid='500'")
                 db.execute('VACUUM')
                 assert re.findall(r'<tr data-uid="(\d+)"',await page())==['510','500','123','101']
-                db.execute("DELETE FROM aliyun_accounts WHERE uid!='123'")
                 print('PASS: Aliyun account addition order survives legacy migration, sync and VACUUM')
+                current=int(time.time())
+                period=d.month(current)
+                reset=(hub.dt.datetime.fromtimestamp(current,d.TZ).replace(day=1,hour=0,minute=0,second=0,microsecond=0)
+                       +hub.dt.timedelta(days=32)).replace(day=1).timestamp()
+                db.execute("INSERT INTO cloud_usage VALUES(?,'510','i-spent',1)",(period,))
+                db.execute("INSERT INTO cloud_usage VALUES(?,'123','i-zero',0)",(period,))
+                db.execute("INSERT INTO cloud_jobs VALUES('known','101','RunInstances',?,'已创建')",(current,))
+                db.execute("INSERT INTO cloud_create_guard VALUES('known','cleared','i-known')")
+                db.execute("UPDATE aliyun_accounts SET inventory=? WHERE uid='101'",
+                           (json.dumps([['i-known','—','Running','—']]),))
+                db.execute("INSERT INTO cloud_jobs VALUES('failed','123','RunInstances',?,'结果不明')",(current,))
+                db.execute("INSERT INTO cloud_create_guard VALUES('failed','sent','')")
+                db.execute("INSERT INTO cloud_month_use VALUES(?,'500')",(d.month(reset-33*86400),))
+                db.execute("INSERT INTO aliyun_quota VALUES('500',?,50,NULL,'')",(period,))
+                assert hub.cloud_month_used(db,reset-1)=={'510','101'}
+                assert hub.cloud_month_used(db,reset)==set()
+                ranked=await page()
+                assert re.findall(r'<tr data-uid="(\d+)"',ranked)==['101','500','123','510']
+                used_row=ranked.split('<tr data-uid="510">')[1].split('</tr>')[0]
+                assert '>本月已用</span>' in used_row and 'value="cloudLaunch"' in used_row
+                db.execute("UPDATE aliyun_accounts SET inventory='[]' WHERE uid='101'")
+                assert re.findall(r'<tr data-uid="(\d+)"',await page())==['500','123','510','101']
+                db.execute("DELETE FROM aliyun_accounts WHERE uid!='123'")
+                db.execute("DELETE FROM cloud_usage WHERE ecs IN ('i-spent','i-zero')")
+                db.execute("DELETE FROM cloud_jobs WHERE ticket IN ('known','failed')")
+                db.execute("DELETE FROM cloud_create_guard WHERE ticket IN ('known','failed')")
+                print('PASS: active/standby/monthly-used account order; Beijing reset; pending submit and CDT cache not treated as usage')
                 cycle=d.month(time.time())
                 db.execute("INSERT INTO cloud_usage VALUES(?,'123','isolated-test',320000000)",(cycle,))
                 assert '待查询' in await page() and '0.32 GB' in await page() and '200.00 GB' not in await page()
@@ -1394,6 +1420,7 @@ async def cloud_create_guard_test(root):
                 assert (await sync(rows=[['i-other','—','Running','small']])).status==303
                 assert state(ticket)=='prepared'
                 assert (await sync()).status==303 and state(ticket)=='cleared'
+                assert '123' in hub.cloud_month_used(db,time.time()) and '>本月已用</span>' in await page()
 
                 async def unknown(ak,secret,op=None):
                     if not op:return '123',[]
