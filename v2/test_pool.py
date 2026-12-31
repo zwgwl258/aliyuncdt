@@ -1233,7 +1233,7 @@ async def relink_test(root):
                             assert lost.await_count==count
                     db.execute("DELETE FROM nodes WHERE ip='9.9.9.9'")
                     account_page=await (await client.get('/?view=aliyun',headers=login)).text()
-                    assert '128.00 GB' in account_page and '72.00 GB' in account_page
+                    assert '128.00 GB' in account_page and '72.00 GB' not in account_page and '待查询' in account_page
                 assert 'm-test' in await (await client.get('/?view=aliyun',headers=login)).text()
                 assert (await cloud(action='remove',uid='123',confirm='yes')).status==303
                 assert not db.execute("SELECT 1 FROM aliyun_cdt WHERE uid='123'").fetchone()
@@ -1249,6 +1249,46 @@ async def relink_test(root):
             assert tuple(db.execute('SELECT id,ip,used,joined FROM nodes').fetchone())==(47,ip,180210000000,now-600)
             assert hub.link_inventory(db,snap['rows'],now)['matched']==1
             db.close()
+
+async def cloud_quota_api_test():
+    from base64 import b64encode
+    from urllib.parse import quote
+    import hmac
+    import httpx
+    gb=hub.CDT_GB
+    rows=[dict(BusinessRegionId=region,Traffic=count*gb) for region,count in
+          [('cn-hangzhou',10),('cn-hongkong',1.5),('ap-southeast-1',2),('us-west-1',.5)]]
+    assert hub.cdt_overseas_bytes(dict(TrafficDetails=rows))==4*gb
+    assert hub.cdt_overseas_bytes(dict(TrafficDetails=[]))==0
+    for data in [{},dict(TrafficDetails=[{}]),dict(TrafficDetails=[],NextToken='more'),
+                 dict(TrafficDetails=[dict(BusinessRegionId='cn-hongkong',Traffic=-1)])]:
+        try:hub.cdt_overseas_bytes(data)
+        except hub.web.HTTPBadGateway:pass
+        else:raise AssertionError(data)
+    requests=[]
+    status=200
+    async def request(self,method,url,**kw):
+        requests.append((method,url))
+        if url.startswith('https://sts.'):
+            return httpx.Response(200,json=dict(IdentityType='RAMUser',AccountId='123'))
+        assert method=='POST' and url.startswith('https://cdt.aliyuncs.com/?')
+        query,signature=url.split('?')[1].split('&Signature=')
+        assert 'Action=ListCdtInternetTraffic' in query and 'Version=2021-08-13' in query
+        signed=b64encode(hmac.digest(b'example-secret&',('POST&%2F&'+quote(query,safe='')).encode(),'sha1')).decode()
+        assert signature==quote(signed,safe='')
+        return httpx.Response(status,json=dict(TrafficDetails=rows) if status==200 else dict(Code='AccessDenied'))
+    with patch.object(httpx.AsyncClient,'request',request):
+        assert await hub.aliyun_inventory('example-ak','example-secret',('123','quota',None))==4*gb
+        assert len(requests)==2
+        try:await hub.aliyun_inventory('example-ak','example-secret',('456','quota',None))
+        except hub.web.HTTPForbidden:pass
+        else:raise AssertionError('CDT UID check skipped')
+        assert len(requests)==3
+        status=403
+        try:await hub.aliyun_inventory('example-ak','example-secret',('123','quota',None))
+        except hub.web.HTTPForbidden as exc:assert 'cdt:ListCdtInternetTraffic' in exc.text
+        else:raise AssertionError('CDT authorization error swallowed')
+    print('PASS: CDT read-only API, verified UID, mainland separation, zero and malformed responses')
 
 async def cloud_create_guard_test(root):
     root.mkdir()
@@ -1288,6 +1328,28 @@ async def cloud_create_guard_test(root):
             db=d.connect(root/'pool.sqlite')
             try:
                 import json
+                cycle=d.month(time.time())
+                db.execute("INSERT INTO cloud_usage VALUES(?,'123','isolated-test',320000000)",(cycle,))
+                assert '待查询' in await page() and '0.32 GB' in await page() and '200.00 GB' not in await page()
+                with patch.object(hub,'aliyun_inventory',return_value=0) as inventory:
+                    assert (await cloud('quota')).status==303
+                    updated=await page()
+                    assert '200.00 GB' in updated and '0.00 GB' in updated and '0.32 GB' in updated
+                    inventory.assert_awaited_once_with('dummykey','demoSecret',('123','quota',None))
+                with patch.object(hub,'aliyun_inventory',return_value=25*hub.CDT_GB):
+                    assert (await cloud('quota')).status==303
+                with patch.object(hub,'aliyun_inventory',side_effect=OSError):
+                    assert (await cloud('quota')).status==303
+                cached=await page()
+                assert '175.00 GB' in cached and '更新失败，保留上次数据' in cached
+                assert db.execute("SELECT used FROM cloud_usage WHERE uid='123'").fetchone()[0]==320000000
+                db.execute("UPDATE aliyun_quota SET cycle='2000-01' WHERE uid='123'")
+                assert '175.00 GB' not in await page() and '待查询' in await page()
+                with patch.object(hub,'aliyun_inventory',side_effect=OSError):
+                    assert (await cloud('quota')).status==303
+                assert '175.00 GB' not in await page() and '查询失败' in await page()
+                db.execute("DELETE FROM cloud_usage WHERE ecs='isolated-test'")
+                print('PASS: CDT panel snapshot, failure retention, monthly reset, isolated probe usage')
                 old_policy=dict(create=True,monthly=True,timer=True,traffic=True,daily=3,hours=24,delay=30)
                 db.execute('INSERT OR REPLACE INTO settings VALUES(32,?)',(json.dumps(old_policy),))
                 assert not hub.auto_create_enabled(old_policy)
@@ -1849,6 +1911,7 @@ async def native_release_test():
 
 
 if __name__=='__main__':
+    asyncio.run(cloud_quota_api_test())
     asyncio.run(native_release_test())
     sk5_failover()
     legacy_lines()

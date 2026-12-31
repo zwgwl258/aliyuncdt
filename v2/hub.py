@@ -1055,6 +1055,24 @@ async def recycle(rpc,r,allowed):
     if allowed('release'):await call('ReleaseEipAddress',AllocationId=alloc)
     return '核实 EIP 释放'
 
+CDT_GB=1024**3
+
+def cdt_overseas_bytes(data):
+    rows=data.get('TrafficDetails') if isinstance(data,dict) and not data.get('NextToken') and not data.get('Code') else None
+    total=0
+    if isinstance(rows,list):
+        for row in rows:
+            if not isinstance(row,dict):break
+            region=row.get('BusinessRegionId')
+            amount=row.get('Traffic')
+            if not isinstance(region,str) or not re.fullmatch('[a-z]{2}(?:-[a-z0-9]+)+',region):break
+            if type(amount) not in (int,float) or not 0<=amount<2**63 or int(amount)!=amount:break
+            if not region.startswith('cn-') or region in ('cn-hongkong','cn-macao','cn-macau','cn-taiwan'):
+                total+=int(amount)
+        else:
+            if total<2**63:return total
+    raise web.HTTPBadGateway(text='CDT 用量返回不完整，未更新数据')
+
 async def aliyun_inventory(ak,secret,operation=None,proxy=None):
     import httpx
     from urllib.parse import urlencode,quote
@@ -1098,6 +1116,24 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
         if operation:
             uid,action,params=operation
             if account_id!=uid:raise web.HTTPForbidden(text='凭据所属主账号 UID 不符，请核对')
+            if action=='quota':
+                # CDT's account-wide operation uses its global endpoint and the RPC V2 signature.
+                from base64 import b64encode
+                query=urlencode(sorted(dict(AccessKeyId=ak,Action='ListCdtInternetTraffic',Format='JSON',
+                    SignatureMethod='HMAC-SHA1',SignatureVersion='1.0',SignatureNonce=secrets.token_hex(16),
+                    Timestamp=dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                    Version='2021-08-13',RegionId='ap-southeast-1').items()),quote_via=quote)
+                message='POST&%2F&'+quote(query,safe='')
+                signature=b64encode(hmac.digest((secret+'&').encode(),message.encode(),'sha1')).decode()
+                response=await client.request('POST','https://cdt.aliyuncs.com/?'+query+'&Signature='+quote(signature,safe=''))
+                try:data=response.json()
+                except ValueError:data=None
+                if response.status_code!=200 or isinstance(data,dict) and data.get('Code'):
+                    code=data.get('Code') if isinstance(data,dict) else None
+                    if isinstance(code,str) and ('AccessDenied' in code or 'Forbidden' in code):
+                        raise web.HTTPForbidden(text='无权限，请检查 cdt:ListCdtInternetTraffic')
+                    raise web.HTTPBadGateway(text=f'CDT 用量接口未成功（HTTP {response.status_code}）')
+                return cdt_overseas_bytes(data)
             if action=='health':return await cdt_instances(rpc)
             if action=='bill':
                 report=dict(states=[],rows=[],public=False,eip=False,total=None,received=0,matched=0,
@@ -1476,6 +1512,9 @@ def make_app(root,auth,pin):
     session_jar=None
     db.execute("CREATE TABLE IF NOT EXISTS aliyun_cdt(uid TEXT PRIMARY KEY,status TEXT,checked TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS aliyun_accounts(uid TEXT PRIMARY KEY,label TEXT,encrypted TEXT,inventory TEXT,stamp TEXT)")
+    db.execute("""CREATE TABLE IF NOT EXISTS aliyun_quota(
+        uid TEXT PRIMARY KEY,cycle TEXT NOT NULL,used INTEGER,checked TEXT,note TEXT NOT NULL)""")
+    quota_pending=set()
     cloud_key=root/'aliyun.key'
     db.execute("CREATE TABLE IF NOT EXISTS cloud_jobs(ticket TEXT PRIMARY KEY,uid TEXT,action TEXT,created INTEGER,result TEXT)")
     db.execute("CREATE TABLE IF NOT EXISTS cloud_create_guard(ticket TEXT PRIMARY KEY,state TEXT NOT NULL,ecs TEXT DEFAULT '')")
@@ -1884,10 +1923,13 @@ def make_app(root,auth,pin):
                 (d.month(time.time()),))}
             links={(r[0],r[1]):r[2] for r in db.execute("""SELECT p.uid,p.ecs,n.id FROM cloud_probe p
                 JOIN nodes n ON n.id=p.node AND n.token=p.digest WHERE n.phase!='retired'""")}
-            usage=dict(db.execute("SELECT uid,sum(used) FROM cloud_usage WHERE cycle=? GROUP BY uid",
-                                  (d.month(time.time()),)))
+            cycle=d.month(time.time())
+            usage=dict(db.execute("SELECT uid,sum(used) FROM cloud_usage WHERE cycle=? GROUP BY uid",(cycle,)))
+            quota={uid:dict(used=used/CDT_GB if used is not None else None,checked=checked,note=note)
+                   for uid,used,checked,note in db.execute('SELECT uid,used,checked,note FROM aliyun_quota WHERE cycle=?',(cycle,))}
             for account in accounts:
                 account['usage']=usage.get(account['uid'])
+                account['quota']=quota.get(account['uid'],{})
             allrows=[row for account in accounts for row in account['rows']]
             seen=set()
             for item in allrows:
@@ -2166,6 +2208,7 @@ def make_app(root,auth,pin):
                 db.execute('DELETE FROM aliyun_cdt WHERE uid=?',(uid,))
                 db.execute('DELETE FROM cloud_health WHERE uid=?',(uid,))
                 db.execute('DELETE FROM cloud_auto WHERE uid=?',(uid,))
+                db.execute('DELETE FROM aliyun_quota WHERE uid=?',(uid,))
                 db.execute('DELETE FROM aliyun_accounts WHERE uid=?',(uid,))
                 raise web.HTTPSeeOther('/?view=aliyun')
             if action=='save_image':
@@ -2175,6 +2218,31 @@ def make_app(root,auth,pin):
                 put(31,image)
                 raise web.HTTPSeeOther('/?view=aliyun')
             if action=='image':raise web.HTTPBadRequest(text='请刷新页面并使用全局共享镜像')
+            if action=='quota':
+                row=db.execute('SELECT encrypted FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone()
+                if not row:raise web.HTTPNotFound()
+                if uid in quota_pending:raise web.HTTPSeeOther('/?view=aliyun')
+                quota_pending.add(uid)
+                cycle=d.month(time.time())
+                used=checked=None
+                note=''
+                try:
+                    ak,secret=reseller.credentials(cloud_key,token=row[0])
+                    used=await asyncio.wait_for(cloud_inventory(ak,secret,(uid,'quota',None)),25)
+                    checked=dt.datetime.now(d.TZ).strftime('%m-%d %H:%M')
+                except web.HTTPException as exc:
+                    note=exc.text
+                except Exception:
+                    note='CDT 查询未完成，请检查管理端网络或 API 出口代理'
+                finally:
+                    quota_pending.discard(uid)
+                if cycle==d.month(time.time()) and db.execute(
+                    'SELECT 1 FROM aliyun_accounts WHERE uid=? AND encrypted=?',(uid,row[0])).fetchone():
+                    db.execute("""INSERT INTO aliyun_quota VALUES(?,?,?,?,?) ON CONFLICT(uid) DO UPDATE SET
+                        used=CASE WHEN excluded.cycle=aliyun_quota.cycle THEN coalesce(excluded.used,aliyun_quota.used) ELSE excluded.used END,
+                        checked=CASE WHEN excluded.cycle=aliyun_quota.cycle THEN coalesce(excluded.checked,aliyun_quota.checked) ELSE excluded.checked END,
+                        cycle=excluded.cycle,note=excluded.note""",(uid,cycle,used,checked,note))
+                raise web.HTTPSeeOther('/?view=aliyun')
             if action in ('sync','launch','execute','bill'):
                 row=db.execute('SELECT encrypted FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone()
                 if not row:raise web.HTTPNotFound()
