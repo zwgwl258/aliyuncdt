@@ -629,6 +629,46 @@ if(el('cloudTabs')){
     if(b.hasAttribute('data-dismiss'))b.closest('dialog').close();
   });
   root.querySelectorAll('dialog').forEach(box=>box.onclose=()=>box.querySelector('form')?.reset());
+  const addBox=el('cloudAdd'),addForm=addBox.querySelector('form'),addStatus=el('cloudAddStatus');
+  const saveAccount=addForm.querySelector('button[type=submit]'),closeAdd=addBox.querySelector('[data-dismiss]');
+  const saveLabel=saveAccount.textContent;
+  let savingAccount=false;
+  addForm.addEventListener('reset',()=>{addStatus.hidden=true;addStatus.textContent='';});
+  addBox.addEventListener('cancel',e=>{if(savingAccount)e.preventDefault();});
+  addForm.onsubmit=async e=>{
+    e.preventDefault();
+    if(savingAccount)return;
+    savingAccount=saveAccount.disabled=closeAdd.disabled=true;
+    saveAccount.textContent='保存中…';
+    addStatus.hidden=true;
+    const body=new URLSearchParams(new FormData(addForm));
+    body.set('action','add');
+    try{
+      const res=await fetch(addForm.getAttribute('action'),{method:'POST',body,headers:{Accept:'application/json'}});
+      const result=await res.json().catch(()=>null);
+      if(res.status===201 && result?.saved===true){
+        addBox.close();
+        location.assign('/?view=aliyun&account_saved=1');
+        return;
+      }
+      addStatus.textContent=result?.message||(res.status===401||res.status===403
+        ?'登录已过期或页面校验失效，请刷新后重试。'
+        :'未能确认保存结果，请先刷新列表核对是否已添加。');
+    }catch{
+      addStatus.textContent='未收到保存结果，请先刷新列表核对，不要连续提交。';
+    }finally{
+      if(addBox.open){
+        savingAccount=saveAccount.disabled=closeAdd.disabled=false;
+        saveAccount.textContent=saveLabel;
+        addStatus.hidden=false;
+      }
+    }
+  };
+  if(el('cloudAccountSaved')){
+    const url=new URL(location.href);
+    url.searchParams.delete('account_saved');
+    history.replaceState(null,'',url);
+  }
   const releaseFlag=el('cloudReleaseEnabled'),releaseBox=el('cloudReleaseTime'),releaseInput=releaseBox.querySelector('input');
   function renderCloudRelease(){
     releaseBox.hidden=releaseInput.disabled=!releaseFlag.checked;

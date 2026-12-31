@@ -1091,7 +1091,10 @@ async def relink_test(root):
             real_inventory=hub.aliyun_inventory
             with patch.object(hub,'aliyun_inventory',return_value=('123',[['i-demo',ip,'Running','small']])) as add_api:
                 args=dict(action='add',uid='123',label='test',ak='dummykey',secret='demoSecret')
-                assert (await cloud(**args)).status==303
+                saved_account=await cloud(**args)
+                assert saved_account.status==303 and saved_account.headers['Location']=='/?view=aliyun&account_saved=1'
+                notice=await (await client.get(saved_account.headers['Location'],headers=login)).text()
+                assert '账号已保存。可点「立即同步」' in notice
                 assert (await cloud(**args)).status==409
                 assert '待验证' in await (await client.get('/?view=aliyun',headers=login)).text()
                 add_api.assert_not_called()
@@ -1267,7 +1270,20 @@ async def cloud_create_guard_test(root):
                 with patch.object(hub,'aliyun_inventory',return_value={}):
                     form=await (await cloud('launch',vsw='vsw-test',sg='sg-test')).text()
                     return re.search('name="ticket" value="([a-f0-9]+)"',form)[1]
-            assert (await cloud('add',label='test',ak='dummykey',secret='demoSecret')).status==303
+            async def add_json(**changes):
+                data=dict(csrf=csrf,uid='123',action='add',label='test',ak='dummykey',secret='demoSecret')
+                data.update(changes)
+                return await client.post('/aliyun',headers=dict(login,Accept='application/json'),
+                                         data=data,allow_redirects=False)
+            with patch.object(hub,'aliyun_inventory') as inventory:
+                invalid=await add_json(uid='not-a-uid')
+                assert invalid.status==400 and 'UID' in (await invalid.json())['message']
+                first,second=await asyncio.gather(add_json(),add_json())
+                assert sorted([first.status,second.status])==[201,409]
+                results={r.status:await r.json() for r in (first,second)}
+                assert results[201]=={'saved':True} and 'UID 已接入' in results[409]['message']
+                assert 'demoSecret' not in str(results) and 'dummykey' not in str(results)
+                inventory.assert_not_called()
             assert (await cloud('save_image',image='m-test')).status==303
             db=d.connect(root/'pool.sqlite')
             try:

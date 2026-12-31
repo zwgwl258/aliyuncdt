@@ -1902,7 +1902,8 @@ def make_app(root,auth,pin):
             for item in db.execute('SELECT * FROM cloud_auto'):
                 due=auto_due(item,policy) if item['ticket'] else 0
                 autos[item['uid']]=dict(item,due=dt.datetime.fromtimestamp(due,d.TZ).isoformat() if due else '')
-            return html(view=view,csrf=sess[1],make_ticket=lambda:secrets.token_hex(16),inbound=get(33,[]),apolicy=policy,health_map=health_map,used_uids=used_uids,autos=autos,meters=meters,cloud_links=links,allrows=allrows,accounts=accounts,shared_image=get(31,''),api_proxy=proxy_view(),jobs=db.execute(
+            return html(view=view,csrf=sess[1],account_saved=req.query.get('account_saved')=='1',
+                make_ticket=lambda:secrets.token_hex(16),inbound=get(33,[]),apolicy=policy,health_map=health_map,used_uids=used_uids,autos=autos,meters=meters,cloud_links=links,allrows=allrows,accounts=accounts,shared_image=get(31,''),api_proxy=proxy_view(),jobs=db.execute(
                 "SELECT uid,action,datetime(created,'unixepoch','+8 hours'),result FROM cloud_jobs ORDER BY rowid DESC LIMIT 20").fetchall())
         if view=='reseller':
             saved=get(10,None)
@@ -2267,17 +2268,24 @@ def make_app(root,auth,pin):
                     db.execute('UPDATE cloud_jobs SET result=? WHERE ticket=?',(result,ticket))
                     raise web.HTTPSeeOther('/?view=aliyun')
             elif action=='add':
+                wants_json=req.headers.get('Accept')=='application/json'
+                def reject(error,message):
+                    if wants_json:return web.json_response(dict(message=message),status=error.status_code)
+                    raise error(text=message)
                 label=form.get('label','').strip()
                 ak=form.get('ak','').strip()
                 secret=form.get('secret','').strip()
-                if not 1<=len(label)<=40 or not re.fullmatch('[a-zA-Z0-9]{8,128}',ak) or not 8<=len(secret)<=256:raise web.HTTPBadRequest()
+                if not 1<=len(label)<=40 or not re.fullmatch('[a-zA-Z0-9]{8,128}',ak) or not 8<=len(secret)<=256:
+                    return reject(web.HTTPBadRequest,'账号备注或 AccessKey 格式不正确，请检查后再保存。')
                 uid=uid.strip()
-                if not re.fullmatch('[1-9][0-9]{0,19}',uid):raise web.HTTPBadRequest(text='请输入主账号数字 UID')
+                if not re.fullmatch('[1-9][0-9]{0,19}',uid):
+                    return reject(web.HTTPBadRequest,'请输入主账号数字 UID。')
                 encrypted=reseller.credentials(cloud_key,values=[ak,secret])
-                if not db.execute('INSERT OR IGNORE INTO aliyun_accounts VALUES(?,?,?,?,?)',
-                        (uid,label,encrypted,'[]','')).rowcount:
-                    raise web.HTTPConflict(text='该账号已接入，请勿重复添加')
-                raise web.HTTPSeeOther('/?view=aliyun')
+                if not db.execute("""INSERT INTO aliyun_accounts(uid,label,encrypted,inventory,stamp) VALUES(?,?,?,?,?)
+                    ON CONFLICT(uid) DO NOTHING""",(uid,label,encrypted,'[]','')).rowcount:
+                    return reject(web.HTTPConflict,'该 UID 已接入。若刚刚已点过保存，请刷新列表核对，不用重复添加。')
+                if wants_json:return web.json_response(dict(saved=True),status=201)
+                raise web.HTTPSeeOther('/?view=aliyun&account_saved=1')
             else:raise web.HTTPBadRequest()
             sync_guard=pending_create(uid,time.time()) if uid not in bindings and uid not in submitting else None
             try:account,rows=await asyncio.wait_for(cloud_inventory(ak,secret),45)
