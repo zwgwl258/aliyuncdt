@@ -31,7 +31,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/e0b1535e4e937dacdb2a7cd77617d38ea0ace458/v2/upgrade-ny.sh && echo "fd01a06306b989f5ee259b42afd020c0033c2fc20b3feda1c6b7ecbacb77df65  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/f8709828a1666941044c0fdfcea1adcc0e00f3ce/v2/upgrade-ny.sh && echo "c70e9b93c1bc7b29769e9752267af8ed53f99b6ee34535d97e69ebce0f19e12f  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
@@ -58,7 +58,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/e0b1535e4e937dacdb2a7cd77617d38ea0ace458/v2/manager.sh && echo "8f3814b67df91cb7b6e7446cfb25349a318a7ea3e50fcefb7130cc69c240ec09  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/f8709828a1666941044c0fdfcea1adcc0e00f3ce/v2/manager.sh && echo "0c51369019e4bff321c1dc3fa6f33fe3f8d3667dc0338b92300d1188991a6c2f  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
@@ -198,6 +198,8 @@ systemctl disable --now cdt-node
 阿里云账号支持主账号 AccessKey 和同账号 RAM 用户 AccessKey；保留加密存储和 STS UID 校验，不支持角色临时凭据。主账号密钥权限较大，请仅在可信管理端保存。
 
 账号列表的「刷新云端用量」用已接入账号调用 `cdt:ListCdtInternetTraffic`，单独显示当月非中国内地累计公网用量，并按 200 GB 折算剩余。折算不是阿里云返回的免费余额，不参与调度。查询失败保留本月上次数据，探针用量独立显示。
+
+账号列表依次显示运行或启动中的账号、候补、本月已用且不在运行的账号；同组按添加顺序。本月有确认的 ECS 使用或探针用量的账号不参与自动创建，次月 1 日 00:00（北京时间）在符合原有条件时恢复候补。实例仍存在或创建结果不明时继续阻止重复创建。
 
 手动创建 ECS 时，可选「设置自动释放时间」（北京时间）。启用并二次确认后，创建请求向阿里云提交 AutoReleaseTime，由阿里云到点执行。与面板定时回收独立：不提前退解析，独立 EIP 等资源不会随这项设置自动释放。未勾选不会提交该参数。
 
