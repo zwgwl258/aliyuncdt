@@ -2208,12 +2208,52 @@ def make_app(root,auth,pin):
             sk5_status.update(rev=cfg['rev'],at=time.monotonic(),state='运行中' if obj['state']=='ready' else '启动异常')
         return web.json_response({k:cfg[k] for k in ('enabled','rev','port','username','source','verifier')})
 
+    def same_ip_restore(node_id,now):
+        row=db.execute("SELECT * FROM nodes WHERE id=? AND phase!='retired'",(node_id,)).fetchone()
+        if not row:raise web.HTTPNotFound(text='找不到可恢复的节点编号')
+        ip=row['ip']
+        sk5_last=sk5_seen.get((node_id,ip))
+        if (max(row['joined'],row['seen'])>now-180 or row['phase']!='waiting'
+                or any(row[k] for k in ('rid','alias_id','old_ip','failures','ny_until','cloud_drain','cloud_gone'))
+                or sk5_last is not None and time.monotonic()-sk5_last<45):
+            raise web.HTTPConflict(text='原节点需失联至少 180 秒，且已退解析、无 NY/SK5 或回收任务')
+        if db.execute("SELECT 1 FROM nodes WHERE id!=? AND phase!='retired' AND (ip=? OR old_ip=?)",
+                      (node_id,ip,ip)).fetchone():
+            raise web.HTTPConflict(text='节点公网 IP 有冲突')
+        cycle=d.month(now)
+        if db.execute("SELECT 1 FROM relinks WHERE node!=? AND cycle=? AND expires>? AND ? IN (old,ip)",
+                      (node_id,cycle,now,ip)).fetchone():
+            raise web.HTTPConflict(text='该 IP 已被另一项恢复占用')
+        managed=db.execute("SELECT uid,deleting FROM cloud_auto WHERE node=? AND ticket!=''",(node_id,)).fetchone()
+        probe=db.execute('SELECT uid FROM cloud_probe WHERE node=? AND digest=?',(node_id,row['token'])).fetchone()
+        if ((managed and managed['deleting']) or any(e['uid'] in bindings or e['uid'] in submitting for e in (managed,probe) if e)):
+            raise web.HTTPConflict(text='节点关联的阿里云资源仍有任务正在执行')
+        base=row['used'] if row['cycle']==cycle else 0
+        if base>=195*d.GB:raise web.HTTPConflict(text='本月已达 195 GB 强制关机线，不能恢复在线')
+        if not get(2,None):raise web.HTTPConflict(text='请先配置 DNSPod')
+        return row,base
+
     async def setting(req):
         sess=session(req)
         if not sess:raise web.HTTPUnauthorized()
         if req.content_type!='application/x-www-form-urlencoded':raise web.HTTPBadRequest()
         form=await req.post()
         if form.get('csrf')!=sess[1]:raise web.HTTPForbidden()
+        if req.path=='/recover-node':
+            ident=form.get('node','').strip().lstrip('#')
+            if not re.fullmatch('[1-9][0-9]{0,18}',ident) or int(ident)>2**63-1 or form.get('confirm')!='yes':
+                raise web.HTTPBadRequest(text='请填写原节点编号，并确认原探针已经停用')
+            node_id=int(ident)
+            now=int(time.time())
+            row,base=same_ip_restore(node_id,now)
+            ip=row['ip']
+            invite=secrets.token_hex(32)
+            digest=hashlib.sha256(invite.encode()).hexdigest()
+            db.execute('DELETE FROM relinks WHERE expires<=?',(now,))
+            db.execute('INSERT OR REPLACE INTO relinks VALUES(?,?,?,?,?,?,?,?)',
+                       (digest,node_id,ip,'same-ip:'+ident,ip,d.month(now),base,now+600))
+            return html(view='relink',csrf=sess[1],original=node_id,ip=ip,same_ip=True,
+                        base_exact=f'{base//d.GB}.{base%d.GB:09d}',cmd=install_command(invite,base,preinstall=True))
         if req.path=='/api-egress':
             import httpx
             action=form.get('action','save')
@@ -2838,6 +2878,27 @@ def make_app(root,auth,pin):
                              (hashlib.sha256(invite.encode()).hexdigest(),now,cycle)).fetchone()
             if grant:
                 if not modern or ip!=grant['ip'] or used!=grant['base']:raise web.HTTPForbidden()
+                if grant['old']==grant['ip']:
+                    async with gate:
+                        now=int(time.time())
+                        cycle=d.month(now)
+                        db.execute('BEGIN IMMEDIATE')
+                        with db:
+                            if not db.execute('SELECT 1 FROM relinks WHERE digest=? AND expires>? AND cycle=?',
+                                              (grant['digest'],now,cycle)).fetchone():raise web.HTTPForbidden()
+                            row,base=same_ip_restore(grant['node'],now)
+                            if row['ip']!=ip or base!=used:raise web.HTTPConflict(text='IP 或用量已变化，请重新生成恢复命令')
+                            try:
+                                db.execute("""UPDATE nodes SET token=?,seen=0,used=?,net='unknown',ny='absent',
+                                    checked=0,attempted=0,bbr=NULL,guard195=1,cloud_missing=NULL,
+                                    reached_at=CASE WHEN cycle=? THEN reached_at ELSE NULL END,cycle=? WHERE id=?""",
+                                    (key,used,cycle,cycle,row['id']))
+                            except sqlite3.IntegrityError:raise web.HTTPConflict(text='节点凭据已存在，请重新生成恢复命令') from None
+                            db.execute('UPDATE cloud_probe SET digest=? WHERE node=? AND digest=?',(key,row['id'],row['token']))
+                            db.execute('DELETE FROM relinks WHERE digest=?',(grant['digest'],))
+                        sk5_ready.pop((row['id'],ip),None)
+                    wake.set()
+                    return web.json_response(dict(ip=ip,policy=policy,offline_minutes=get(8,30),shutdown_minutes=get(5,30)))
                 base,until=link_check(db,get(9,{}),grant['node'],grant['old'],grant['instance'],ip,now)
                 if base>used:raise web.HTTPConflict(text='用量已变化，请重新生成命令')
                 if not get(2,None):raise web.HTTPConflict(text='请先配置 DNSPod')
@@ -3009,7 +3070,7 @@ def make_app(root,auth,pin):
     app=web.Application(middlewares=[secure],client_max_size=8192)
     app.cleanup_ctx.append(lifecycle)
     app.add_routes([web.get('/',home),web.get('/panel.js',script),web.get('/panel-script',script),web.get('/data',data),web.get('/dns-log',dns_log),web.get('/inventory',inventory),web.post('/login',login),
-        web.post('/api-egress',setting),web.post('/aliyun',setting),web.post('/reseller',setting),web.post('/shutdown-time',setting),web.post('/access',setting),web.post('/ny',setting),web.post('/sk5',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
+        web.post('/recover-node',setting),web.post('/api-egress',setting),web.post('/aliyun',setting),web.post('/reseller',setting),web.post('/shutdown-time',setting),web.post('/access',setting),web.post('/ny',setting),web.post('/sk5',setting),web.post('/password',setting),web.post('/settings',setting),web.post('/rotate',setting),web.post('/logout',setting),
         web.post('/api/sk5',sk5_config),web.post('/api/join',node),web.post('/api/beat',node),web.post('/api/update',node)])
     return app
 

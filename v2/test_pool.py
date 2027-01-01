@@ -1250,6 +1250,76 @@ async def relink_test(root):
             assert hub.link_inventory(db,snap['rows'],now)['matched']==1
             db.close()
 
+async def same_ip_restore_test(root):
+    import json
+    root.mkdir()
+    app=hub.make_app(root,dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo')),'a'*64)
+    h={'Host':'1.1.1.1:8787','Origin':'https://1.1.1.1:8787'}
+    ip='47.239.101.174'
+    old='a'*64
+    new='b'*64
+    old_key=hub.hashlib.sha256(old.encode()).hexdigest()
+    new_key=hub.hashlib.sha256(new.encode()).hexdigest()
+    now=int(time.time())
+    cycle=d.month(now)
+    old_joined=now-3600
+    db=d.connect(root/'pool.sqlite')
+    try:
+        db.execute('INSERT OR REPLACE INTO settings VALUES(2,?)',(json.dumps(dict(limit=0,sub='test',zone='example.com')),))
+        db.execute("""INSERT INTO nodes(id,ip,token,used,cycle,joined,seen,synced_until,cloud_kind,cloud_due)
+            VALUES(4,?,?,12345678,?,?,?,?, 'payg',4102444801)""",
+            (ip,old_key,cycle,old_joined,now,4102444800))
+        db.execute("INSERT INTO cloud_probe VALUES(4,?,'123','i-restore')",(old_key,))
+        db.execute("INSERT INTO cloud_base VALUES(4,?,1000000)",(cycle,))
+        db.execute("INSERT INTO cloud_usage VALUES(?,'123','i-restore',11345678)",(cycle,))
+        with patch.object(hub,'ipv4',return_value=ip),patch.object(d,'refresh',return_value=None):
+            async with TestClient(TestServer(app)) as client:
+                res=await client.post('/login',headers=h,data={'username':'admin','password':'testing'},allow_redirects=False)
+                login=dict(h,Cookie='cdt='+res.cookies['cdt'].value)
+                page=await (await client.get('/?view=join',headers=login)).text()
+                csrf=re.search('name="csrf" value="([0-9a-f]+)"',page)[1]
+                assert '同 IP 重装恢复' in page
+                async def prepare(confirm='yes'):
+                    return await client.post('/recover-node',headers=login,data=dict(csrf=csrf,node='#4',confirm=confirm))
+                async def use(invite,used=12345678):
+                    return await client.post('/api/join',headers=h,json=dict(token=new,used=used,guard195=True,invite=invite))
+                assert (await prepare('no')).status==400
+                assert (await prepare()).status==409  # Old probe is still online.
+                db.execute("UPDATE nodes SET seen=?,phase='live',rid=11 WHERE id=4",(now-300,))
+                assert (await prepare()).status==409  # Old DNS assignment is not safe to replace.
+                db.execute("UPDATE nodes SET phase='waiting',rid=NULL WHERE id=4")
+                async def command():
+                    res=await prepare()
+                    page=await res.text()
+                    assert res.status==200 and '恢复节点 #4' in page and 'join-debian.sh' in page
+                    return re.search(r'([0-9a-f]{64}) (0\.[0-9]{9})',page).groups()
+                invite,base=await command()
+                assert base=='0.012345678'
+                with patch.object(hub,'ipv4',return_value='1.0.0.1'):
+                    assert (await use(invite)).status==403
+                assert (await use(invite,used=0)).status==403
+                common=json.loads(db.execute('SELECT data FROM settings WHERE id=1').fetchone()[0])
+                assert (await use(common)).status==409  # Generic join cannot bypass the reservation.
+                db.execute("UPDATE nodes SET used=12345679 WHERE id=4")
+                assert (await use(invite)).status==409
+                updated,base=await command()
+                assert updated!=invite and base=='0.012345679'
+                assert (await use(invite)).status==403
+                assert (await use(updated,12345679)).status==200
+                assert (await use(updated,12345679)).status==403
+                assert [tuple(r) for r in db.execute('SELECT id,ip,token,used,joined,synced_until,cloud_kind,cloud_due FROM nodes')]==[
+                    (4,ip,new_key,12345679,old_joined,4102444800,'payg',4102444801)]
+                assert db.execute('SELECT digest FROM cloud_probe WHERE node=4').fetchone()[0]==new_key
+                assert db.execute('SELECT used FROM cloud_usage WHERE uid=?',('123',)).fetchone()[0]==11345678
+                beat=dict(token=old,used=12345686,cycle=cycle,guard195=True,probe_ip=ip)
+                assert (await client.post('/api/beat',headers=h,json=beat)).status==403
+                beat['token']=new
+                assert (await client.post('/api/beat',headers=h,json=beat)).status==200
+                assert db.execute('SELECT used FROM cloud_usage WHERE uid=?',('123',)).fetchone()[0]==11345686
+                assert (await prepare()).status==409  # The new live probe cannot be replaced.
+    finally:db.close()
+    print('PASS: same-IP restore retains original node, exact usage and link; denies active conflicts, wrong IP and replay')
+
 async def cloud_quota_api_test():
     from base64 import b64encode
     from urllib.parse import quote
@@ -2136,6 +2206,7 @@ if __name__=='__main__':
         asyncio.run(change_test())
         asyncio.run(inventory_http())
         asyncio.run(relink_test(Path(tmp)/'relink'))
+        asyncio.run(same_ip_restore_test(Path(tmp)/'same-ip-restore'))
         asyncio.run(cloud_create_guard_test(Path(tmp)/'cloud-create'))
         asyncio.run(cloud_account_autosync_test(Path(tmp)/'cloud-account-sync'))
         asyncio.run(sk5_api_follow(Path(tmp)/'sk5-api'))

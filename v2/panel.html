@@ -443,10 +443,10 @@
 <p class="note">新版常规 {{policy[0]}} GB，低峰 {{policy[2]}}～{{policy[3]}} 为 {{policy[1]}} GB，195 GB 本地强制关机。旧版 180 / 190 GB。鼠标悬停本月已用查看各机阈值。180 秒无心跳标为失联。流量仅为本地统计。</p>
 {% elif view=='relink' %}
 <section class="card"><h1>恢复节点 #{{original}} · {{ip}}</h1>
-<p>本月起始用量 {{'%.2f'|format(base)}} GB。仅在该 IP 对应的重装机器上执行一次，10 分钟内有效，跨月失效。</p>
+<p>本月起始用量 {{base_exact if same_ip else ('%.2f'|format(base))}} GB。仅在该 IP 对应的重装机器上执行一次，10 分钟内有效，跨月失效。</p>
 <textarea id="cmd" readonly>{{cmd}}</textarea>
 <p class="note">命令含一次性口令，请勿分享。接入成功后原凭据失效；本月已退出的节点仍受流量保护。</p>
-<button id="copy">复制恢复命令</button>　<a href="/?view=reseller">返回代理商</a></section>
+<button id="copy">复制恢复命令</button>　{% if same_ip %}<a href="/?view=join">返回接入节点</a>{% else %}<a href="/?view=reseller">返回代理商</a>{% endif %}</section>
 {% elif view=='cloudBill' %}
 <div id="cloud"><section class="box"><div class="line"><h1>CDT · 服务与用量核验</h1><a href="/?view=aliyun">返回账号</a></div>
 <p>UID {{uid}} · {{cycle}} · 查询时间 {{stamp}}（北京）{% if cached %} · 自动同步快照{% endif %}</p>
@@ -889,4 +889,11 @@
 <textarea id="cmd" rows="4" readonly>{{cmd}}</textarea>
 <div class="line"><button id="copy">复制安装命令</button><form id="rotate" method="post" action="/rotate"><input type="hidden" name="csrf" value="{{csrf}}"><button class="danger">轮换注册口令</button></form></div>
 {% else %}<a href="/?view=setup">请先配置 DNSPod →</a>{% endif %}</section>
+{% if cfg %}<section class="box" style="margin-top:16px"><h2>同 IP 重装恢复</h2>
+<p>重装但公网 IP 没变？填写原节点编号，面板自动带上原 IP 和本月精确用量，保留编号和历史。不用修改共用接入命令。</p>
+<form method="post" action="/recover-node">
+<input type="hidden" name="csrf" value="{{csrf}}">
+<label>原节点编号<input name="node" inputmode="numeric" maxlength="20" placeholder="如 4 或 #4" required></label>
+<label class="note"><input type="checkbox" name="confirm" value="yes" required style="width:auto;display:inline"> 原机器已重装或原探针已停用，并确认公网 IP 未变</label>
+<button type="submit">生成一次性恢复命令</button></form></section>{% endif %}
 {% endif %}</main>{% endif %}</body></html>
