@@ -2347,8 +2347,9 @@ async def sk5_api_follow(root):
 
 async def cloud_bandwidth_test(root):
     root.mkdir()
-    app=hub.make_app(root,dict(host='1.1.1.1',salt='test',hash=''), 'a'*64)
-    async with TestClient(TestServer(app)):
+    auth=dict(host='1.1.1.1',salt='test',hash=hub.password('testing','test'))
+    app=hub.make_app(root,auth,'a'*64)
+    async with TestClient(TestServer(app)) as client:
         db=d.connect(root/'pool.sqlite')
         try:
             from functools import partial
@@ -2359,7 +2360,7 @@ async def cloud_bandwidth_test(root):
             def eip(uid,ecs,alloc,ip):
                 account(uid)['ecs'].add(ecs)
                 account(uid)['eips'][alloc]=dict(AllocationId=alloc,IpAddress=ip,InstanceId=ecs,Status='InUse',
-                                                ChargeType='PostPaid',ISP='BGP')
+                                                ChargeType='PostPaid',ISP='BGP',InternetChargeType='PayByTraffic')
             async def rpc(uid,service,version,action,**p):
                 assert p['RegionId']=='cn-hongkong'
                 x=account(uid)
@@ -2383,7 +2384,8 @@ async def cloud_bandwidth_test(root):
                     return dict(BandwidthPackageId=package['BandwidthPackageId'])
                 if action=='DescribeInstances':
                     key=hub.json.loads(p['InstanceIds'])[0]
-                    rows=[dict(InstanceId=key)] if key in x['ecs'] else []
+                    assigned=next((value for value in x['eips'].values() if value['InstanceId']==key),{})
+                    rows=[dict(InstanceId=key,Status='Running',InstanceChargeType='PostPaid',EipAddress=assigned)] if key in x['ecs'] else []
                     return dict(TotalCount=len(rows),Instances=dict(Instance=rows))
                 if action=='ReleaseEipAddress':
                     value=x['eips'][p['AllocationId']]
@@ -2411,7 +2413,42 @@ async def cloud_bandwidth_test(root):
             eip('101','i-two','eip-two','8.8.4.4')
             eip('102','i-three','eip-three','1.1.1.1')
             eip('103','i-four','eip-four','1.0.0.1')
-            assert await a.join(ca,'i-one','eip-one','9.9.9.9','test1')=='cbwp-101'
+            try:await a.join_existing(ca,'i-one','9.9.9.8','bad')
+            except hub.web.HTTPConflict:pass
+            else:raise AssertionError('accepted stale IP')
+            assert a.own() is None
+            headers={'Host':'1.1.1.1:8787','Origin':'https://1.1.1.1:8787'}
+            logon=await client.post('/login',headers=headers,data=dict(username='admin',password='testing'),allow_redirects=False)
+            assert logon.status==303
+            user=dict(headers,Cookie='cdt='+logon.cookies['cdt'].value)
+            page=await (await client.get('/?view=aliyun',headers=user)).text()
+            csrf=re.search('name="csrf" value="([a-f0-9]+)"',page)[1]
+            async def post(**parts):
+                return await client.post('/aliyun',headers=user,data=dict(csrf=csrf,uid='101',**parts),allow_redirects=False)
+            assert (await post(action='add',label='demo',ak='TESTKEY101',secret='secret-test')).status==303
+            db.execute("UPDATE aliyun_accounts SET inventory=? WHERE uid='101'",
+                       (hub.json.dumps([['i-one','9.9.9.9','Running','small','',True]]),))
+            assert '现有 EIP 加入 500M 共享带宽' in await (await client.get('/?view=aliyun',headers=user)).text()
+            data=dict(action='join-bandwidth',instance='i-one',ip='9.9.9.9',ticket='1'*32)
+            assert (await post(**data)).status==400
+            assert (await post(**dict(data,ip='9.9.9.8'),confirm='yes')).status==409
+            assert a.own() is None
+            async def wire(ak,secret,operation,proxy=None):
+                assert ak=='TESTKEY101' and operation[:2]==('101','bandwidth_existing')
+                manager,*args=operation[2]
+                return await manager.join_existing(ca,*args)
+            with patch.object(hub,'aliyun_inventory',wire):
+                assert (await post(**data,confirm='yes')).status==303
+                for _ in range(50):
+                    result=db.execute('SELECT result FROM cloud_jobs WHERE ticket=?',(data['ticket'],)).fetchone()[0]
+                    if '已核实完成' in result:break
+                    await asyncio.sleep(.01)
+                assert 'cbwp-101' in result and '原 IP 不变' in result
+                assert (await post(**data,confirm='yes')).status==409
+            assert a.tracks('i-one','eip-one','9.9.9.9')
+            assert await a.join_existing(ca,'i-one','9.9.9.9','different-ticket')=='cbwp-101'
+            assert sum(action=='AddCommonBandwidthPackageIp' for _,action,_ in history)==1
+            assert not any(action in ('AllocateEipAddress','RunInstances','AssociateEipAddress') for _,action,_ in history)
             assert await a.join(ca,'i-two','eip-two','8.8.4.4','test2')=='cbwp-101'
             account('102')['mode']='lost-create'
             try:await b.join(cb,'i-three','eip-three','1.1.1.1','test3')
@@ -2420,6 +2457,13 @@ async def cloud_bandwidth_test(root):
             assert not b.own()['package']
             assert await b.join(cb,'i-three','eip-three','1.1.1.1','test3')=='cbwp-102'
             assert sum(action=='CreateCommonBandwidthPackage' for _,action,_ in history)==2
+            remote=account('103')['eips']['eip-four']
+            remote['BandwidthPackageId']='cbwp-foreign'
+            try:await c.join_existing(cc,'i-four','1.0.0.1','test4')
+            except hub.web.HTTPConflict as exc:assert '不接管' in exc.text
+            else:raise AssertionError('adopted an unowned bandwidth')
+            assert c.own() is None
+            remote.pop('BandwidthPackageId')
             account('103')['mode']='cdt-disabled'
             try:await c.join(cc,'i-four','eip-four','1.0.0.1','test4')
             except hub.web.HTTPConflict as exc:assert 'CDT 控制台' in exc.text
@@ -2444,7 +2488,7 @@ async def cloud_bandwidth_test(root):
             assert await a.delete_empty(ca)
             assert a.own() is None and b.own()['package']=='cbwp-102'
         finally:db.close()
-    print('PASS: 500 Mbps PAYG bandwidth, same-account reuse, account isolation, lost-create recovery, EIP/DNS gates, no forced deletion')
+    print('PASS: existing EIP join, unchanged IP, duplicate and foreign-package refusal, bandwidth isolation and safe cleanup')
 
 
 async def cloud_ip_swap_test(root):

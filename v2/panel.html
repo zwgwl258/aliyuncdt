@@ -563,6 +563,7 @@
 {% endfor %}
 {% for r in a.rows if r[1]!='—' and r[2] in ('Running','Stopped') %}
 {% if r[2]=='Running' %}<option value="swap-{{a.uid}}-{{r[0]}}">更换公网 IP{{' · '+r[1] if a.rows|length>1 else ''}}</option>{% endif %}
+<option value="bandwidth-{{a.uid}}-{{r[0]}}">现有 EIP 加入 500M 共享带宽{{' · '+r[1] if a.rows|length>1 else ''}}</option>
 <option value="dispose-{{a.uid}}-{{loop.index}}">释放实例及 EIP{{' · '+r[1] if a.rows|length>1 else ''}}</option>
 {% endfor %}
 <option value="cloudRemove">移除账号</option>
@@ -573,6 +574,14 @@
 <p>{{r[0]}} · {{r[1]}}</p><p class="note">使用云助手执行安装脚本，加入节点池并执行流量关机策略。不会重建实例或修改安全组。</p>
 <label><input required type="checkbox" name="confirm" value="yes"> 已核实目标实例，且无进行中的安装任务</label><button name="action" value="install">确认安装</button></form></dialog>{% endfor %}
 {% for r in a.rows if r[1]!='—' and r[2] in ('Running','Stopped') %}
+<dialog id="bandwidth-{{a.uid}}-{{r[0]}}" aria-label="现有 EIP 加入共享带宽"><div class="line"><h2>现有 EIP 加入 500M 共享带宽</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small>
+<form method="post" action="/aliyun">
+<input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}">
+<input type="hidden" name="instance" value="{{r[0]}}"><input type="hidden" name="ip" value="{{r[1]}}"><input type="hidden" name="ticket" value="{{make_ticket()}}">
+<p>中国香港 · <b>{{r[0]}}</b> · {{r[1]}}</p>
+<p class="note">只加入现有按流量 BGP EIP，不换 IP、不重建实例。复用或创建同账号的 500 Mbps 带宽包；不接管其他带宽。</p>
+<label><input type="checkbox" name="confirm" value="yes" required> 已核对共享带宽的 CDT 计费和费用，同意加入</label>
+<button type="submit" name="action" value="join-bandwidth">确认加入</button></form></dialog>
 {% set idx=loop.index %}
 {% for op in (['swap','dispose'] if r[2]=='Running' else ['dispose']) %}
 <dialog id="{{op}}-{{a.uid}}-{{r[0] if op=='swap' else idx}}"><div class="line"><h2>{{'更换公网 IP' if op=='swap' else '释放实例及 EIP'}}</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small>

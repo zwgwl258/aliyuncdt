@@ -873,7 +873,20 @@ class CloudBandwidth:
             raise web.HTTPConflict(text='共享带宽 EIP 归属未确认')
         return rows[0]
 
-    async def join(self,rpc,ecs,alloc,ip,ticket,available=False):
+    async def join_existing(self,rpc,ecs,ip,ticket):
+        reply=await rpc('ecs','2014-05-26','DescribeInstances',RegionId=SHARED_REGION,InstanceIds=json.dumps([ecs]))
+        rows=reply['Instances']['Instance']
+        if int(reply['TotalCount'])!=1 or len(rows)!=1 or rows[0].get('InstanceId')!=ecs:
+            raise web.HTTPConflict(text='香港实例归属未核实，请先同步')
+        m=rows[0]
+        address=m.get('EipAddress') or {}
+        alloc=address.get('AllocationId') or ''
+        if (m.get('Status') not in ('Running','Stopped') or m.get('InstanceChargeType')!='PostPaid'
+                or address.get('IpAddress')!=ip or not re.fullmatch(r'eip-[A-Za-z0-9]{1,80}',alloc)):
+            raise web.HTTPConflict(text='须为绑定当前 EIP 的香港按量实例，请先同步')
+        return await self.join(rpc,ecs,alloc,ip,ticket,existing=True)
+
+    async def join(self,rpc,ecs,alloc,ip,ticket,available=False,existing=False):
         eip=await self.eip(rpc,alloc,ip)
         if (not eip or (eip.get('ChargeType'),eip.get('ISP'))!=('PostPaid','BGP')
                 or (available and (eip.get('Status')!='Available' or eip.get('InstanceId')))
@@ -881,14 +894,17 @@ class CloudBandwidth:
             raise web.HTTPConflict(text='EIP 不是当前任务可操作的香港按量 BGP 地址')
         if eip.get('BandwidthPackageId') and (not self.own() or eip['BandwidthPackageId']!=self.own()['package']):
             raise web.HTTPConflict(text='EIP 已在其他共享带宽，不接管')
+        if existing and not eip.get('BandwidthPackageId') and eip.get('InternetChargeType')!='PayByTraffic':
+            raise web.HTTPConflict(text='现有 EIP 不是按流量计费，未改动')
         self.track(ecs,alloc,ip)
         package=(await self.ensure(rpc))['BandwidthPackageId']
         owned=self.own()
         found=lambda r:(r.get('IpInstanceId') or r.get('AllocationId'))==alloc
         row=await self.describe(rpc,owned)
         if row and not any(found(m) for m in self.members(row,joining=True)) and eip.get('BandwidthPackageId')!=package:
+            token=hashlib.sha256((package+':'+alloc).encode()).hexdigest()[:40] if existing else ticket+'-bw-add'
             await self.call(rpc,'AddCommonBandwidthPackageIp',BandwidthPackageId=package,IpInstanceId=alloc,
-                            IpType='EIP',ClientToken=ticket+'-bw-add')
+                            IpType='EIP',ClientToken=token)
         for attempt in range(12):
             row=await self.describe(rpc,owned)
             if row and any(found(m) and m.get('BandwidthPackageIpRelationStatus')=='BINDED' for m in self.members(row)):
@@ -1385,7 +1401,7 @@ CLOUD_AUDIT=ContextVar('cloud_audit',default=None)
 CLOUD_TRACE=ContextVar('cloud_trace',default=None)
 CLOUD_JOB_LABELS={'swap':'更换公网 IP','dispose':'释放实例及 EIP','InstallProbe':'安装探针',
                   'AutoRelease':'自动释放','CloudGone':'阿里云释放','ImportImage':'导入镜像',
-                  'AutoCreate':'自动创建','RunInstances':'创建实例','AutoSwap':'自动更换公网 IP','CloudBandwidth':'共享带宽清理'}
+                  'AutoCreate':'自动创建','RunInstances':'创建实例','AutoSwap':'自动更换公网 IP','CloudBandwidth':'共享带宽清理','CloudBandwidthJoin':'现有 EIP 加入共享带宽'}
 
 def cloud_job_state(result):
     if re.search('失败|拒绝|超时',result):return 'fail'
@@ -1507,6 +1523,9 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
             if action=='bandwidth_join':
                 manager,ecs,alloc,ip,ticket=params
                 return await manager.join(rpc,ecs,alloc,ip,ticket)
+            if action=='bandwidth_existing':
+                manager,ecs,ip,ticket=params
+                return await manager.join_existing(rpc,ecs,ip,ticket)
             if action=='bandwidth_orphan':
                 manager,*target=params
                 return await manager.orphan(rpc,*target)
@@ -2614,6 +2633,19 @@ def make_app(root,auth,pin):
                     break
             except Exception as exc:print('自动调度暂停本轮',type(exc).__name__,flush=True)
 
+    async def bandwidth_existing_job(uid,encrypted,ecs,ip,ticket):
+        result='结果未确认，请在阿里云核对 ECS、EIP 和共享带宽'
+        try:
+            creds=reseller.credentials(cloud_key,token=encrypted)
+            package=await asyncio.wait_for(cloud_inventory(*creds,(uid,'bandwidth_existing',
+                (CloudBandwidth(db,uid),ecs,ip,ticket)),job=ticket,source=CLOUD_JOB_LABELS['CloudBandwidthJoin']),90)
+            result='加入 '+package+' · 原 IP 不变 · 已核实完成'
+        except web.HTTPException as exc:result='请核对 · '+(exc.text or '未完成')
+        except Exception as exc:result=type(exc).__name__+' · '+result
+        finally:
+            db.execute('UPDATE cloud_jobs SET result=? WHERE ticket=?',(ecs+' · '+ip+' · '+result,ticket))
+            bindings.pop(uid,None)
+
     async def bandwidth_cleanup_job(uid,encrypted,ecs,alloc,ip,package):
         tag=secrets.token_hex(16)
         bw=CloudBandwidth(db,uid)
@@ -3233,6 +3265,31 @@ def make_app(root,auth,pin):
                 if not db.execute('INSERT OR IGNORE INTO cloud_jobs VALUES(?,?,?,?,?)',(ticket,uid,action,int(time.time()),instance+' · 核对中')).rowcount:
                     raise web.HTTPConflict(text='请勿重复提交')
                 bindings[uid]=asyncio.create_task(resource_job(uid,item['encrypted'],action,instance,ip,ticket))
+                raise web.HTTPSeeOther('/?view=aliyun#jobs')
+            if action=='join-bandwidth':
+                if uid in bindings or uid in submitting or uid==cloud_sync_active:
+                    raise web.HTTPConflict(text='账号已有任务，请稍后操作')
+                item=db.execute('SELECT encrypted,inventory FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone()
+                ecs,ip,ticket=form.get('instance',''),form.get('ip',''),form.get('ticket','')
+                if (not item or form.get('confirm')!='yes' or
+                        not re.fullmatch(r'i-[A-Za-z0-9]{1,80}',ecs) or not re.fullmatch(r'[0-9a-f]{32}',ticket)):
+                    raise web.HTTPBadRequest(text='请重新选择实例并确认共享带宽费用')
+                try:ipv4(ip)
+                except ValueError:raise web.HTTPBadRequest(text='公网 IPv4 无效') from None
+                matches=[r for r in json.loads(item['inventory']) if r[0]==ecs and r[1]==ip and r[2] in ('Running','Stopped')]
+                if len(matches)!=1:raise web.HTTPConflict(text='实例库存已变化，请先同步')
+                auto=managed(uid)
+                lock=swap_lock(uid,ecs,0,ip)
+                if lock and lock['state'] in ('queued','submitted','verify'):
+                    raise web.HTTPConflict(text='换址尚未核实，暂不能加入共享带宽')
+                if (auto and auto['ticket'] and auto['ecs']==ecs and (auto['deleting'] or auto['stopped'] or auto['traffic_only'])
+                        or db.execute("""SELECT 1 FROM cloud_probe p JOIN nodes n ON n.id=p.node AND n.token=p.digest
+                            WHERE p.uid=? AND p.ecs=? AND (n.cloud_drain=1 OR n.cloud_gone IS NOT NULL)""",(uid,ecs)).fetchone()):
+                    raise web.HTTPConflict(text='实例正在清退或释放，未加入共享带宽')
+                if not db.execute("INSERT OR IGNORE INTO cloud_jobs VALUES(?,?,?,?,?)",
+                    (ticket,uid,'CloudBandwidthJoin',int(time.time()),ecs+' · '+ip+' · 核对中')).rowcount:
+                    raise web.HTTPConflict(text='此请求已提交，请查看日志')
+                bindings[uid]=asyncio.create_task(bandwidth_existing_job(uid,item['encrypted'],ecs,ip,ticket))
                 raise web.HTTPSeeOther('/?view=aliyun#jobs')
             if action=='install':
                 if not get(2,None):raise web.HTTPConflict(text='请先配置 DNSPod')
