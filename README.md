@@ -31,7 +31,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/3d041964407bbc07ff12f3b72f5ea1db392cc8b1/v2/upgrade-ny.sh && echo "62a8d40d6efe776f6ca98c442a5b2dc45cae7c4ba9a158a6bf5e31ffb01a305c  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/73254254d3d0e1d906d84fda3a45dc1076f79328/v2/upgrade-ny.sh && echo "8d56972c949744639c8f11a418c9a649673e978faf156f727eb775100894a1e2  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
@@ -58,7 +58,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/3d041964407bbc07ff12f3b72f5ea1db392cc8b1/v2/manager.sh && echo "980596fc45f9ad30e928859b29d9bba71117618533f1342130491e4af80894d3  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/73254254d3d0e1d906d84fda3a45dc1076f79328/v2/manager.sh && echo "2efacdc71647502e791b6b4a7a70aa677b755395f0c3c179adb5b7a776b6daa2  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
@@ -218,6 +218,8 @@ systemctl disable --now cdt-node
 换址先申请同带宽 BGP 按流量 EIP，核实新绑定后才释放旧地址，不删除实例。探针用原身份从新地址上报时保留编号和本月流量。日志记录手动/自动、旧/新 IP、操作结果及实际 API 出口。阿里云自动任务收到 403 则暂停该开关。仅未提交的锁定可手动解除；已发起但结果不明的换址保持锁定，请先到云端核对 ECS 和 EIP，不重复申请。
 
 手动创建与自动调度可各自勾选「500 Mbps CDT 按流量共享带宽」，默认不勾选。须绑定按量 BGP EIP；每个账号 UID 在香港独立复用面板创建的带宽，不跨账号、不接管其它带宽。使用国际站按流量计费参数，不切换到固定带宽或 95 计费。请先核对参与账号的共享带宽 CDT 状态，旧账号可能需要先在云控制台升级；面板不修改账号级计费设置。
+
+已有实例可在账号操作中选择「现有 EIP 加入 500M 共享带宽」，核对实例和公网地址并确认费用。仅核实并加入当前香港按量 BGP EIP，不换地址、不重建实例；确认加入后沿用换址和释放清理流程。不接管其他带宽，不批量迁移存量实例。
 
 换址时新 EIP 先确认加入原托管带宽，才进行绑定切换。释放时只移出相关的托管 EIP；确认空包后调用非强制删除。云端原生释放后，后台核实 ECS 已不存在、原 EIP 未绑定且 DNS 已清退，再清理残留。归属、计费模式或操作结果不明时只留日志待核对，不盲目重建或接管。共享带宽峰值是整包共享，不是流量额度。
 
