@@ -663,6 +663,48 @@ if(el('cloudTabs')){
     clearTimeout(logSearchTimer);
     if(location.hash==='#jobs')history.replaceState(null,'',location.pathname+location.search);
   });
+  const cloudIpBox=el('cloudIpBox'),ipSearch=el('cloudIpSearch');
+  let ipView='manual';
+  function renderCloudIp(){
+    const query=ipSearch.value.trim().toLowerCase();
+    const logs=ipView==='logs';
+    const candidate=el('cloudIpCandidates'),history=el('cloudIpLogs');
+    candidate.hidden=logs;
+    history.hidden=!logs;
+    let matches=0;
+    for(const row of (logs?history:candidate).tBodies[0].rows){
+      row.hidden=(!logs&&row.dataset[ipView]!=='1')||!row.textContent.toLowerCase().includes(query);
+      if(!row.hidden)matches++;
+    }
+    for(const b of cloudIpBox.querySelectorAll('[data-ip-view]')){
+      b.setAttribute('aria-pressed',b.dataset.ipView===ipView?'true':'false');
+    }
+    el('cloudIpCount').textContent=matches?'匹配 '+matches+' 条':'没有匹配的记录';
+    el('cloudIpRefresh').href='/?view=aliyun'+(logs?'#cloud-ip-log':'#cloud-ip');
+  }
+  function openCloudIp(view='manual'){
+    ipView=view;
+    ipSearch.value='';
+    cloudIpBox.showModal();
+    renderCloudIp();
+  }
+  el('cloudIpOpen').onclick=()=>openCloudIp();
+  el('cloudIpRefresh').onclick=e=>{
+    e.preventDefault();
+    history.replaceState(null,'',e.currentTarget.href);
+    location.reload();
+  };
+  ipSearch.oninput=renderCloudIp;
+  cloudIpBox.querySelectorAll('[data-ip-view]').forEach(b=>b.onclick=()=>{
+    ipView=b.dataset.ipView;
+    renderCloudIp();
+  });
+  cloudIpBox.addEventListener('submit',e=>{
+    if(e.target.classList.contains('cloud-ip-unlock')&&!confirm('本次换址未提交。确认解除重试锁？'))e.preventDefault();
+  });
+  cloudIpBox.addEventListener('close',()=>{
+    if(location.hash.startsWith('#cloud-ip'))history.replaceState(null,'',location.pathname+location.search);
+  });
   const openCloud=(id,row)=>{
     const box=el(id);
     box.querySelector('form').reset();
@@ -689,6 +731,13 @@ if(el('cloudTabs')){
   root.addEventListener('click',e=>{
     const b=e.target.closest('button');
     if(!b)return;
+    if(b.dataset.ipSwap){
+      const account=root.querySelector('tr[data-uid="'+CSS.escape(b.dataset.ipUid)+'"]');
+      if(!account||!el(b.dataset.ipSwap))return;
+      cloudIpBox.close();
+      openCloud(b.dataset.ipSwap,account);
+      return;
+    }
     if(b.dataset.open)openCloud(b.dataset.open,b.closest('tr'));
     if(b.hasAttribute('data-dismiss'))b.closest('dialog').close();
   });
@@ -854,6 +903,7 @@ if(el('cloudTabs')){
   updateRelease();
   if(releases.length)setInterval(updateRelease,60000);
   if(location.hash==='#jobs')showLogs();
+  if(location.hash==='#cloud-ip'||location.hash==='#cloud-ip-log')openCloudIp(location.hash.endsWith('-log')?'logs':'manual');
 }
 
 if(el('sk5Open')){

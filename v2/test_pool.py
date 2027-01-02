@@ -2337,6 +2337,160 @@ async def sk5_api_follow(root):
     print('PASS: SK5 random API exit, 30-minute reuse, timed rotation, early failover, no replay or direct fallback')
 
 
+async def cloud_ip_swap_test(root):
+    import httpx
+    from types import SimpleNamespace
+    from urllib.parse import parse_qs,urlsplit
+    root.mkdir()
+    now=int(time.time())
+    offset=0
+    clock=SimpleNamespace(time=time.time,monotonic=lambda:time.monotonic()+offset)
+    tick=asyncio.Event()
+    asyncio_module=asyncio
+    class ClockSleep:
+        def __getattr__(self,key):return getattr(asyncio_module,key)
+        async def sleep(self,seconds):
+            if seconds==617:
+                await tick.wait()
+                tick.clear()
+            else:await asyncio_module.sleep(seconds)
+    auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
+    headers={'Host':'1.1.1.1:8787','Origin':'https://1.1.1.1:8787'}
+    uid='123'
+    old,new,other='9.9.9.9','1.0.0.1','8.8.4.4'
+    machines={}
+    eips={}
+    for ecs,ip,alloc in [('i-alpha',old,'eip-old'),('i-beta',other,'eip-other')]:
+        eip=dict(AllocationId=alloc,IpAddress=ip,InstanceId=ecs,Status='InUse',ChargeType='PostPaid',ISP='BGP',
+                 InternetChargeType='PayByTraffic',Bandwidth='200')
+        machines[ecs]=dict(InstanceId=ecs,Status='Running',InstanceChargeType='PostPaid',SpotStrategy='NoSpot',
+                           EipAddress=dict(eip))
+        eips[alloc]=eip
+    dns_has_old=True
+    mode='normal'
+    writes=[]
+    async def wire(_,method,url,**kwargs):
+        action=kwargs['headers']['x-acs-action']
+        params={k:v[0] for k,v in parse_qs(urlsplit(url).query).items()}
+        if action=='GetCallerIdentity':
+            return httpx.Response(200,json=dict(AccountId=uid,IdentityType='Account'))
+        if action=='DescribeInstances':
+            ids=hub.json.loads(params['InstanceIds']) if 'InstanceIds' in params else list(machines)
+            if mode=='deny' and ids==['i-beta']:return httpx.Response(403,json=dict(Code='Forbidden'))
+            rows=[machines[key] for key in ids]
+            return httpx.Response(200,json=dict(Instances=dict(Instance=rows),TotalCount=len(rows)))
+        key=params.get('AllocationId')
+        if action=='DescribeEipAddresses':
+            return httpx.Response(200,json=dict(EipAddresses=dict(EipAddress=[eips[key]] if key in eips else [])))
+        writes.append(action)
+        if action=='AllocateEipAddress':
+            assert params['Bandwidth']=='200' and params['InternetChargeType']=='PayByTraffic'
+            if mode=='lost':raise httpx.ReadTimeout('simulated uncertain allocation')
+            eips['eip-new']=dict(AllocationId='eip-new',IpAddress=new,Status='Available',InstanceId='')
+            return httpx.Response(200,json=dict(AllocationId='eip-new'))
+        if action=='UnassociateEipAddress':
+            assert 'eip-new' in eips and key=='eip-old'
+            eips[key].update(Status='Available',InstanceId='')
+            machines['i-alpha']['EipAddress']={}
+        elif action=='AssociateEipAddress':
+            assert key=='eip-new' and params['InstanceId']=='i-alpha'
+            eips[key].update(Status='InUse',InstanceId='i-alpha')
+            machines['i-alpha']['EipAddress']=dict(eips[key])
+        elif action=='ReleaseEipAddress':
+            assert key=='eip-old' and machines['i-alpha']['EipAddress']['AllocationId']=='eip-new'
+            del eips[key]
+        else:raise AssertionError('unexpected mutation '+action)
+        return httpx.Response(200,json={})
+
+    async def access(client):
+        r=await client.post('/login',headers=headers,data=dict(username='admin',password='testing'),allow_redirects=False)
+        user=dict(headers,Cookie='cdt='+r.cookies['cdt'].value)
+        async def page():return await (await client.get('/?view=aliyun',headers=user)).text()
+        csrf=re.search('name="csrf" value="([a-f0-9]+)"',await page())[1]
+        async def post(action,**fields):
+            return await client.post('/aliyun',headers=user,data=dict(csrf=csrf,action=action,uid=uid,**fields),allow_redirects=False)
+        return post,page
+    def snapshot(cfg):
+        return {'one':dict(Value=old)} if dns_has_old else {}
+    with (patch.object(hub,'time',clock),patch.object(hub,'asyncio',ClockSleep()),
+          patch.object(hub,'CLOUD_SWAP_INTERVAL',617),patch.object(d,'snapshot',side_effect=snapshot),
+          patch.object(d,'refresh'),patch.object(httpx.AsyncClient,'request',new=wire)):
+        async with TestClient(TestServer(hub.make_app(root,auth,'a'*64))) as client:
+            db=d.connect(root/'pool.sqlite')
+            try:
+                post,page=await access(client)
+                assert '公网 IP 管理' in await page() and '自动换 IP · 已关闭' in await page()
+                assert (await post('add',label='demo',ak='TESTKEY123',secret='secret-test')).status==303
+                db.execute('INSERT INTO settings VALUES(2,?)',(hub.json.dumps(dict(sub='test',zone='example.com',limit=0)),))
+                soon=hub.dt.datetime.fromtimestamp(now+3600,hub.dt.timezone.utc).isoformat()
+                inv=[['i-alpha',old,'Running','small','',True],['i-beta',other,'Running','small',soon,True]]
+                db.execute('UPDATE aliyun_accounts SET inventory=? WHERE uid=?',(hub.json.dumps(inv),uid))
+                for node,ecs,ip in [(71,'i-alpha',old),(72,'i-beta',other)]:
+                    token=hub.hashlib.sha256((str(node%10)*64).encode()).hexdigest()
+                    db.execute("""INSERT INTO nodes(id,ip,token,joined,seen,used,cycle,net,ny,exit_gb,cloud_kind)
+                        VALUES(?,?,?,?,?,?,?,'bad','ready',190,'payg')""",(node,ip,token,now-600,now,12*d.GB,d.month(now)))
+                    db.execute('INSERT INTO cloud_probe VALUES(?,?,?,?)',(node,token,uid,ecs))
+                offset=100
+                tick.set()
+                await asyncio.sleep(.04)
+                assert not db.execute('SELECT 1 FROM cloud_ip_changes').fetchone()
+                assert (await post('swap-policy',enabled='yes')).status==400
+                assert (await post('swap-policy',enabled='yes',confirm='yes')).status==303
+                assert '云端计划释放剩余不超过 24 小时' in await page()
+
+                async def done(ecs,state):
+                    for _ in range(130):
+                        event=db.execute("SELECT * FROM cloud_ip_changes WHERE ecs=? ORDER BY rowid DESC LIMIT 1",(ecs,)).fetchone()
+                        if event and event['state']==state:return event
+                        await asyncio.sleep(.01)
+                    raise AssertionError((ecs,state,dict(event) if event else None))
+
+                tick.set()
+                blocked=await done('i-alpha','rejected')
+                assert '退出解析' in blocked['detail'] and not writes, (dict(blocked),writes)
+                assert (await post('swap-unlock',ticket=blocked['ticket'],confirm='yes')).status==303
+                dns_has_old=False
+                tick.set()
+                finished=await done('i-alpha','done')
+                assert finished['new']==new and finished['mode']=='auto' and finished['egress']=='直连'
+                assert writes==['AllocateEipAddress','UnassociateEipAddress','AssociateEipAddress','ReleaseEipAddress']
+                assert db.execute("SELECT count(*) FROM cloud_ip_changes WHERE ecs='i-beta'").fetchone()[0]==0
+                assert 'eip-old' not in eips and 'i-alpha' in machines
+                real_ip=hub.ipv4
+                with patch.object(hub,'ipv4',side_effect=lambda ip:new if ip=='127.0.0.1' else real_ip(ip)):
+                    heartbeat=await client.post('/api/beat',headers=headers,json=dict(
+                        token='1'*64,net='ok',ny='ready',guard195=True,probe_ip=new,used=13*d.GB,cycle=d.month(now)))
+                    assert heartbeat.status==200,await heartbeat.text()
+                row=db.execute('SELECT ip,used,phase,cloud_drain FROM nodes WHERE id=71').fetchone()
+                assert tuple(row)==(new,13*d.GB,'waiting',0)
+                assert db.execute('SELECT ecs FROM cloud_probe WHERE node=71').fetchone()[0]=='i-alpha'
+
+                latest=hub.json.loads(db.execute('SELECT inventory FROM aliyun_accounts').fetchone()[0])
+                latest[1][4]=''
+                db.execute('UPDATE aliyun_accounts SET inventory=?',(hub.json.dumps(latest),))
+                mode='deny'
+                tick.set()
+                denied=await done('i-beta','rejected')
+                assert '403' in denied['detail'] and '403 已暂停' in await page()
+                assert db.execute('SELECT data FROM settings WHERE id=37').fetchone()[0]=='false'
+                assert (await post('swap-unlock',ticket=denied['ticket'],confirm='yes')).status==303
+
+                mode='lost'
+                params=dict(instance='i-beta',ip=other,verify='i-beta',confirm='yes')
+                assert (await post('swap',ticket='a'*32,**params)).status==303
+                pending=await done('i-beta','verify')
+                assert pending['mode']=='manual' and pending['egress']=='直连'
+                assert (await post('swap',ticket='b'*32,**params)).status==409
+                assert (await post('swap-unlock',ticket=pending['ticket'],confirm='yes')).status==409
+                assert writes.count('AllocateEipAddress')==2
+                assert '勿重复提交' in await page()
+            finally:db.close()
+        async with TestClient(TestServer(hub.make_app(root,auth,'a'*64))) as restarted:
+            post,_=await access(restarted)
+            assert (await post('swap',ticket='c'*32,**params)).status==409
+    print('PASS: Aliyun EIP swap default off, DNS and expiry gates, exact cloud order, node identity/usage, 403 pause and durable unknown lock')
+
+
 async def cloud_logs_test(root):
     import httpx
     root.mkdir()
@@ -2498,4 +2652,5 @@ if __name__=='__main__':
         asyncio.run(cloud_account_autosync_test(Path(tmp)/'cloud-account-sync'))
         asyncio.run(sk5_api_follow(Path(tmp)/'sk5-api'))
         asyncio.run(cloud_logs_test(Path(tmp)/'cloud-logs'))
+        asyncio.run(cloud_ip_swap_test(Path(tmp)/'cloud-ip-swap'))
         asyncio.run(panel(Path(tmp)))

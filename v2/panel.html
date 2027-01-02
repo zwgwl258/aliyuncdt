@@ -290,7 +290,7 @@
 #cloud.fleet .cloud-help{font-size:13px;color:#536c7d;margin:12px 2px}
 #cloud.fleet .cloud-help summary{font-weight:500}
 #cloud.fleet .cloud-help p{margin:7px 0}
-#cloud.fleet #cloudRefresh{background:#edf3f6;border-radius:7px;padding:7px 11px;font-size:13px}
+#cloud.fleet :is(#cloudRefresh,#cloudIpRefresh){background:#edf3f6;border-radius:7px;padding:7px 11px;font-size:13px}
 #cloud.fleet .cloud-image{max-width:225px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 @media(max-width:680px){ #cloud.fleet .toolbar .tools:has(input){width:100%}#cloud.fleet #cloudSearch{flex:1;max-width:none;width:0}#cloud.fleet .cloud-image{max-width:170px}}
 #cloud.fleet button{font-size:13px;padding:7px 12px}
@@ -323,7 +323,7 @@
 #cloud dialog small{display:block;margin:6px 0 12px}
 @media(max-width:680px){ #cloud .metrics{grid-template-columns:repeat(2,1fr);gap:8px} #cloud .toolbar{padding:10px} #cloud.fleet .tools{gap:5px} #cloud.fleet button{padding:7px 8px}}
 /* UI55 */
-#cloud.fleet #jobsOpen,#cloud.fleet [data-open^="cloud"]:not([data-open="cloudAdd"]){background:white;color:#244456;border:1px solid #cddde5}
+#cloud.fleet :is(#jobsOpen,#cloudIpOpen),#cloud.fleet [data-open^="cloud"]:not([data-open="cloudAdd"]){background:white;color:#244456;border:1px solid #cddde5}
 #cloud.fleet #jobsOpen:is(:hover,[aria-pressed=true]),#cloud.fleet [data-open^="cloud"]:not([data-open="cloudAdd"]):hover{background:#e8f7f3;border-color:#168575;color:#086758}
 #cloud.fleet #jobsOpen,#cloud.fleet [data-open^="cloud"],#cloud.fleet dialog button{min-height:36px;border-radius:8px;font-weight:600}
 #cloud.fleet dialog{padding:0 24px 22px;box-shadow:0 20px 70px #0f2c4040;line-height:1.65;overflow-wrap:anywhere;background:white;color:#17354e}
@@ -398,7 +398,27 @@
 #cloud.fleet #jobsBox td:first-child small{display:inline;margin:0 0 0 4px}
 #jobsBox td:nth-child(4),#jobsBox td:nth-child(6){grid-column:1/-1}
 }
-</style><script src="/panel-script?v=97" defer></script></head><body>
+#cloud.fleet #cloudIpBox{width:min(1080px,96vw)}
+#cloudIpBox .cloud-ip-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+#cloudIpBox .cloud-ip-tabs button{text-align:left;background:#f4f8fb;border:1px solid #dbe7ee;padding:9px 12px}
+#cloudIpBox .cloud-ip-tabs button[aria-pressed=true]{background:#dff4ed;border-color:#8acabb;color:#006c58}
+#cloudIpBox .cloud-ip-tabs strong{display:block;font-size:20px}
+#cloud.fleet #cloudIpBox .cloud-ip-tabs small{display:inline;margin:0;font-size:12px;font-weight:400}
+#cloudIpBox .cloud-ip-bar{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap;margin:12px 0}
+#cloudIpBox .cloud-ip-bar summary{cursor:pointer;color:#087766}
+#cloudIpBox .cloud-ip-bar details p{margin:5px 0 0;max-width:520px}
+#cloudIpBox .cloud-ip-bar form,#cloudIpBox .cloud-ip-enable{margin-left:auto}
+#cloud.fleet #cloudIpBox form>button[name=action]{margin-top:0}
+#cloudIpBox .cloud-ip-enable form{margin:8px 0}
+#cloudIpBox .cloud-ip-search{margin:0 0 8px}
+#cloud.fleet #cloudIpBox #cloudIpSearch{width:min(310px,65vw);margin:0}
+#cloudIpBox .scroll{max-height:52vh;overflow:auto;border:1px solid #dbe7ee;border-radius:8px}
+#cloud.fleet #cloudIpBox table{width:100%;min-width:690px;margin:0}
+#cloudIpBox th{position:sticky;top:0;background:#f4f8fb}
+#cloud.fleet #cloudIpBox :is(td,th){padding:8px 10px;white-space:normal;overflow-wrap:anywhere;vertical-align:top}
+#cloud.fleet #cloudIpBox td small{display:block;margin:2px 0 0;color:#547082}
+@media(max-width:640px){ #cloudIpBox .cloud-ip-tabs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+</style><script src="/panel-script?v=98" defer></script></head><body>
 {% if not view %}<main><form class="box login" action="/login" method="post"><b>CDT / CONTROL</b><h1>登录节点管理端</h1>{% if changed %}<p class="green">密码已更新，请使用新密码登录。</p>{% endif %}
 <div class="red">{{error}}</div><label>账号<input name="username" required autocomplete="username" value="admin"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button>登录</button></form></main>
 {% else %}
@@ -494,7 +514,7 @@
 {% elif view=='aliyun' %}
 <div id="cloud" class="fleet">
 
-<div class="line"><div class="tools"><h1>阿里云 · 国际站</h1><span class="pill green">中国香港</span></div><div class="tools"><button class="alt" data-open="cloudProxy">API 出口代理 · {{'开启' if api_proxy.enabled else '关闭'}}</button><button class="alt" id="jobsOpen" aria-haspopup="dialog" aria-controls="jobsBox">日志</button><button class="alt" data-open="cloudIngress">安全组入站 · {{inbound|length}}</button><button data-open="cloudAuto">自动调度 · {{"开启" if apolicy.create or apolicy.timer or apolicy.traffic else "关闭"}}</button><button class="alt cloud-image" title="{{shared_image or '未设置'}}" data-open="cloudImage">全局镜像设置 · {{'已配置' if shared_image else '未设置'}}</button><button data-open="cloudAdd">＋ 添加账号</button></div></div>
+<div class="line"><div class="tools"><h1>阿里云 · 国际站</h1><span class="pill green">中国香港</span></div><div class="tools"><button class="alt" data-open="cloudProxy">API 出口代理 · {{'开启' if api_proxy.enabled else '关闭'}}</button><button class="alt" id="jobsOpen" aria-haspopup="dialog" aria-controls="jobsBox">日志</button><button class="alt" id="cloudIpOpen" type="button" aria-haspopup="dialog" aria-controls="cloudIpBox">公网 IP 管理</button><button class="alt" data-open="cloudIngress">安全组入站 · {{inbound|length}}</button><button data-open="cloudAuto">自动调度 · {{"开启" if apolicy.create or apolicy.timer or apolicy.traffic else "关闭"}}</button><button class="alt cloud-image" title="{{shared_image or '未设置'}}" data-open="cloudImage">全局镜像设置 · {{'已配置' if shared_image else '未设置'}}</button><button data-open="cloudAdd">＋ 添加账号</button></div></div>
 {% if account_saved %}<p id="cloudAccountSaved" class="note green" role="status">账号已保存。可点「立即同步」核验账号与实例。</p>{% endif %}
 {% if account_sync == 'ok' %}<p class="note green" role="status">同步完成：实例、CDT 状态、云端用量和可用额度已更新。</p>
 {% elif account_sync == 'partial' %}<p class="note orange" role="status">实例已同步，部分查询未成功。已保留可用的上次数据，可在账号操作里单独重查。</p>{% endif %}
@@ -542,7 +562,7 @@
 <option value="assist-{{a.uid}}-{{loop.index}}">安装探针{% if a.rows|length>1 %} · {{r[1]}}{% endif %}</option>
 {% endfor %}
 {% for r in a.rows if r[1]!='—' and r[2] in ('Running','Stopped') %}
-{% if r[2]=='Running' %}<option value="swap-{{a.uid}}-{{loop.index}}">更换公网 IP{{' · '+r[1] if a.rows|length>1 else ''}}</option>{% endif %}
+{% if r[2]=='Running' %}<option value="swap-{{a.uid}}-{{r[0]}}">更换公网 IP{{' · '+r[1] if a.rows|length>1 else ''}}</option>{% endif %}
 <option value="dispose-{{a.uid}}-{{loop.index}}">释放实例及 EIP{{' · '+r[1] if a.rows|length>1 else ''}}</option>
 {% endfor %}
 <option value="cloudRemove">移除账号</option>
@@ -555,7 +575,7 @@
 {% for r in a.rows if r[1]!='—' and r[2] in ('Running','Stopped') %}
 {% set idx=loop.index %}
 {% for op in (['swap','dispose'] if r[2]=='Running' else ['dispose']) %}
-<dialog id="{{op}}-{{a.uid}}-{{idx}}"><div class="line"><h2>{{'更换公网 IP' if op=='swap' else '释放实例及 EIP'}}</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small>
+<dialog id="{{op}}-{{a.uid}}-{{r[0] if op=='swap' else idx}}"><div class="line"><h2>{{'更换公网 IP' if op=='swap' else '释放实例及 EIP'}}</h2><button type="button" class="alt" data-dismiss>关闭</button></div><small></small>
 <form method="post" action="/aliyun">
 <input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><input type="hidden" name="action" value="{{op}}">
 <input type="hidden" name="instance" value="{{r[0]}}"><input type="hidden" name="ip" value="{{r[1]}}"><input type="hidden" name="ticket" value="{{make_ticket()}}">
@@ -619,6 +639,46 @@
 </thead><tbody id="jobsRows"></tbody></table></div>
 <div id="jobsEmpty" hidden></div>
 <div class="line toolbar"><small id="jobsCount" aria-live="polite"></small><div class="tools"><button type="button" class="alt" id="jobsPrev" disabled>上一页</button><button type="button" class="alt" id="jobsNext" disabled>下一页</button></div></div>
+</dialog>
+<dialog id="cloudIpBox" aria-labelledby="cloudIpTitle">
+<div class="line"><h2 id="cloudIpTitle">阿里云 · 公网 IP 管理</h2><button type="button" class="alt" data-dismiss>关闭</button></div>
+<div class="cloud-ip-tabs" role="group" aria-label="换址视图">
+{% for key,name,value in [('manual','手动可操作',cloud_ip.manual),('auto','自动候选',cloud_ip.auto),('locked','已锁定',cloud_ip.locked),('logs','换址日志',cloud_ip.logs|length)] %}
+<button type="button" class="alt" data-ip-view="{{key}}" aria-pressed="{{'true' if loop.first else 'false'}}">{{name}}<strong>{{value}} <small>{{'条' if key=='logs' else '台'}}</small></strong></button>
+{% endfor %}</div>
+<div class="cloud-ip-bar">
+<span class="pill {{'orange' if cloud_ip.paused else 'green' if cloud_ip.enabled else 'muted'}}">自动换 IP · {{'403 已暂停' if cloud_ip.paused else '已开启' if cloud_ip.enabled else '已关闭'}}</span>
+<details><summary>调度规则</summary><p>仅处理探针在线、IP 异常、已退解析、NY 已停止且资源唯一对应的香港按量实例。每轮最多一台；有云端释放时间且不足 24 小时的实例跳过。先核实新 EIP 绑定，再释放旧 EIP，不重建 ECS。结果不明时锁定，不重复申请。</p></details>
+{% if cloud_ip.enabled %}
+<form action="/aliyun" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><button type="submit" name="action" value="swap-policy" class="alt">关闭自动换 IP</button></form>
+{% else %}
+<details class="cloud-ip-enable"><summary>开启自动换 IP</summary>
+<form action="/aliyun" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="enabled" value="yes">
+<label><input type="checkbox" name="confirm" value="yes" required>已核实权限，接受换绑 EIP 可能产生的费用</label>
+<button type="submit" name="action" value="swap-policy">确认开启</button></form></details>
+{% endif %}</div>
+<div class="tools cloud-ip-search"><input id="cloudIpSearch" type="search" aria-label="搜索换址记录" placeholder="搜索节点、UID、实例、IP 或原因">
+<a class="link" id="cloudIpRefresh" href="/?view=aliyun#cloud-ip">刷新</a></div>
+<div class="scroll" tabindex="0" aria-label="换址候选和锁定">
+<table id="cloudIpCandidates"><thead><tr><th>节点 / 账号</th><th>公网 IPv4</th><th>实例 ID</th><th>状态 / 原因</th><th>操作</th></tr></thead><tbody>
+{% for r in cloud_ip.choices %}<tr data-manual="{{1 if r.manual else 0}}" data-auto="{{1 if r.auto else 0}}" data-locked="{{1 if r.lock else 0}}">
+<td><b>{{'#' ~ r.node if r.node else '未关联'}}</b><small>{{r.label or r.uid}} · {{r.uid}}</small></td><td>{{r.old}}</td><td>{{r.ecs}}</td>
+<td>{% if r.lock %}<span class="pill orange">{{'待核对' if r.lock.state=='verify' else '未提交' if r.lock.state=='rejected' else '进行中'}}</span><small>{{r.lock.detail or r.reason}}</small>
+{% else %}<span class="pill {{'green' if r.auto else 'muted'}}">{{'自动候选' if r.auto else '可手动' if r.manual else '不可操作'}}</span><small>{{r.reason}}</small>{% endif %}</td>
+<td>{% if r.manual %}<button type="button" class="alt" data-ip-swap="swap-{{r.uid}}-{{r.ecs}}" data-ip-uid="{{r.uid}}">更换 IP</button>
+{% elif r.lock and r.lock.state=='rejected' %}
+<form method="post" action="/aliyun" class="cloud-ip-unlock"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{r.lock.uid}}"><input type="hidden" name="ticket" value="{{r.lock.ticket}}"><input type="hidden" name="confirm" value="yes">
+<button type="submit" class="alt" name="action" value="swap-unlock">解除未提交锁</button></form>
+{% elif r.lock and r.lock.state=='verify' %}到云端核对 ECS 和 EIP{% else %}—{% endif %}</td></tr>
+{% endfor %}</tbody></table>
+<table id="cloudIpLogs" hidden><thead><tr><th>时间 / 实例</th><th>旧 IP → 新 IP</th><th>方式 / 状态</th><th>API 出口</th><th>结果</th></tr></thead><tbody>
+{% for r in cloud_ip.logs %}<tr>
+<td>{{r.stamp}}<small>{{r.ecs}} · UID {{r.uid}}{% if r.node %} · #{{r.node}}{% endif %}</small></td>
+<td>{{r.old}}<small>→ {{r.new or '未确认'}}</small></td>
+<td>{{'自动' if r.mode=='auto' else '手动'}} · <span class="pill {{'green' if r.state=='done' else 'orange'}}">{{{'done':'成功','verify':'待核对','queued':'核对中','submitted':'换址中','rejected':'未提交','unlocked':'已解除'}.get(r.state,'待核对')}}</span></td>
+<td>{{r.used_egress|replace(',',' / ') if r.used_egress else '—'}}</td><td>{{r.detail or '核对中'}}</td></tr>{% endfor %}
+</tbody></table></div>
+<small id="cloudIpCount" aria-live="polite"></small>
 </dialog>
 <dialog id="cloudIngress"><div class="line"><h2>全局入站规则</h2><button type="button" class="alt" data-dismiss>关闭</button></div>
 <p>仅应用于后续自动选网的新实例。修改规则不会变更旧组或手填安全组。留空不添加规则。</p>

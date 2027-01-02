@@ -949,6 +949,7 @@ async def check_loss(db,cloud_key,bindings,submitting,now,inventory=None,gate=No
 CLOUD_ACTIVE=('Running','Starting','Pending')
 CLOUD_HARD_BYTES=195*d.GB
 CLOUD_SYNC_INTERVAL=3600
+CLOUD_SWAP_INTERVAL=60
 
 def cloud_probe_blocked(db,cycle,exit_gb):
     return {uid for uid, in db.execute("""SELECT uid FROM cloud_month_exit WHERE cycle=?
@@ -968,7 +969,7 @@ def auto_due(r,c):
     if c.get('traffic') and r['stopped']:times.append(r['stopped']+60*c['delay'])
     return min(times,default=0)
 
-async def manual_resource(rpc,action,instance,old,ticket,log,changed):
+async def manual_resource(rpc,action,instance,old,ticket,log,changed,before_swap=None,auto=False):
     async def call(name,**kw):
         svc,ver=('vpc','2016-04-28') if 'Eip' in name else ('ecs','2014-05-26')
         return await rpc(svc,ver,name,RegionId='cn-hongkong',**kw)
@@ -1009,12 +1010,19 @@ async def manual_resource(rpc,action,instance,old,ticket,log,changed):
     if action=='swap':
         if m['Status']!='Running' or prior.get('ISP')!='BGP' or prior.get('InternetChargeType')!='PayByTraffic':
             raise web.HTTPConflict(text='换址仅支持运行中的普通 BGP 按流量 EIP')
+        if auto and m.get('SpotStrategy')!='NoSpot':
+            raise web.HTTPConflict(text='云端核实并非普通按量实例')
+        if auto and m.get('AutoReleaseTime'):
+            due=cloud_release_at(m['AutoReleaseTime'])
+            if due is None or due-time.time()<=86400:raise web.HTTPConflict(text='云端计划释放剩余不足 24 小时或无法核实')
+        if before_swap:await before_swap('allocate')
         log('申请同带宽 EIP')
         new=(await call('AllocateEipAddress',InstanceChargeType='PostPaid',InternetChargeType='PayByTraffic',
                         ISP='BGP',Bandwidth=prior['Bandwidth'],ClientToken=ticket+'-new'))['AllocationId']
         log('新 EIP '+new)
         fresh=await free(new)
         if not bound(await address(key)):raise web.HTTPConflict(text='旧绑定变化，核对新 EIP')
+        if before_swap:await before_swap('detach',fresh['IpAddress'])
         log('切换绑定')
         try:
             await call('UnassociateEipAddress',AllocationId=key,InstanceId=instance,InstanceType='EcsInstance',ClientToken=ticket+'-detach')
@@ -1161,7 +1169,7 @@ CLOUD_AUDIT=ContextVar('cloud_audit',default=None)
 CLOUD_TRACE=ContextVar('cloud_trace',default=None)
 CLOUD_JOB_LABELS={'swap':'更换公网 IP','dispose':'释放实例及 EIP','InstallProbe':'安装探针',
                   'AutoRelease':'自动释放','CloudGone':'阿里云释放','ImportImage':'导入镜像',
-                  'AutoCreate':'自动创建','RunInstances':'创建实例'}
+                  'AutoCreate':'自动创建','RunInstances':'创建实例','AutoSwap':'自动更换公网 IP'}
 
 def cloud_job_state(result):
     if re.search('失败|拒绝|超时',result):return 'fail'
@@ -1757,6 +1765,15 @@ def make_app(root,auth,pin):
         traffic_only INTEGER NOT NULL DEFAULT 0)""")
     if 'traffic_only' not in {r[1] for r in db.execute('PRAGMA table_info(cloud_auto)')}:
         db.execute('ALTER TABLE cloud_auto ADD COLUMN traffic_only INTEGER NOT NULL DEFAULT 0')
+    db.execute("""CREATE TABLE IF NOT EXISTS cloud_ip_changes(
+        ticket TEXT PRIMARY KEY,uid TEXT NOT NULL,ecs TEXT NOT NULL,node INTEGER NOT NULL,old TEXT NOT NULL,
+        new TEXT NOT NULL DEFAULT '',mode TEXT NOT NULL,state TEXT NOT NULL,started INTEGER NOT NULL,
+        held INTEGER NOT NULL DEFAULT 0,detail TEXT NOT NULL DEFAULT '',egress TEXT NOT NULL DEFAULT '')""")
+    db.execute('CREATE INDEX IF NOT EXISTS cloud_ip_lock ON cloud_ip_changes(uid,ecs,state)')
+    db.execute("""UPDATE nodes SET cloud_drain=0 WHERE id IN (SELECT node FROM cloud_ip_changes WHERE held=1)
+        AND cloud_gone IS NULL AND id NOT IN (SELECT node FROM cloud_auto WHERE deleting=1 AND node IS NOT NULL)""")
+    db.execute("""UPDATE cloud_ip_changes SET held=0,state=CASE state WHEN 'queued' THEN 'rejected' ELSE 'verify' END,
+        detail='管理端重启，换址未完成 · '||detail WHERE state IN ('queued','submitted')""")
     db.execute("""CREATE TABLE IF NOT EXISTS cloud_stop_reports(
         node INTEGER PRIMARY KEY,digest TEXT NOT NULL,cycle TEXT NOT NULL,stamp INTEGER NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS cloud_probe(
@@ -2000,15 +2017,127 @@ def make_app(root,auth,pin):
         if db.execute("SELECT 1 FROM nodes WHERE phase IN ('adding','removing') OR (phase='live' AND failures>0)").fetchone():return False
         return any(not g.get('paused') and len(d.pool(db,g['sub']))<g['limit'] and
             not d.candidates(db,now,d.month(now),bool(get(3,{}).get('enabled')),1,g['sub']) for g in d.groups(cfg))
-    async def resource_job(uid,encrypted,action,instance,ip,ticket):
+    def swap_lock(uid,ecs,node,old,ignore=''):
+        return db.execute("""SELECT * FROM cloud_ip_changes WHERE ticket!=? AND ((uid=? AND ecs=?) OR (node=? AND node!=0))
+            AND (state IN ('queued','submitted','verify') OR (state='rejected' AND old=?))
+            ORDER BY started DESC,rowid DESC LIMIT 1""",(ignore,uid,ecs,node,old)).fetchone()
+
+    def swap_target(uid,ecs,ip,auto=False,held=0,ignore=''):
+        item=db.execute('SELECT inventory FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone()
+        rows=[] if not item else [r for r in json.loads(item[0]) if r[0]==ecs]
+        if len(rows)!=1 or rows[0][1]!=ip or rows[0][2]!='Running':return 0,'库存已变化或实例未运行'
+        try:ipv4(ip)
+        except ValueError:return 0,'不是有效的公网 IPv4'
+        row=rows[0]
+        now=time.time()
+        link=db.execute("""SELECT n.* FROM cloud_probe p JOIN nodes n ON n.id=p.node AND n.token=p.digest
+                          WHERE p.uid=? AND p.ecs=? AND n.phase!='retired'""",(uid,ecs)).fetchall()
+        matches=db.execute("SELECT id FROM nodes WHERE phase!='retired' AND (ip=? OR old_ip=?)",(ip,ip)).fetchall()
+        node=link[0]['id'] if len(link)==1 else 0
+        if len(link)>1 or (node and (len(matches)!=1 or matches[0][0]!=node or link[0]['ip']!=ip)) or (not node and matches):
+            return node,'账号、实例与探针地址未唯一对应'
+        if not node and db.execute("""SELECT 1 FROM cloud_probe p JOIN nodes n ON n.id=p.node
+                    WHERE p.uid=? AND p.ecs=? AND n.phase!='retired'""",(uid,ecs)).fetchone():
+            return node,'探针身份有变化，请核对'
+        lock=swap_lock(uid,ecs,node,ip,ignore)
+        if lock:return node,'换址结果待核对' if lock['state']=='verify' else '已有换址锁定'
+        if not ignore and (uid in bindings or uid in submitting or uid==cloud_sync_active):return node,'账号有进行中的任务'
+        entry=managed(uid)
+        if entry and entry['ticket'] and (entry['deleting'] or entry['stopped'] or entry['traffic_only']):
+            return node,'实例正在清退或释放'
+        proxy=get(35,{})
+        if proxy.get('enabled'):
+            if proxy.get('mode')!='follow' and proxy.get('host')==ip:
+                return node,'该 IP 是当前手动 API 出口，先切换出口'
+            if proxy.get('mode')=='follow' and proxy_view()['egress'].endswith(' · '+ip+':'+str(get(34,{}).get('port'))):
+                return node,'该 IP 是当前跟随的 API 出口，先切换出口'
+        if node:
+            n=link[0]
+            if (n['phase']!='waiting' or n['ny'] not in ('ready','absent') or any(n[k] for k in
+                ('rid','alias_id','old_ip','failures','cloud_gone')) or n['ny_until']<0 or n['ny_until']>now
+                or bool(n['cloud_drain'])!=(held==node)):
+                return node,'须先退解析、停止 NY，并等待其他任务结束'
+            if not 0<=now-n['seen']<180:return node,'探针不在线或心跳已失效'
+            if (n['cycle']!=d.month(now) or n['reached_at'] or n['used']>=min(n['exit_gb']*d.GB,CLOUD_HARD_BYTES)
+                    or uid in probe_blocked(now)):
+                return node,'流量已达限或月份未同步'
+        if row[5:6]==[False]:return node,'不是普通按量实例'
+        if auto:
+            if not node:return 0,'未关联探针'
+            if row[5:6]!=[True]:return node,'按量类型未确认，请先同步'
+            if link[0]['net']!='bad':return node,'IP 未异常，仅可手动'
+            stamp=row[4] if len(row)>4 else ''
+            due=cloud_release_at(stamp)
+            if stamp and (due is None or due-now<=86400):return node,'云端计划释放剩余不超过 24 小时或无法核实'
+        return node,''
+
+    def start_cloud_swap(uid,encrypted,ecs,old,ticket,auto=False):
+        node,reason=swap_target(uid,ecs,old,auto)
+        if reason:raise web.HTTPConflict(text=reason)
+        if db.execute('SELECT 1 FROM cloud_jobs WHERE ticket=?',(ticket,)).fetchone():raise web.HTTPConflict(text='请勿重复提交')
+        now=int(time.time())
+        db.execute('BEGIN IMMEDIATE')
+        with db:
+            db.execute("INSERT INTO cloud_jobs VALUES(?,?,?,?,?)",(ticket,uid,'AutoSwap' if auto else 'swap',now,ecs+' · 核对中'))
+            db.execute("""INSERT INTO cloud_ip_changes(ticket,uid,ecs,node,old,mode,state,started)
+                VALUES(?,?,?,?,?,?,'queued',?)""",(ticket,uid,ecs,node,old,'auto' if auto else 'manual',now))
+        bindings[uid]=asyncio.create_task(resource_job(uid,encrypted,'swap',ecs,old,ticket,auto))
+
+    def cloud_ip_view():
+        choices=[]
+        for account in db.execute('SELECT uid,label,inventory FROM aliyun_accounts ORDER BY added_order,uid'):
+            for row in json.loads(account['inventory']):
+                if row[2]!='Running' or row[1]=='—':continue
+                ecs,old=row[:2]
+                uid=account['uid']
+                node,manual=swap_target(uid,ecs,old)
+                _,auto=swap_target(uid,ecs,old,True)
+                lock=swap_lock(uid,ecs,node,old)
+                choices.append(dict(uid=uid,label=account['label'],ecs=ecs,old=old,node=node,manual=not manual,
+                                    auto=not auto,reason=manual or auto or '已退解析 · IP 异常',
+                                    lock=dict(lock) if lock else None))
+        logs=db.execute("""SELECT c.*,datetime(started,'unixepoch','+8 hours') AS stamp,
+            coalesce(nullif(c.egress,''),(SELECT group_concat(DISTINCT egress)
+                FROM cloud_audit WHERE job=c.ticket AND job!='' AND egress!='')) AS used_egress
+            FROM cloud_ip_changes c ORDER BY started DESC,rowid DESC LIMIT 30""").fetchall()
+        # Keep unresolved locks visible even after the instance drops out of the cached inventory.
+        represented={r['lock']['ticket'] for r in choices if r['lock']}
+        for r in db.execute("""SELECT * FROM cloud_ip_changes WHERE state IN ('queued','submitted','verify','rejected')"""):
+            lock=swap_lock(r['uid'],r['ecs'],r['node'],r['old'])
+            if r['ticket'] not in represented and lock and lock['ticket']==r['ticket']:
+                choices.append(dict(uid=r['uid'],label='',ecs=r['ecs'],old=r['old'],node=r['node'],manual=False,
+                                    auto=False,reason=r['detail'] or '换址待核对',lock=dict(r)))
+        return dict(choices=choices,logs=logs,enabled=bool(get(37,False)),paused=bool(get(38,False)),
+                    manual=sum(x['manual'] for x in choices),auto=sum(x['auto'] for x in choices),
+                    locked=sum(x['lock'] is not None for x in choices))
+
+    async def cloud_swap_clock():
+        while True:
+            await asyncio.sleep(CLOUD_SWAP_INTERVAL)
+            try:
+                if not get(37,False) or time.monotonic()<recovery_until or not d.groups(get(2,{})):continue
+                if db.execute("SELECT 1 FROM cloud_ip_changes WHERE mode='auto' AND state IN ('queued','submitted')").fetchone():continue
+                for row in db.execute("SELECT uid,encrypted,inventory FROM aliyun_accounts ORDER BY added_order,uid"):
+                    chosen=next(((r[0],r[1]) for r in json.loads(row['inventory'])
+                                 if r[2]=='Running' and not swap_target(row['uid'],r[0],r[1],True)[1]),None)
+                    if chosen:
+                        start_cloud_swap(row['uid'],row['encrypted'],*chosen,secrets.token_hex(16),True)
+                        break
+            except Exception as exc:print('阿里云自动换址未提交',type(exc).__name__,flush=True)
+
+    async def resource_job(uid,encrypted,action,instance,ip,ticket,auto=False):
         history=[instance,ip]
+        swapping=action=='swap'
+        submitted=False
         def log(msg):
             history.append(msg)
+            if swapping:db.execute('UPDATE cloud_ip_changes SET detail=? WHERE ticket=?',(msg,ticket))
             db.execute("UPDATE cloud_jobs SET result=? WHERE ticket=?",(' · '.join(history),ticket))
         node=None
         def changed(key,new):
             if new:
                 db.execute("UPDATE cloud_auto SET alloc=?,ip=? WHERE uid=? AND ecs=? AND ip=?",(key,new,uid,instance,ip))
+                if swapping:db.execute('UPDATE cloud_ip_changes SET new=? WHERE ticket=?',(new,ticket))
             else:
                 keep_exit_after_release(uid,time.time())
                 db.execute("UPDATE cloud_auto SET ticket='',enabled=0,note='已手动释放' WHERE uid=? AND ecs=? AND ip=?",(uid,instance,ip))
@@ -2022,31 +2151,83 @@ def make_app(root,auth,pin):
                     if row[0]==instance:row[1]=new
             else:rows=[row for row in rows if row[0]!=instance]
             db.execute('UPDATE aliyun_accounts SET inventory=? WHERE uid=?',(json.dumps(rows),uid))
+        async def dns_clear():
+            cfg=get(2,{})
+            if auto and ((not submitted and not get(37,False)) or not d.groups(cfg)):
+                raise web.HTTPConflict(text='自动换址已关闭或 DNS 不可核实')
+            for group in d.groups(cfg):
+                records=await asyncio.to_thread(d.snapshot,group)
+                if any(x['Value']==ip for x in records.values()):raise web.HTTPConflict(text='请先退出解析')
+            if get(2,{})!=cfg:raise web.HTTPConflict(text='DNS 设置已变化，请重新核对')
+
+        async def before_swap(stage,new=''):
+            nonlocal submitted
+            async with gate:
+                await dns_clear()
+                fresh,reason=swap_target(uid,instance,ip,auto,node or 0,ticket)
+                if reason or fresh!=(node or 0):raise web.HTTPConflict(text=reason or '换址对象已变化')
+                if stage=='allocate':
+                    db.execute('PRAGMA synchronous=FULL')
+                    try:
+                        marked=db.execute("UPDATE cloud_ip_changes SET state='submitted' WHERE ticket=? AND state='queued'",(ticket,)).rowcount
+                        if not marked:raise web.HTTPConflict(text='换址提交状态已变化')
+                    finally:db.execute('PRAGMA synchronous=NORMAL')
+                    submitted=True
+                else:
+                    db.execute('UPDATE cloud_ip_changes SET new=? WHERE ticket=?',(ipv4(new),ticket))
+                    if new==ip or db.execute("SELECT 1 FROM nodes WHERE phase!='retired' AND (ip=? OR old_ip=?)",(new,new)).fetchone():
+                        raise web.HTTPConflict(text='新 EIP 与已有节点地址冲突，请核对')
+
+        outcome='rejected'
         try:
             async with gate:
-                cfg=get(2,{})
-                for group in d.groups(cfg):
-                    records=await asyncio.to_thread(d.snapshot,group)
-                    if any(x['Value']==ip for x in records.values()):raise web.HTTPConflict(text='请先退出解析')
+                await dns_clear()
                 rows=db.execute("SELECT * FROM nodes WHERE phase!='retired' AND (ip=? OR old_ip=?)",(ip,ip)).fetchall()
+                if swapping:
+                    _,reason=swap_target(uid,instance,ip,auto,ignore=ticket)
+                    if reason:raise web.HTTPConflict(text=reason)
                 if rows:
                     r=rows[0]
                     if (len(rows)!=1 or r['phase']!='waiting' or r['old_ip'] or r['rid'] or r['alias_id'] or r['failures']
                         or r['ny_until']>time.time() or r['cloud_drain'] or r['ny']=='running'):
                         raise web.HTTPConflict(text='请先退解析、停 NY 并等待其他任务结束')
                     node=r['id']
-                    db.execute('UPDATE nodes SET cloud_drain=1 WHERE id=?',(node,))
+                    db.execute('BEGIN IMMEDIATE')
+                    with db:
+                        db.execute('UPDATE nodes SET cloud_drain=1 WHERE id=?',(node,))
+                        if swapping:db.execute('UPDATE cloud_ip_changes SET held=1 WHERE ticket=?',(ticket,))
             creds=reseller.credentials(cloud_key,token=encrypted)
-            op=(uid,'resource',(action,instance,ip,ticket,log,changed))
-            await asyncio.wait_for(cloud_inventory(*creds,op,job=ticket,source=CLOUD_JOB_LABELS[action]),960)
-        except web.HTTPException as exc:log(exc.text+' · 请核对云端')
+            args=(action,instance,ip,ticket,log,changed)
+            op=(uid,'resource',(*args,before_swap,auto) if swapping else args)
+            await asyncio.wait_for(cloud_inventory(*creds,op,job=ticket,source=CLOUD_JOB_LABELS['AutoSwap' if auto else action]),960)
+            if swapping and (not submitted or not db.execute("SELECT 1 FROM cloud_ip_changes WHERE ticket=? AND new!=''",(ticket,)).fetchone()):
+                raise web.HTTPConflict(text='没有核实新 EIP')
+            outcome='done'
+        except web.HTTPException as exc:
+            outcome='verify' if submitted else 'rejected'
+            denied=isinstance(exc,web.HTTPForbidden) or bool(re.search(r'HTTP 403\b',exc.text or ''))
+            if auto and denied:
+                put(37,False)
+                put(38,True)
+            log((exc.text or '换址请求失败')+(' · 请核对云端' if submitted or not swapping else ' · 未提交换址')
+                +(' · 阿里云自动换址已暂停' if auto and denied else ''))
         except asyncio.CancelledError:
-            log('任务中断，请核对 ECS 和 EIP')
+            outcome='verify' if submitted else 'rejected'
+            log('任务中断，请核对 ECS 和 EIP' if submitted or not swapping else '任务中断 · 未提交换址')
             raise
-        except Exception as exc:log(type(exc).__name__+' · 结果未确认，核对 ECS 和 EIP，勿重复提交')
+        except Exception as exc:
+            outcome='verify' if submitted else 'rejected'
+            log(type(exc).__name__+(' · 结果未确认，核对 ECS 和 EIP，勿重复提交' if submitted or not swapping else ' · 未提交换址'))
         finally:
-            if node:db.execute('UPDATE nodes SET cloud_drain=0 WHERE id=?',(node,))
+            if swapping or node:
+                db.execute('BEGIN IMMEDIATE')
+                with db:
+                    if node:db.execute('UPDATE nodes SET cloud_drain=0 WHERE id=? AND cloud_gone IS NULL',(node,))
+                    if swapping:db.execute("""UPDATE cloud_ip_changes SET state=?,held=0,egress=coalesce(
+                        (SELECT group_concat(DISTINCT egress) FROM cloud_audit WHERE job=? AND job!='' AND egress!=''),'')
+                        WHERE ticket=?""",(outcome,ticket,ticket))
             bindings.pop(uid,None)
+            if swapping:wake.set()
     def current_traffic_source(r,now):
         return any((n['uid'],n['ecs'],n['ip'])==(r['uid'],r['ecs'],r['ip'])
                    for n in cloud_traffic_sources(db,now,r['node']))
@@ -2429,7 +2610,7 @@ def make_app(root,auth,pin):
                               if last_sync_start and now<last_sync_start+CLOUD_SYNC_INTERVAL else '')
             return html(view=view,csrf=sess[1],account_saved=req.query.get('account_saved')=='1',monthly_sync=monthly_sync,
                 account_sync=req.query.get('account_sync',''),
-                make_ticket=lambda:secrets.token_hex(16),inbound=get(33,[]),apolicy=policy,health_map=health_map,pending_uids=pending_uids,autos=autos,meters=meters,cloud_links=links,allrows=allrows,accounts=accounts,shared_image=get(31,''),api_proxy=proxy_view())
+                make_ticket=lambda:secrets.token_hex(16),inbound=get(33,[]),apolicy=policy,health_map=health_map,pending_uids=pending_uids,autos=autos,meters=meters,cloud_links=links,allrows=allrows,accounts=accounts,shared_image=get(31,''),api_proxy=proxy_view(),cloud_ip=cloud_ip_view())
         if view=='reseller':
             saved=get(10,None)
             last_sync=get(9,{})
@@ -2699,6 +2880,20 @@ def make_app(root,auth,pin):
                 if rules and form.get('confirm')!='yes':raise web.HTTPBadRequest(text='请确认入站范围')
                 put(33,rules)
                 raise web.HTTPSeeOther('/?view=aliyun')
+            if action=='swap-policy':
+                enabled=form.get('enabled')=='yes'
+                if enabled and (form.get('confirm')!='yes' or not d.groups(get(2,{}))):
+                    raise web.HTTPBadRequest(text='请先配置 DNS，并确认换址会更换计费 EIP')
+                put(37,enabled)
+                if enabled:put(38,False)
+                raise web.HTTPSeeOther('/?view=aliyun#cloud-ip')
+            if action=='swap-unlock':
+                ticket=form.get('ticket','')
+                if form.get('confirm')!='yes' or not db.execute(
+                        "UPDATE cloud_ip_changes SET state='unlocked' WHERE ticket=? AND uid=? AND state='rejected'",
+                        (ticket,uid)).rowcount:
+                    raise web.HTTPConflict(text='仅能解除「未提交」锁定；结果不明不能重试')
+                raise web.HTTPSeeOther('/?view=aliyun#cloud-ip')
             if action in ('swap','dispose'):
                 if uid in bindings or uid in submitting:raise web.HTTPConflict(text='账号已有任务')
                 item=db.execute('SELECT encrypted,inventory FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone()
@@ -2710,6 +2905,9 @@ def make_app(root,auth,pin):
                 if entry and entry['ticket'] and entry['deleting']:raise web.HTTPConflict(text='实例正在释放')
                 ticket=form.get('ticket','')
                 if not re.fullmatch('[0-9a-f]{32}',ticket):raise web.HTTPBadRequest()
+                if action=='swap':
+                    start_cloud_swap(uid,item['encrypted'],instance,ip,ticket)
+                    raise web.HTTPSeeOther('/?view=aliyun#cloud-ip-log')
                 if not db.execute('INSERT OR IGNORE INTO cloud_jobs VALUES(?,?,?,?,?)',(ticket,uid,action,int(time.time()),instance+' · 核对中')).rowcount:
                     raise web.HTTPConflict(text='请勿重复提交')
                 bindings[uid]=asyncio.create_task(resource_job(uid,item['encrypted'],action,instance,ip,ticket))
@@ -3395,10 +3593,12 @@ def make_app(root,auth,pin):
         task=asyncio.create_task(worker())
         auto=asyncio.create_task(auto_loop())
         account_clock=asyncio.create_task(account_sync_clock())
+        swap_clock=asyncio.create_task(cloud_swap_clock())
         yield
         auto.cancel()
         account_clock.cancel()
-        await asyncio.gather(auto,account_clock,return_exceptions=True)
+        swap_clock.cancel()
+        await asyncio.gather(auto,account_clock,swap_clock,return_exceptions=True)
         for job in bindings.values():job.cancel()
         await asyncio.gather(*bindings.values(),return_exceptions=True)
         clock.cancel()
