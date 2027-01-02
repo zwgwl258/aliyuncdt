@@ -31,7 +31,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/e9d8f4ba76e29ca819979ef2bd466851277d67a0/v2/upgrade-ny.sh && echo "55ddbbbff0fc9af805fbbb37d8de73aaf7bae54e8dd299f0d0e56af22674296f  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/8f46ac191da87be3646e64ebfb6230a09758d194/v2/upgrade-ny.sh && echo "9b422e72fd21f586dac7b7c9df6a342d9d011d6c06cd986c05876af508873723  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
@@ -58,7 +58,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/e9d8f4ba76e29ca819979ef2bd466851277d67a0/v2/manager.sh && echo "e2f432186181005638587561d2f5f7c25c537b2e236dfdb25dddc2a0e10ca76c  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/8f46ac191da87be3646e64ebfb6230a09758d194/v2/manager.sh && echo "04da369953196b5a9b099b38759f243906173472262fc57516b9ebe4abbc7fac  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
@@ -212,6 +212,10 @@ systemctl disable --now cdt-node
 手动创建 ECS 时，可选「设置自动释放时间」（北京时间）。启用并二次确认后，创建请求向阿里云提交 AutoReleaseTime，由阿里云到点执行。与面板定时回收独立：不提前退解析，独立 EIP 等资源不会随这项设置自动释放。未勾选不会提交该参数。
 
 探针授权接入的阿里云实例按账号 UID、ECS 实例 ID 和节点身份关联。普通按量节点在节点页显示「按量」，不使用本地估算到期日；解析有空位时优先补位，不抢占在用节点。云端释放核实后由现有 DNS 流程清退并归档，保留计量历史，不替用户释放独立 EIP。
+
+阿里云「公网 IP 管理」集中显示手动可操作、自动候选、锁定和最近换址日志。不改代理商开关。阿里云自动换址默认关闭，开启时需确认 EIP 费用；每轮最多处理一台探针在线、IP 异常、已退解析、NY 已停止、UID/ECS/探针唯一关联且 EIP 归属核实的香港普通按量实例。设置了云端释放时间且剩余不超过 24 小时的实例自动跳过；未设置时按量实例不受本地估算到期日限制。
+
+换址先申请同带宽 BGP 按流量 EIP，核实新绑定后才释放旧地址，不删除实例。探针用原身份从新地址上报时保留编号和本月流量。日志记录手动/自动、旧/新 IP、操作结果及实际 API 出口。阿里云自动任务收到 403 则暂停该开关。仅未提交的锁定可手动解除；已发起但结果不明的换址保持锁定，请先到云端核对 ECS 和 EIP，不重复申请。
 
 「流量保护关机后释放」开启时，手动或自动创建的按量 ECS，只要已核实探针关联、有探针达限证据、云端确认停止且 EIP 归属一致，就从核实停机起计算延时；到期仍须通过 DNS 与资源复核，再释放 ECS 和对应 EIP。已停机的旧节点也可重新核实，不需要开机。只停机、只有 CDT 数据、或归属不明不会触发释放。另一项「定时释放」仍只管已托管的自动创建实例。
 
