@@ -31,7 +31,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/e6ae78deb171ae362d678786ba4324d191b9b298/v2/upgrade-ny.sh && echo "1db839ca77a27140b49553e4e39dcdd3fcf041821932cd6ea1e39e925bab68ce  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/0859a1dfb11d0cfa977b249ae54fcf5b0f783260/v2/upgrade-ny.sh && echo "8e0826efcade88e9be6ef457adecc587dc5ada6860016c16e7fd337bc170b4ed  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
@@ -58,7 +58,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/e6ae78deb171ae362d678786ba4324d191b9b298/v2/manager.sh && echo "239c63cee5705383a42fd2b8407abb4bab5d266ffe29f86a9d90ce10278b379e  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/0859a1dfb11d0cfa977b249ae54fcf5b0f783260/v2/manager.sh && echo "4dafa328f793369d63e679803036256fc6cc42bd0cd17fa1f01244644df6d202  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
@@ -197,7 +197,7 @@ systemctl disable --now cdt-node
 
 阿里云账号支持主账号 AccessKey 和同账号 RAM 用户 AccessKey；保留加密存储和 STS UID 校验，不支持角色临时凭据。主账号密钥权限较大，请仅在可信管理端保存。
 
-账号列表的「刷新云端用量」用已接入账号调用 `cdt:ListCdtInternetTraffic`，单独显示当月非中国内地累计公网用量，并按 200 GB 折算剩余。折算不是阿里云返回的免费余额，不参与调度。查询失败保留本月上次数据，探针用量独立显示。
+账号列表的「刷新云端用量」用已接入账号调用 `cdt:ListCdtInternetTraffic`，单独显示当月非中国内地累计公网用量，仅作展示，不参与调度。查询失败保留本月上次数据，探针用量独立显示。
 
 账号列表依次显示未达流量线且运行或启动中的账号、候补、流量达限账号；同组按添加顺序。只有本月探针用量达到后台退解析线或 195 GB 强制关机线才按流量锁定自动创建。探针已确认退出解析后，本月不会因阈值调高而解锁；次月 1 日 00:00（北京时间）重新评估。已有实例或创建结果不明时继续阻止重复创建。CDT 云端用量和仅有创建记录不触发流量锁。
 
@@ -205,7 +205,7 @@ systemctl disable --now cdt-node
 
 阿里云账号列表的「自动同步」默认关闭。启用后按添加顺序每隔至少一小时自动同步一个账号的香港实例、CDT 产品状态与当月 CDT 账单。每个 UID 每个北京时间自然月只自动尝试一次；失败或中断不会自动重试，账号列表显示同步状态。后台账单快照不是月末结算。
 
-「阿里云 → 账号操作 → 查询余额」通过国际站费用 API QueryAccountBalance 查询所选 UID 的现金余额、可用额度、信控额度与原币，不等于 CDT 流量额度。继续使用现有 API 出口代理；失败、权限不足或不适用会明确提示，不显示为 0。原账单的两个手动入口不再展示，后台自动同步不变。
+「阿里云 → 账号操作 → 查询余额」通过国际站费用 API QueryAccountBalance 查询所选 UID 的现金余额、可用额度、信控额度与原币，不等于 CDT 流量额度。继续使用现有 API 出口代理；失败、权限不足或不适用会明确提示，不显示为 0。账号列表「可用额度」显示最近一次成功查询的金额和币种，替代原 200 GB 折算列；刷新页面保留，查询失败不覆盖，不参与调度。原账单的两个手动入口不再展示，后台自动同步不变。
 
 手动创建 ECS 时，可选「设置自动释放时间」（北京时间）。启用并二次确认后，创建请求向阿里云提交 AutoReleaseTime，由阿里云到点执行。与面板定时回收独立：不提前退解析，独立 EIP 等资源不会随这项设置自动释放。未勾选不会提交该参数。
 
