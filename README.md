@@ -31,7 +31,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 1. **管理端**执行下面一行。将校验旧版和下载文件，备份、短暂重启管理服务，不改节点凭据。升级后重新登录。NY 默认关闭。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/ecde215d678a228dca097f913582c880cee90f5a/v2/upgrade-ny.sh && echo "8e32260768e2bc38569eaae0ca1d6f6aa88b5bebb653a745dfe08933e3a6f30f  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/e9d8f4ba76e29ca819979ef2bd466851277d67a0/v2/upgrade-ny.sh && echo "55ddbbbff0fc9af805fbbb37d8de73aaf7bae54e8dd299f0d0e56af22674296f  $f" | sha256sum -c - && bash "$f")
 ```
 
 2. **已有节点**逐台升级，先试一台。适用于上一版官方 V2 节点，保留身份与流量。安装器拒绝覆盖已有默认 nyanpass 服务及未知版本；自定义名称的旧 NY 也需自行排查并避免重复连接。全新节点直接使用面板「接入节点」生成的命令，不要执行 --upgrade。
@@ -58,7 +58,7 @@ IP 状态是节点出站抽测，不是国内入站证明。正常每 300 秒检
 请用干净的独立管理机，在 root Bash 直接复制执行，无须填写 IP。安装器通过 ipify 获取出口公网 IPv4，失败则尝试 AWS Check IP；两者都失败时停止。需确保出口地址与入站固定公网 IPv4 一致，否则请在下方命令的 bash "$f" 后追加实际公网 IPv4。允许管理员和节点访问 TCP 8787；按条件在云安全组收窄来源。必须直连，不使用会改写源地址的代理。先用一台业务机试运行。
 
 ```bash
-(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/ecde215d678a228dca097f913582c880cee90f5a/v2/manager.sh && echo "7f3f0e81918f86092ae8906309b8786c669da3cd3a9b00aef32e1a9a2fdc91fd  $f" | sha256sum -c - && bash "$f")
+(f=$(mktemp) || exit 1; trap 'rm -f "$f"' EXIT; wget -qO "$f" https://raw.githubusercontent.com/zwgwl258/aliyuncdt/e9d8f4ba76e29ca819979ef2bd466851277d67a0/v2/manager.sh && echo "e2f432186181005638587561d2f5f7c25c537b2e236dfdb25dddc2a0e10ca76c  $f" | sha256sum -c - && bash "$f")
 ```
 
 1. 保存安装终端输出的 admin 初始随机密码及证书 SHA256 指纹。浏览器直连 `https://管理机公网IP:8787/`。默认自签 IP 证书，有效期 365 天；先在可信管理终端核对指纹并配置本地信任，再输入密码或密钥。不要把密钥交给未验证的页面。节点绑定证书指纹，换证需同步更新节点配置。
@@ -202,6 +202,8 @@ systemctl disable --now cdt-node
 账号列表依次显示未达流量线且运行或启动中的账号、候补、流量达限账号；同组按添加顺序。只有本月探针用量达到后台退解析线或 195 GB 强制关机线才按流量锁定自动和手动创建；达限且实例已释放的显示「当月已使用」。探针已确认退出解析后，本月不会因阈值调高而解锁；次月 1 日 00:00（北京时间）重新评估。已有实例或创建结果不明时继续阻止重复创建。CDT 云端用量和仅有创建记录不触发流量锁。
 
 阿里云 API 出口代理跟随 SK5 多节点时，从就绪出口按随机顺序尝试连通性，选中后固定复用 30 分钟。到期或失效后，下次 API 操作重新选择，可能选回同一台；已开始的请求不会自动重发，没有可用出口不回退直连。手动代理和单节点跟随不变。
+
+「API 出口代理」显示当前节点编号和代理地址，未选定会明确显示等待。阿里云日志分为「操作任务」和「API 请求」，可搜索 UID、操作、结果或出口。立即同步与自动同步均有记录；逐笔记录实际阿里云 API 与出口连通性测试、状态、实际出口及云端返回的 RequestId（如有），不保存 AccessKey、密码、签名、请求参数和响应正文。管理端保存最近约 3 万条新增审计记录；旧任务保留，升级前的 API 和出口记录不会补写。
 
 「立即同步」一次更新香港实例、CDT 产品状态、云端用量与账户可用额度；也可单独刷新用量或查询余额。某项查询失败时保留该项已有结果。阿里云账号列表的「自动同步」默认关闭，启用后按添加顺序每隔至少一小时同步一个账号，更新上述项目并继续查询当月 CDT 账单。每个 UID 每个北京时间自然月只自动尝试一次；失败或中断不会自动重试，账号列表显示同步状态。后台账单快照不是月末结算。
 
