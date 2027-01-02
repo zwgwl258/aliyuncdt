@@ -648,7 +648,7 @@
 {% endfor %}</div>
 <div class="cloud-ip-bar">
 <span class="pill {{'orange' if cloud_ip.paused else 'green' if cloud_ip.enabled else 'muted'}}">自动换 IP · {{'403 已暂停' if cloud_ip.paused else '已开启' if cloud_ip.enabled else '已关闭'}}</span>
-<details><summary>调度规则</summary><p>仅处理探针在线、IP 异常、已退解析、NY 已停止且资源唯一对应的香港按量实例。每轮最多一台；有云端释放时间且不足 24 小时的实例跳过。先核实新 EIP 绑定，再释放旧 EIP，不重建 ECS。结果不明时锁定，不重复申请。</p></details>
+<details><summary>调度规则</summary><p>仅处理探针在线、IP 异常、已退解析、NY 已停止且资源唯一对应的香港按量实例。换址前自动核实计费类型，无需手动同步。每轮最多一台；有云端释放时间且不足 24 小时的实例跳过。先核实新 EIP 绑定，再释放旧 EIP，不重建 ECS。结果不明时锁定，不重复申请。</p></details>
 {% if cloud_ip.enabled %}
 <form action="/aliyun" method="post"><input type="hidden" name="csrf" value="{{csrf}}"><button type="submit" name="action" value="swap-policy" class="alt">关闭自动换 IP</button></form>
 {% else %}
@@ -664,7 +664,7 @@
 {% for r in cloud_ip.choices %}<tr data-manual="{{1 if r.manual else 0}}" data-auto="{{1 if r.auto else 0}}" data-locked="{{1 if r.lock else 0}}">
 <td><b>{{'#' ~ r.node if r.node else '未关联'}}</b><small>{{r.label or r.uid}} · {{r.uid}}</small></td><td>{{r.old}}</td><td>{{r.ecs}}</td>
 <td>{% if r.lock %}<span class="pill orange">{{'待核对' if r.lock.state=='verify' else '未提交' if r.lock.state=='rejected' else '进行中'}}</span><small>{{r.lock.detail or r.reason}}</small>
-{% else %}<span class="pill {{'green' if r.auto else 'muted'}}">{{'自动候选' if r.auto else '可手动' if r.manual else '不可操作'}}</span><small>{{r.reason}}</small>{% endif %}</td>
+{% else %}<span class="pill {{'green' if r.auto else 'muted'}}">{{'待自动核实' if r.billing_check else '自动候选' if r.auto else '可手动' if r.manual else '不可操作'}}</span><small>{{r.reason}}</small>{% endif %}</td>
 <td>{% if r.manual %}<button type="button" class="alt" data-ip-swap="swap-{{r.uid}}-{{r.ecs}}" data-ip-uid="{{r.uid}}">更换 IP</button>
 {% elif r.lock and r.lock.state=='rejected' %}
 <form method="post" action="/aliyun" class="cloud-ip-unlock"><input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{r.lock.uid}}"><input type="hidden" name="ticket" value="{{r.lock.ticket}}"><input type="hidden" name="confirm" value="yes">
@@ -675,7 +675,7 @@
 {% for r in cloud_ip.logs %}<tr>
 <td>{{r.stamp}}<small>{{r.ecs}} · UID {{r.uid}}{% if r.node %} · #{{r.node}}{% endif %}</small></td>
 <td>{{r.old}}<small>→ {{r.new or '未确认'}}</small></td>
-<td>{{'自动' if r.mode=='auto' else '手动'}} · <span class="pill {{'green' if r.state=='done' else 'orange'}}">{{{'done':'成功','verify':'待核对','queued':'核对中','submitted':'换址中','rejected':'未提交','unlocked':'已解除'}.get(r.state,'待核对')}}</span></td>
+<td>{{'自动' if r.mode=='auto' else '手动'}} · <span class="pill {{'green' if r.state=='done' else 'orange'}}">{{{'done':'成功','verify':'待核对','queued':'核对中','submitted':'换址中','rejected':'未提交','skipped':'已跳过','unlocked':'已解除'}.get(r.state,'待核对')}}</span></td>
 <td>{{r.used_egress|replace(',',' / ') if r.used_egress else '—'}}</td><td>{{r.detail or '核对中'}}</td></tr>{% endfor %}
 </tbody></table></div>
 <small id="cloudIpCount" aria-live="polite"></small>

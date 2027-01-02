@@ -2339,6 +2339,11 @@ async def sk5_api_follow(root):
 
 async def cloud_ip_swap_test(root):
     import httpx
+    assert hub.cloud_standard_payg(dict(InstanceChargeType='PostPaid',SpotStrategy='NoSpot')) is True
+    assert hub.cloud_standard_payg(dict(InstanceChargeType='PostPaid',SpotStrategy='SpotAsPriceGo')) is False
+    assert hub.cloud_standard_payg(dict(InstanceChargeType='PrePaid')) is False
+    assert hub.cloud_standard_payg(dict(InstanceChargeType='PostPaid')) is None
+    assert hub.cloud_standard_payg(dict(SpotStrategy='NoSpot')) is None
     from types import SimpleNamespace
     from urllib.parse import parse_qs,urlsplit
     root.mkdir()
@@ -2377,7 +2382,8 @@ async def cloud_ip_swap_test(root):
         if action=='DescribeInstances':
             ids=hub.json.loads(params['InstanceIds']) if 'InstanceIds' in params else list(machines)
             if mode=='deny' and ids==['i-beta']:return httpx.Response(403,json=dict(Code='Forbidden'))
-            rows=[machines[key] for key in ids]
+            rows=[machines[key].copy() for key in ids]
+            if mode=='unknown' and ids==['i-beta']:rows[0].pop('SpotStrategy')
             return httpx.Response(200,json=dict(Instances=dict(Instance=rows),TotalCount=len(rows)))
         key=params.get('AllocationId')
         if action=='DescribeEipAddresses':
@@ -2423,7 +2429,7 @@ async def cloud_ip_swap_test(root):
                 assert (await post('add',label='demo',ak='TESTKEY123',secret='secret-test')).status==303
                 db.execute('INSERT INTO settings VALUES(2,?)',(hub.json.dumps(dict(sub='test',zone='example.com',limit=0)),))
                 soon=hub.dt.datetime.fromtimestamp(now+3600,hub.dt.timezone.utc).isoformat()
-                inv=[['i-alpha',old,'Running','small','',True],['i-beta',other,'Running','small',soon,True]]
+                inv=[['i-alpha',old,'Running','small'],['i-beta',other,'Running','small',soon,None]]
                 db.execute('UPDATE aliyun_accounts SET inventory=? WHERE uid=?',(hub.json.dumps(inv),uid))
                 for node,ecs,ip in [(71,'i-alpha',old),(72,'i-beta',other)]:
                     token=hub.hashlib.sha256((str(node%10)*64).encode()).hexdigest()
@@ -2436,7 +2442,7 @@ async def cloud_ip_swap_test(root):
                 assert not db.execute('SELECT 1 FROM cloud_ip_changes').fetchone()
                 assert (await post('swap-policy',enabled='yes')).status==400
                 assert (await post('swap-policy',enabled='yes',confirm='yes')).status==303
-                assert '云端计划释放剩余不超过 24 小时' in await page()
+                assert '云端计划释放剩余不超过 24 小时' in await page() and '待自动核实' in await page()
 
                 async def done(ecs,state):
                     for _ in range(130):
@@ -2453,6 +2459,8 @@ async def cloud_ip_swap_test(root):
                 tick.set()
                 finished=await done('i-alpha','done')
                 assert finished['new']==new and finished['mode']=='auto' and finished['egress']=='直连'
+                cache=hub.json.loads(db.execute('SELECT inventory FROM aliyun_accounts').fetchone()[0])
+                assert cache[0][1]==new and cache[0][5] is True
                 assert writes==['AllocateEipAddress','UnassociateEipAddress','AssociateEipAddress','ReleaseEipAddress']
                 assert db.execute("SELECT count(*) FROM cloud_ip_changes WHERE ecs='i-beta'").fetchone()[0]==0
                 assert 'eip-old' not in eips and 'i-alpha' in machines
@@ -2468,6 +2476,16 @@ async def cloud_ip_swap_test(root):
                 latest=hub.json.loads(db.execute('SELECT inventory FROM aliyun_accounts').fetchone()[0])
                 latest[1][4]=''
                 db.execute('UPDATE aliyun_accounts SET inventory=?',(hub.json.dumps(latest),))
+                mode='unknown'
+                tick.set()
+                skipped=await done('i-beta','skipped')
+                assert '云端未返回' in skipped['detail'] and skipped['new']==''
+                assert writes.count('AllocateEipAddress')==1
+                assert '云端核实未通过，稍后自动复查' in await page()
+                tick.set()
+                await asyncio.sleep(.05)
+                assert db.execute("SELECT count(*) FROM cloud_ip_changes WHERE ecs='i-beta'").fetchone()[0]==1
+                db.execute('UPDATE cloud_ip_changes SET started=? WHERE ticket=?',(now-hub.CLOUD_SWAP_BILLING_RETRY-1,skipped['ticket']))
                 mode='deny'
                 tick.set()
                 denied=await done('i-beta','rejected')
@@ -2488,7 +2506,7 @@ async def cloud_ip_swap_test(root):
         async with TestClient(TestServer(hub.make_app(root,auth,'a'*64))) as restarted:
             post,_=await access(restarted)
             assert (await post('swap',ticket='c'*32,**params)).status==409
-    print('PASS: Aliyun EIP swap default off, DNS and expiry gates, exact cloud order, node identity/usage, 403 pause and durable unknown lock')
+    print('PASS: Aliyun EIP swap automatic billing checks, cooldown without EIP writes, DNS/expiry gates, preserved usage and 403/unknown locks')
 
 
 async def cloud_logs_test(root):

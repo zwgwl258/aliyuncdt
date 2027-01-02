@@ -950,6 +950,7 @@ CLOUD_ACTIVE=('Running','Starting','Pending')
 CLOUD_HARD_BYTES=195*d.GB
 CLOUD_SYNC_INTERVAL=3600
 CLOUD_SWAP_INTERVAL=60
+CLOUD_SWAP_BILLING_RETRY=15*60
 
 def cloud_probe_blocked(db,cycle,exit_gb):
     return {uid for uid, in db.execute("""SELECT uid FROM cloud_month_exit WHERE cycle=?
@@ -969,7 +970,18 @@ def auto_due(r,c):
     if c.get('traffic') and r['stopped']:times.append(r['stopped']+60*c['delay'])
     return min(times,default=0)
 
-async def manual_resource(rpc,action,instance,old,ticket,log,changed,before_swap=None,auto=False):
+class CloudSwapBillingSkip(web.HTTPConflict):
+    pass
+
+
+def cloud_standard_payg(instance):
+    charge,spot=instance.get('InstanceChargeType'),instance.get('SpotStrategy')
+    if charge=='PrePaid' or spot in ('SpotAsPriceGo','SpotWithPriceLimit'):return False
+    if charge=='PostPaid' and spot=='NoSpot':return True
+    return None
+
+
+async def manual_resource(rpc,action,instance,old,ticket,log,changed,before_swap=None,auto=False,billing_checked=None):
     async def call(name,**kw):
         svc,ver=('vpc','2016-04-28') if 'Eip' in name else ('ecs','2014-05-26')
         return await rpc(svc,ver,name,RegionId='cn-hongkong',**kw)
@@ -991,6 +1003,12 @@ async def manual_resource(rpc,action,instance,old,ticket,log,changed,before_swap
             await asyncio.sleep(5)
         raise web.HTTPConflict(text='等待云端状态超时')
     m=await machine()
+    if action=='swap' and auto:
+        if not m:raise CloudSwapBillingSkip(text='未查到目标实例，暂不换址')
+        billing=cloud_standard_payg(m)
+        if billing_checked:billing_checked(billing)
+        if billing is None:raise CloudSwapBillingSkip(text='云端未返回可核实的普通按量类型，暂不换址')
+        if not billing:raise CloudSwapBillingSkip(text='云端已确认不是普通按量实例，跳过换址')
     if not m or m.get('InstanceChargeType')!='PostPaid' or m['Status'] not in ('Running','Stopped'):
         raise web.HTTPConflict(text='仅支持运行中或已停止的按量实例')
     link=m.get('EipAddress') or {}
@@ -1010,8 +1028,6 @@ async def manual_resource(rpc,action,instance,old,ticket,log,changed,before_swap
     if action=='swap':
         if m['Status']!='Running' or prior.get('ISP')!='BGP' or prior.get('InternetChargeType')!='PayByTraffic':
             raise web.HTTPConflict(text='换址仅支持运行中的普通 BGP 按流量 EIP')
-        if auto and m.get('SpotStrategy')!='NoSpot':
-            raise web.HTTPConflict(text='云端核实并非普通按量实例')
         if auto and m.get('AutoReleaseTime'):
             due=cloud_release_at(m['AutoReleaseTime'])
             if due is None or due-time.time()<=86400:raise web.HTTPConflict(text='云端计划释放剩余不足 24 小时或无法核实')
@@ -1329,7 +1345,7 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
             batch=result['Instances']['Instance']
             for r in batch:
                 ips=r.get('PublicIpAddress',{}).get('IpAddress',[])
-                billing=(r.get('InstanceChargeType')=='PostPaid' and r.get('SpotStrategy')=='NoSpot') if r.get('SpotStrategy') else None
+                billing=cloud_standard_payg(r)
                 rows.append([r['InstanceId'],r.get('EipAddress',{}).get('IpAddress') or (ips[0] if ips else '—'),r['Status'],r.get('InstanceType','—'),r.get('AutoReleaseTime') or '',billing])
             if len(rows)>=result['TotalCount']:break
             if not batch:raise ValueError()
@@ -2064,11 +2080,13 @@ def make_app(root,auth,pin):
         if row[5:6]==[False]:return node,'不是普通按量实例'
         if auto:
             if not node:return 0,'未关联探针'
-            if row[5:6]!=[True]:return node,'按量类型未确认，请先同步'
             if link[0]['net']!='bad':return node,'IP 未异常，仅可手动'
             stamp=row[4] if len(row)>4 else ''
             due=cloud_release_at(stamp)
             if stamp and (due is None or due-now<=86400):return node,'云端计划释放剩余不超过 24 小时或无法核实'
+            if not ignore and db.execute("""SELECT 1 FROM cloud_ip_changes WHERE uid=? AND ecs=? AND old=?
+                         AND state='skipped' AND started>? LIMIT 1""",(uid,ecs,ip,now-CLOUD_SWAP_BILLING_RETRY)).fetchone():
+                return node,'云端核实未通过，稍后自动复查'
         return node,''
 
     def start_cloud_swap(uid,encrypted,ecs,old,ticket,auto=False):
@@ -2093,8 +2111,10 @@ def make_app(root,auth,pin):
                 node,manual=swap_target(uid,ecs,old)
                 _,auto=swap_target(uid,ecs,old,True)
                 lock=swap_lock(uid,ecs,node,old)
+                billing_check=not auto and row[5:6]!=[True]
                 choices.append(dict(uid=uid,label=account['label'],ecs=ecs,old=old,node=node,manual=not manual,
-                                    auto=not auto,reason=manual or auto or '已退解析 · IP 异常',
+                                    auto=not auto,billing_check=billing_check,
+                                    reason=manual or auto or ('换址前自动核实按量类型' if billing_check else '已退解析 · IP 异常'),
                                     lock=dict(lock) if lock else None))
         logs=db.execute("""SELECT c.*,datetime(started,'unixepoch','+8 hours') AS stamp,
             coalesce(nullif(c.egress,''),(SELECT group_concat(DISTINCT egress)
@@ -2129,6 +2149,21 @@ def make_app(root,auth,pin):
         history=[instance,ip]
         swapping=action=='swap'
         submitted=False
+        checking_billing=False
+        def billing_checked(value):
+            nonlocal checking_billing
+            checking_billing=False
+            if value is None:return
+            item=db.execute('SELECT inventory FROM aliyun_accounts WHERE uid=? AND encrypted=?',(uid,encrypted)).fetchone()
+            if not item:return
+            rows=json.loads(item[0])
+            for row in rows:
+                if row[0]==instance and row[1]==ip:
+                    if len(row)==4:row.append('')
+                    if len(row)==5:row.append(value)
+                    else:row[5]=value
+                    db.execute('UPDATE aliyun_accounts SET inventory=? WHERE uid=?',(json.dumps(rows),uid))
+                    break
         def log(msg):
             history.append(msg)
             if swapping:db.execute('UPDATE cloud_ip_changes SET detail=? WHERE ticket=?',(msg,ticket))
@@ -2198,14 +2233,15 @@ def make_app(root,auth,pin):
                         if swapping:db.execute('UPDATE cloud_ip_changes SET held=1 WHERE ticket=?',(ticket,))
             creds=reseller.credentials(cloud_key,token=encrypted)
             args=(action,instance,ip,ticket,log,changed)
-            op=(uid,'resource',(*args,before_swap,auto) if swapping else args)
+            op=(uid,'resource',(*args,before_swap,auto,billing_checked) if swapping else args)
+            checking_billing=auto
             await asyncio.wait_for(cloud_inventory(*creds,op,job=ticket,source=CLOUD_JOB_LABELS['AutoSwap' if auto else action]),960)
             if swapping and (not submitted or not db.execute("SELECT 1 FROM cloud_ip_changes WHERE ticket=? AND new!=''",(ticket,)).fetchone()):
                 raise web.HTTPConflict(text='没有核实新 EIP')
             outcome='done'
         except web.HTTPException as exc:
-            outcome='verify' if submitted else 'rejected'
             denied=isinstance(exc,web.HTTPForbidden) or bool(re.search(r'HTTP 403\b',exc.text or ''))
+            outcome='verify' if submitted else 'skipped' if isinstance(exc,CloudSwapBillingSkip) or (checking_billing and not denied) else 'rejected'
             if auto and denied:
                 put(37,False)
                 put(38,True)
@@ -2216,7 +2252,7 @@ def make_app(root,auth,pin):
             log('任务中断，请核对 ECS 和 EIP' if submitted or not swapping else '任务中断 · 未提交换址')
             raise
         except Exception as exc:
-            outcome='verify' if submitted else 'rejected'
+            outcome='verify' if submitted else 'skipped' if checking_billing else 'rejected'
             log(type(exc).__name__+(' · 结果未确认，核对 ECS 和 EIP，勿重复提交' if submitted or not swapping else ' · 未提交换址'))
         finally:
             if swapping or node:
