@@ -1274,7 +1274,8 @@ async def relink_test(root):
                             assert lost.await_count==count
                     db.execute("DELETE FROM nodes WHERE ip='9.9.9.9'")
                     account_page=await (await client.get('/?view=aliyun',headers=login)).text()
-                    assert '128.00 GB' in account_page and '72.00 GB' not in account_page and '待查询' in account_page
+                    assert '128.00 GB' in account_page and '72.00 GB' not in account_page and '查询失败' in account_page
+                    assert '>901.2300 USD</span>' in account_page
                 assert 'm-test' in await (await client.get('/?view=aliyun',headers=login)).text()
                 assert (await cloud(action='remove',uid='123',confirm='yes')).status==303
                 assert not db.execute("SELECT 1 FROM aliyun_cdt WHERE uid='123'").fetchone()
