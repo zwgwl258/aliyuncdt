@@ -617,10 +617,13 @@ if(el('cloudTabs')){
     if(!menu.matches('.cloud-choice')||!menu.value)return;
     const action=menu.value;
     menu.selectedIndex=0;
-    if(action==='sync'||action==='bill'||action==='quota'||action==='cached_bill'){
+    if(action==='sync'||action==='quota'){
       menu.form.elements.namedItem('action').value=action;
       menu.form.requestSubmit();
-    }else openCloud(action,menu.closest('tr'));
+    }else{
+      openCloud(action,menu.closest('tr'));
+      if(action==='cloudBalance')el('cloudBalance').querySelector('form').requestSubmit();
+    }
   });
   root.addEventListener('click',e=>{
     const b=e.target.closest('button');
@@ -629,6 +632,46 @@ if(el('cloudTabs')){
     if(b.hasAttribute('data-dismiss'))b.closest('dialog').close();
   });
   root.querySelectorAll('dialog').forEach(box=>box.onclose=()=>box.querySelector('form')?.reset());
+  const balanceBox=el('cloudBalance'),balanceForm=balanceBox.querySelector('form');
+  const balanceStatus=el('cloudBalanceStatus'),balanceValues=el('cloudBalanceValues');
+  const balanceButton=balanceForm.querySelector('button[type=submit]');
+  let balanceRequest;
+  balanceBox.addEventListener('close',()=>{
+    balanceRequest?.abort();
+    balanceRequest=null;
+    balanceButton.disabled=false;
+    balanceStatus.textContent='';
+    balanceValues.hidden=true;
+  });
+  balanceForm.addEventListener('submit',async e=>{
+    e.preventDefault();
+    balanceRequest?.abort();
+    const request=balanceRequest=new AbortController();
+    const body=new URLSearchParams(new FormData(balanceForm));
+    balanceButton.disabled=true;
+    balanceValues.hidden=true;
+    balanceStatus.textContent='正在查询…';
+    try{
+      const res=await fetch(balanceForm.getAttribute('action'),{method:'POST',body,signal:request.signal});
+      const data=await res.json().catch(()=>null);
+      if(balanceRequest!==request||!balanceBox.open)return;
+      if(!res.ok||data?.uid!==body.get('uid')||typeof data.currency!=='string'){
+        balanceStatus.textContent=data?.message||(
+          [401,403].includes(res.status)?'请刷新页面并重新登录。':res.status===429?'查询太频繁，请稍后重试。':'没有查到余额，请稍后重试。');
+        return;
+      }
+      for(const cell of balanceValues.querySelectorAll('[data-balance]')){
+        const amount=data[cell.dataset.balance];
+        cell.textContent=amount===null||amount===undefined?'未返回':amount+' '+data.currency;
+      }
+      balanceValues.hidden=false;
+      balanceStatus.textContent='查询时间：'+data.checked+'（北京时间）';
+    }catch{
+      if(balanceRequest===request&&balanceBox.open)balanceStatus.textContent='查询失败，请检查连接后重试。';
+    }finally{
+      if(balanceRequest===request){balanceRequest=null;balanceButton.disabled=false;}
+    }
+  });
   const addBox=el('cloudAdd'),addForm=addBox.querySelector('form'),addStatus=el('cloudAddStatus');
   const saveAccount=addForm.querySelector('button[type=submit]'),closeAdd=addBox.querySelector('[data-dismiss]');
   const saveLabel=saveAccount.textContent;

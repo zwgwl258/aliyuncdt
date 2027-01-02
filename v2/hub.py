@@ -1129,6 +1129,31 @@ def cdt_overseas_bytes(data):
             if total<2**63:return total
     raise web.HTTPBadGateway(text='CDT 用量返回不完整，未更新数据')
 
+def cloud_balance_error(code,rid=''):
+    if code in ('NotAuthorized','NoPermission','Forbidden','AccessDenied'):
+        return web.HTTPForbidden(text='没有查询余额的权限，请核对 RAM 权限 bss:DescribeAcccount')
+    if code=='NotApplicable':return web.HTTPUnprocessableEntity(text='该账号类型不支持此余额接口，请到阿里云费用中心核对')
+    if code=='AuthSiteFail':return web.HTTPUnprocessableEntity(text='账号所属站点与国际站余额接口不匹配')
+    code=code if re.fullmatch('[A-Za-z0-9_.-]{1,80}',str(code)) else 'Unknown'
+    rid=rid if re.fullmatch('[A-Za-z0-9-]{1,80}',str(rid)) else '—'
+    return web.HTTPBadGateway(text=f'阿里云余额查询失败 · {code} · RequestId {rid}')
+
+def cloud_balance_report(reply):
+    if not isinstance(reply,dict):raise web.HTTPBadGateway(text='余额接口返回格式异常')
+    if str(reply.get('Success')).lower()!='true':
+        raise cloud_balance_error(reply.get('Code'),reply.get('RequestId'))
+    data=reply.get('Data')
+    if not isinstance(data,dict):raise web.HTTPBadGateway(text='余额接口没有返回数据')
+    currency=data.get('Currency')
+    values={}
+    for key,field in [('cash','AvailableCashAmount'),('available','AvailableAmount'),('credit','CreditAmount')]:
+        amount=str(data.get(field,''))
+        values[key]=amount if re.fullmatch(r'-?[0-9]{1,30}(?:\.[0-9]{1,12})?',amount) else None
+    if (not isinstance(currency,str) or not re.fullmatch('[A-Z]{3}',currency)
+            or values['cash'] is None and values['available'] is None):
+        raise web.HTTPBadGateway(text='阿里云未返回有效金额或币种，请到费用中心核对')
+    return dict(currency=currency,**values)
+
 async def aliyun_inventory(ak,secret,operation=None,proxy=None):
     import httpx
     from urllib.parse import urlencode,quote
@@ -1145,7 +1170,7 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
                 'x-acs-date':dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
             names=';'.join(sorted(headers))
             fields=''.join(f'{k}:{headers[k]}\n' for k in sorted(headers))
-            method='POST' if action in ('UnassociateEipAddress','RunCommand','AuthorizeSecurityGroup','StopInstance','DeleteInstance','ReleaseEipAddress','RunInstances','AllocateEipAddress','AssociateEipAddress','CreateVpc','CreateVSwitch','CreateSecurityGroup') else 'GET'
+            method='POST' if action in ('UnassociateEipAddress','RunCommand','AuthorizeSecurityGroup','StopInstance','DeleteInstance','ReleaseEipAddress','RunInstances','AllocateEipAddress','AssociateEipAddress','CreateVpc','CreateVSwitch','CreateSecurityGroup','QueryAccountBalance') else 'GET'
             canonical='\n'.join([method,'/',query,fields,names,sha(body)])
             msg='ACS3-HMAC-SHA256\n'+sha(canonical)
             sig=hmac.new(secret.encode(),msg.encode(),hashlib.sha256).hexdigest()
@@ -1160,6 +1185,7 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
                 rid=str(error.get('RequestId') or resp.headers.get('x-acs-request-id',''))
                 if not re.fullmatch('[a-zA-Z0-9-]{1,80}',rid):rid='—'
                 if params.get('DryRun')=='true' and code=='DryRunOperation' and resp.status_code==400:return {}
+                if action=='QueryAccountBalance':raise cloud_balance_error(code,rid)
                 if not re.fullmatch('[A-Za-z0-9_.-]{1,100}',code):code='Unknown'
                 raise web.HTTPBadGateway(text=f'{action} · HTTP {resp.status_code} · {code} · RequestId {rid}')
             return resp.json()
@@ -1172,6 +1198,8 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
         if operation:
             uid,action,params=operation
             if account_id!=uid:raise web.HTTPForbidden(text='凭据所属主账号 UID 不符，请核对')
+            if action=='balance':
+                return cloud_balance_report(await rpc('business','2017-12-14','QueryAccountBalance'))
             if action=='quota':
                 # CDT's account-wide operation uses its global endpoint and the RPC V2 signature.
                 from base64 import b64encode
@@ -2408,15 +2436,22 @@ def make_app(root,auth,pin):
                 put(36,form.get('enabled')=='yes')
                 cloud_sync_wake.set()
                 raise web.HTTPSeeOther('/?view=aliyun')
-            if action=='cached_bill':
-                cycle=d.month(time.time())
-                saved=db.execute("""SELECT s.* FROM cloud_account_sync s JOIN aliyun_accounts a USING(uid)
-                    WHERE s.uid=? AND s.cycle=? AND s.finished>0""",(uid,cycle)).fetchone()
-                if not saved:raise web.HTTPNotFound(text='本月暂无自动账单查询记录')
-                bill=json.loads(saved['bill'])
-                stamp=dt.datetime.fromtimestamp(saved['finished'],d.TZ).strftime('%m-%d %H:%M')
-                return html(view='cloudBill',uid=uid,cycle=cycle,stamp=stamp,cached=True,
-                            inventory_error=saved['inventory_error'],bill_error=saved['bill_error'],**bill)
+            if action=='balance':
+                row=db.execute('SELECT encrypted FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone()
+                if not row:return web.json_response(dict(message='账号不存在，请刷新列表'),status=404)
+                throttle('aliyun-balance:'+req.remote,12)
+                try:
+                    creds=reseller.credentials(cloud_key,token=row[0])
+                    balance=await asyncio.wait_for(cloud_inventory(*creds,(uid,'balance',None)),30)
+                except web.HTTPException as exc:
+                    return web.json_response(dict(message=exc.text),status=exc.status)
+                except asyncio.TimeoutError:
+                    return web.json_response(dict(message='余额查询超时，请稍后重试'),status=504)
+                except Exception:
+                    return web.json_response(dict(message='余额未查到，请检查网络、授权和 API 出口代理'),status=502)
+                if not db.execute('SELECT 1 FROM aliyun_accounts WHERE uid=? AND encrypted=?',(uid,row[0])).fetchone():
+                    return web.json_response(dict(message='账号已变更，请刷新列表'),status=409)
+                return web.json_response(dict(uid=uid,checked=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S'),**balance))
             if action=='inbound':
                 rules=inbound_rules(form.get('rules',''))
                 if rules and form.get('confirm')!='yes':raise web.HTTPBadRequest(text='请确认入站范围')
@@ -2514,22 +2549,10 @@ def make_app(root,auth,pin):
                         checked=CASE WHEN excluded.cycle=aliyun_quota.cycle THEN coalesce(excluded.checked,aliyun_quota.checked) ELSE excluded.checked END,
                         cycle=excluded.cycle,note=excluded.note""",(uid,cycle,used,checked,note))
                 raise web.HTTPSeeOther('/?view=aliyun')
-            if action in ('sync','launch','execute','bill'):
+            if action in ('sync','launch','execute'):
                 row=db.execute('SELECT encrypted FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone()
                 if not row:raise web.HTTPNotFound()
                 ak,secret=reseller.credentials(cloud_key,token=row[0])
-                if action=='bill':
-                    now=dt.datetime.now(d.TZ)
-                    cycle=now.strftime('%Y-%m')
-                    try:
-                        bill=await asyncio.wait_for(cloud_inventory(ak,secret,(uid,'bill',cycle)),55)
-                    except web.HTTPBadGateway as exc:
-                        raise web.HTTPUnprocessableEntity(text=exc.text) from None
-                    except web.HTTPException:raise
-                    except Exception as exc:
-                        raise web.HTTPUnprocessableEntity(text='账单查询未完成 · '+type(exc).__name__) from None
-                    manual=db.execute('SELECT status,checked FROM aliyun_cdt WHERE uid=?',(uid,)).fetchone()
-                    return html(view='cloudBill',manual=manual,csrf=sess[1],uid=uid,cycle=cycle,stamp=now.strftime('%m-%d %H:%M'),**bill)
                 if action!='sync':
                     now=int(time.time())
                     for k in list(plans):

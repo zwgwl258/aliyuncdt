@@ -1110,7 +1110,9 @@ async def relink_test(root):
                     for _ in range(10):await asyncio.sleep(0)
                     assert installer.await_count==1 and installer.await_args.args[2][1]=='assist'
                 assert '账号与实例' in page and '待同步' in page and 'data-list="instances"' not in page
-                assert '查询 CDT' in page
+                assert '查询余额' in page and '查询 CDT 账单' not in page and '查看自动账单' not in page
+                assert (await cloud(action='bill',uid='123')).status==400
+                assert (await cloud(action='cached_bill',uid='123')).status==400
                 def item(code,qty):
                     return dict(ProductCode='cdt',BillingItemCode=code,Usage=qty,UsageUnit='GB')
                 import httpx
@@ -1119,15 +1121,42 @@ async def relink_test(root):
                         httpx.Response(200,json=dict(Success=True,Data=dict(InstanceList=[dict(ProductCode='cdt',Status='Normal')]))),
                         httpx.Response(200,json=dict(Success=True,Data=dict(Items=[item('Eip_Out_Bytes','2.1')],NextToken='more'))),
                         httpx.Response(200,json=dict(Success=True,Data=dict(Items=[item('internet_traffic','3'),item('inter_region_traffic','8')])))] ) as calls:
-                    result=await (await cloud(action='bill',uid='123')).text()
-                    assert 'QueryAvailableInstances' in result and '>正常</span>' in result and '匹配 3 条' in result
-                    assert '5.100 GB' in result and '有出网记录' in result and 'NextToken=more' in calls.call_args.args[1]
+                    result=await real_inventory('dummykey','demoSecret',('123','bill','2027-01'))
+                    assert hub.cloud_health_label(result['states'])=='正常' and result['matched']==3
+                    assert str(result['total'])=='5.1' and result['eip'] and 'NextToken=more' in calls.call_args.args[1]
                 with patch.object(hub,'aliyun_inventory',new=real_inventory), patch.object(httpx.AsyncClient,'request',side_effect=[
                         httpx.Response(200,json=dict(IdentityType='RAMUser',AccountId='123')),
                         httpx.Response(403,json=dict(Code='Forbidden')),
                         httpx.Response(200,json=dict(Success=True,Data=dict(Items=[])))]):
-                    result=await (await cloud(action='bill',uid='123')).text()
-                    assert '实例查询失败' in result and '匹配 0 条' in result
+                    result=await real_inventory('dummykey','demoSecret',('123','bill','2027-01'))
+                    assert result['instance_error'] and not result['bill_error'] and result['matched']==0
+                identity=httpx.Response(200,json=dict(IdentityType='RAMUser',AccountId='123'))
+                with patch.object(hub,'aliyun_inventory',new=real_inventory), patch.object(httpx.AsyncClient,'request',side_effect=[
+                        identity,httpx.Response(200,json=dict(Success=True,Data=dict(
+                            AvailableCashAmount='-0.50',AvailableAmount='901.2300',Currency='USD')))]) as balance_api:
+                    response=await cloud(action='balance',uid='123')
+                    result=await response.json()
+                    assert response.status==200 and result['cash']=='-0.50' and result['available']=='901.2300'
+                    assert result['credit'] is None and result['currency']=='USD' and result['uid']=='123'
+                    assert balance_api.call_args.args[:2]==('POST','https://business.ap-southeast-1.aliyuncs.com/')
+                    assert balance_api.call_args.kwargs['headers']['x-acs-action']=='QueryAccountBalance'
+                    assert balance_api.call_args.kwargs['headers']['x-acs-version']=='2017-12-14'
+                with patch.object(hub,'aliyun_inventory',new=real_inventory), patch.object(httpx.AsyncClient,'request',side_effect=[
+                        httpx.Response(200,json=dict(IdentityType='RAMUser',AccountId='456'))]) as balance_api:
+                    response=await cloud(action='balance',uid='123')
+                    assert response.status==403 and 'UID 不符' in (await response.json())['message']
+                    assert balance_api.await_count==1
+                for code,status in [('NotAuthorized',403),('NotApplicable',422),('AuthSiteFail',422)]:
+                    with patch.object(hub,'aliyun_inventory',new=real_inventory), patch.object(httpx.AsyncClient,'request',
+                            side_effect=[identity,httpx.Response(400,json=dict(Code=code,Message='private-example'))]):
+                        response=await cloud(action='balance',uid='123')
+                        result=await response.json()
+                        assert response.status==status and 'private-example' not in str(result) and 'cash' not in result
+                assert hub.cloud_balance_report(dict(Success=True,Data=dict(AvailableCashAmount='0',Currency='JPY')))['cash']=='0'
+                try:hub.cloud_balance_report(dict(Success=True,Data=dict(AvailableAmount='1.00')))
+                except hub.web.HTTPBadGateway:pass
+                else:raise AssertionError('missing currency should not be fabricated')
+                print('PASS: read-only international balance POST, exact amounts, currency, UID guard and no invented zero')
                 assert 'EIP · 人工' not in page and '允许自动创建一次' not in page
                 for states,label in [([], '未查到'),([('cdt','Normal','Normal')],'正常'),([('cdt','Normal','BandwidthLimited')],'已受限')]:
                     with patch.object(hub,'aliyun_inventory',side_effect=[('123',[]),states]):
@@ -2014,11 +2043,9 @@ async def cloud_account_autosync_test(root):
                 assert first['started']==start and first['bill_error']==first['inventory_error']==''
                 assert calls==[('200','bill','2027-04'),('200','inventory',None)]
                 page=await (await client.get('/?view=aliyun',headers=h)).text()
-                assert '已尝试 1 / 3' in page and 'i-test200' in page and '查看自动账单' in page
-                res=await post('cached_bill',uid='200')
-                text=await res.text()
-                assert res.status==200 and '12.345 GB' in text and '自动同步快照' in text
-                assert len(calls)==2
+                assert '已尝试 1 / 3' in page and 'i-test200' in page and '查看自动账单' not in page
+                assert hub.json.loads(first['bill'])['total']=='12.345'
+                assert (await post('cached_bill',uid='200')).status==400 and len(calls)==2
                 clock.now=start+3599
                 assert (await post('monthly_sync',enabled='yes')).status==303
                 await asyncio.sleep(.03)
@@ -2035,8 +2062,8 @@ async def cloud_account_autosync_test(root):
                 second=await done(db,'100')
                 assert second['started']==start+3600 and second['bill_error']=='账单授权不足' and not second['inventory_error']
                 assert calls[-2:]==[('100','bill','2027-04'),('100','inventory',None)]
-                res=await post('cached_bill',uid='100')
-                assert res.status==200 and '账单授权不足' in await res.text()
+                page=await (await client.get('/?view=aliyun',headers=h)).text()
+                assert '账单授权不足' in page and '自动 · 有失败' in page
                 clock.now=start+7200
                 assert (await post('monthly_sync',enabled='yes')).status==303
                 assert (await done(db,'300'))['started']==start+7200
