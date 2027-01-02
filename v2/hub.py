@@ -956,9 +956,12 @@ def auto_create_enabled(c):
     return c.get('monthly') and c.get('create') and c.get('payg_confirmed') is True
 
 
+def traffic_only(r):
+    return 'traffic_only' in r.keys() and bool(r['traffic_only'])
+
 def auto_due(r,c):
     times=[]
-    if c.get('timer'):times.append(r['born']+3600*c['hours'])
+    if c.get('timer') and not traffic_only(r):times.append(r['born']+3600*c['hours'])
     if c.get('traffic') and r['stopped']:times.append(r['stopped']+60*c['delay'])
     return min(times,default=0)
 
@@ -1046,6 +1049,36 @@ async def manual_resource(rpc,action,instance,old,ticket,log,changed):
     if action=='dispose':changed(None,None)
     log('已核实完成')
 
+def cloud_traffic_sources(db,now,node=None):
+    # A missed final report is recoverable only with existing authenticated probe threshold evidence.
+    sql="""SELECT n.id,n.ip,n.token,p.uid,p.ecs,a.encrypted FROM cloud_probe p
+        JOIN nodes n ON n.id=p.node AND n.token=p.digest JOIN aliyun_accounts a ON a.uid=p.uid
+        LEFT JOIN cloud_stop_reports q ON q.node=n.id AND q.digest=n.token AND q.cycle=n.cycle
+        WHERE n.phase!='retired' AND n.cloud_gone IS NULL AND n.old_ip IS NULL
+        AND (q.stamp IS NOT NULL AND q.stamp>=n.seen OR n.seen>0 AND n.seen<=?
+             AND (n.reached_at IS NOT NULL OR n.used>=n.exit_gb*1000000000 OR n.used>=195000000000))"""
+    params=[now-180]
+    if node is not None:sql+=' AND n.id=?';params.append(node)
+    return db.execute(sql+' ORDER BY n.id',params).fetchall()
+
+async def traffic_stopped_eip(rpc,instance,public_ip):
+    reply=await rpc('ecs','2014-05-26','DescribeInstances',RegionId='cn-hongkong',InstanceIds=json.dumps([instance]))
+    machines=reply['Instances']['Instance']
+    if int(reply['TotalCount'])!=1 or len(machines)!=1:return None
+    m=machines[0]
+    e=m.get('EipAddress') or {}
+    alloc=e.get('AllocationId') or ''
+    if (m['InstanceId']!=instance or m['Status']!='Stopped' or m.get('InstanceChargeType')!='PostPaid'
+            or m.get('SpotStrategy') not in ('NoSpot','SpotAsPriceGo') or e.get('IpAddress')!=public_ip
+            or not re.fullmatch('eip-[A-Za-z0-9]{1,80}',alloc)):return None
+    reply=await rpc('vpc','2016-04-28','DescribeEipAddresses',RegionId='cn-hongkong',AllocationId=alloc)
+    rows=reply['EipAddresses']['EipAddress']
+    if len(rows)!=1:return None
+    ip=rows[0]
+    if (ip.get('AllocationId'),ip.get('IpAddress'),ip.get('InstanceId'),ip.get('Status'),ip.get('ChargeType'))!=(
+            alloc,public_ip,instance,'InUse','PostPaid'):return None
+    return alloc
+
 async def recycle(rpc,r,allowed):
     ecs,alloc=r['ecs'],r['alloc']
     async def call(action,**kw):
@@ -1058,8 +1091,12 @@ async def recycle(rpc,r,allowed):
     if not ips and not machines and r['deleting']:return '已释放'
     if len(ips)!=1 or ips[0]['AllocationId']!=alloc or ips[0]['IpAddress']!=r['ip']:return '请核实 EIP'
     ip=ips[0]
+    if traffic_only(r) and ip.get('ChargeType')!='PostPaid':return 'EIP 计费类型不符'
     if machines:
         m=machines[0]
+        e=m.get('EipAddress') or {}
+        if traffic_only(r) and (e.get('AllocationId')!=alloc or e.get('IpAddress')!=r['ip']):
+            return 'ECS 的 EIP 绑定已变化'
         if (m['InstanceId']!=ecs or m.get('InstanceChargeType')!='PostPaid' or m.get('SpotStrategy') not in ('NoSpot','SpotAsPriceGo')
                 or ip.get('InstanceId')!=ecs or ip['Status']!='InUse'):return '资源绑定不符'
         if m['Status']=='Running':
@@ -1168,6 +1205,7 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
             if action=='resource':return await manual_resource(rpc,*params)
             if action=='assist':return await install_assist(rpc,*params)
             if action=='cleanup':return await recycle(rpc,*params)
+            if action=='traffic_stop_check':return await traffic_stopped_eip(rpc,*params)
             if action=='attach':
                 return await attach_public_ip(rpc,*params)
             if action=='deploy':
@@ -1561,7 +1599,12 @@ def make_app(root,auth,pin):
     enrollments={}
     db.execute("""CREATE TABLE IF NOT EXISTS cloud_auto(uid TEXT PRIMARY KEY,enabled INTEGER DEFAULT 0,
         ticket TEXT DEFAULT '',ecs TEXT,alloc TEXT,ip TEXT,node INTEGER,born INTEGER,report INTEGER DEFAULT 0,
-        stopped INTEGER DEFAULT 0,deleting INTEGER DEFAULT 0,note TEXT DEFAULT '')""")
+        stopped INTEGER DEFAULT 0,deleting INTEGER DEFAULT 0,note TEXT DEFAULT '',
+        traffic_only INTEGER NOT NULL DEFAULT 0)""")
+    if 'traffic_only' not in {r[1] for r in db.execute('PRAGMA table_info(cloud_auto)')}:
+        db.execute('ALTER TABLE cloud_auto ADD COLUMN traffic_only INTEGER NOT NULL DEFAULT 0')
+    db.execute("""CREATE TABLE IF NOT EXISTS cloud_stop_reports(
+        node INTEGER PRIMARY KEY,digest TEXT NOT NULL,cycle TEXT NOT NULL,stamp INTEGER NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS cloud_probe(
         node INTEGER PRIMARY KEY, digest TEXT NOT NULL, uid TEXT NOT NULL, ecs TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS cloud_usage(
@@ -1785,13 +1828,22 @@ def make_app(root,auth,pin):
         finally:
             if node:db.execute('UPDATE nodes SET cloud_drain=0 WHERE id=?',(node,))
             bindings.pop(uid,None)
+    def current_traffic_source(r,now):
+        return any((n['uid'],n['ecs'],n['ip'])==(r['uid'],r['ecs'],r['ip'])
+                   for n in cloud_traffic_sources(db,now,r['node']))
+
     async def inspect_auto(r,c,ak,secret):
         uid=r['uid']
         now=int(time.time())
+        if traffic_only(r) and not r['deleting'] and not current_traffic_source(r,now):
+            db.execute("UPDATE cloud_auto SET ticket='',note='节点已变化，暂停流量回收' WHERE uid=? AND ticket=?",(uid,r['ticket']))
+            db.execute('UPDATE nodes SET cloud_drain=0 WHERE id=? AND ip=?',(r['node'],r['ip']))
+            return
+        stop_evidence=r['report'] or (c['traffic'] and not r['stopped'] and current_traffic_source(r,now))
         due=auto_due(r,c)
         drain=bool(due and now>=due-900)
         db.execute('UPDATE nodes SET cloud_drain=? WHERE id=? AND ip=?',(int(drain),r['node'],r['ip']))
-        if (not due or now<due) and not (r['report'] and c['traffic'] and not r['stopped']):return
+        if (not due or now<due) and not (stop_evidence and c['traffic'] and not r['stopped']):return
         def ready():
             return db.execute("""SELECT 1 FROM nodes WHERE id=? AND ip=? AND phase='waiting' AND cloud_drain=1
                 AND NOT failures AND rid IS NULL AND alias_id IS NULL AND old_ip IS NULL AND ny_until<=?""",
@@ -1806,11 +1858,13 @@ def make_app(root,auth,pin):
                     if any(x['Value']==r['ip'] for x in records.values()):clear=False
             def allowed(step):
                 if not clear or not ready() or get(32,defaults)!=c or get(2,{})!=cfg:return False
-                if step=='stop' and not c['timer']:return False
-                if step=='delete':db.execute('UPDATE cloud_auto SET deleting=1 WHERE uid=?',(uid,))
+                if step=='stop' and (not c['timer'] or traffic_only(r)):return False
+                if step=='delete':
+                    if traffic_only(r) and not current_traffic_source(r,time.time()):return False
+                    db.execute('UPDATE cloud_auto SET deleting=1 WHERE uid=?',(uid,))
                 return True
             msg=await asyncio.wait_for(cloud_inventory(ak,secret,(uid,'cleanup',(r,allowed))),35)
-        if msg=='已停止' and r['report'] and not r['stopped']:
+        if msg=='已停止' and stop_evidence and not r['stopped']:
             db.execute('UPDATE cloud_auto SET stopped=? WHERE uid=?',(int(time.time()),uid))
         if msg=='已释放':
             db.execute("UPDATE cloud_auto SET ticket='',enabled=0 WHERE uid=?",(uid,))
@@ -1820,6 +1874,29 @@ def make_app(root,auth,pin):
             db.execute("UPDATE aliyun_accounts SET inventory=? WHERE uid=?",(json.dumps(remaining),uid))
             db.execute("INSERT INTO cloud_jobs VALUES(?,?,?,?,?)",(secrets.token_hex(16),uid,'AutoRelease',now,r['ecs']+' / '+r['alloc']+' 已释放'))
         db.execute('UPDATE cloud_auto SET note=? WHERE uid=?',('等待退解析' if drain and not clear and now>=due else msg,uid))
+    traffic_retry={}
+    async def enroll_traffic_release(c,now):
+        if not c['traffic']:return
+        for node,until in list(traffic_retry.items()):
+            if until<=now:traffic_retry.pop(node)
+        candidate=next((r for r in cloud_traffic_sources(db,now)
+            if r['id'] not in traffic_retry and r['uid'] not in bindings and r['uid'] not in submitting
+            and not db.execute("SELECT 1 FROM cloud_auto WHERE uid=? AND ticket!=''",(r['uid'],)).fetchone()),None)
+        if not candidate:return
+        uid,ecs,ip,node=candidate['uid'],candidate['ecs'],candidate['ip'],candidate['id']
+        traffic_retry[node]=now+300
+        submitting.add(uid)
+        try:
+            creds=reseller.credentials(cloud_key,token=candidate['encrypted'])
+            alloc=await asyncio.wait_for(cloud_inventory(*creds,(uid,'traffic_stop_check',(ecs,ip))),30)
+            checked=int(time.time())
+            if not alloc or get(32,defaults)!=c or candidate not in cloud_traffic_sources(db,checked,node):return
+            if db.execute("SELECT 1 FROM cloud_auto WHERE uid=? AND ticket!=''",(uid,)).fetchone():return
+            db.execute("""INSERT OR REPLACE INTO cloud_auto(uid,ticket,ecs,alloc,ip,node,stopped,note,traffic_only)
+                VALUES(?,?,?,?,?,?,?,'流量达限 · 已确认停机',1)""",(uid,secrets.token_hex(16),ecs,alloc,ip,node,checked))
+        except Exception as exc:print('流量回收核对失败',uid,node,type(exc).__name__,flush=True)
+        finally:submitting.discard(uid)
+
     db.execute("CREATE TABLE IF NOT EXISTS cloud_loss(node INTEGER PRIMARY KEY,seen INTEGER)")
     retry_after={}
     async def auto_loop():
@@ -1836,7 +1913,8 @@ def make_app(root,auth,pin):
                     except Exception as exc:db.execute('UPDATE cloud_auto SET note=? WHERE uid=?',('请核对资源 · '+type(exc).__name__,r['uid']))
                     finally:submitting.discard(r['uid'])
                 now=int(time.time())
-                await check_loss(db,cloud_key,bindings,submitting,now,cloud_inventory,gate)
+                await enroll_traffic_release(c,now)
+                await check_loss(db,cloud_key,bindings,submitting,int(time.time()),cloud_inventory,gate)
                 if get(32,defaults)!=c or not auto_create_enabled(c) or not shortage(now):
                     since=0
                     continue
@@ -2964,6 +3042,10 @@ def make_app(root,auth,pin):
                 raise web.HTTPConflict()
             account_usage(row['id'],key,cycle,used)
             record_limit(db,row,get(9,{}),now)
+            db.execute("""INSERT INTO cloud_stop_reports(node,digest,cycle,stamp)
+                SELECT node,digest,?,? FROM cloud_probe WHERE node=? AND digest=?
+                ON CONFLICT(node) DO UPDATE SET digest=excluded.digest,cycle=excluded.cycle,stamp=excluded.stamp""",
+                (cycle,now,row['id'],key))
             db.execute("UPDATE cloud_auto SET report=? WHERE ticket!='' AND node=? AND ip=?",(now,row['id'],ip))
             return web.json_response(dict(ok=True))
         net=obj.get('net','unknown')

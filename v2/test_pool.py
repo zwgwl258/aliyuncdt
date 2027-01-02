@@ -1320,6 +1320,105 @@ async def same_ip_restore_test(root):
     finally:db.close()
     print('PASS: same-IP restore retains original node, exact usage and link; denies active conflicts, wrong IP and replay')
 
+async def cloud_traffic_release_test(root):
+    import json
+    from types import SimpleNamespace
+    root.mkdir()
+    now=int(time.time())
+    clock=SimpleNamespace(now=now,monotonic=time.monotonic)
+    clock.time=lambda:clock.now
+    advance=asyncio.Event()
+    real_sleep=asyncio.sleep
+    class TestAsyncio:
+        def __getattr__(self,name):return getattr(asyncio,name)
+        async def sleep(self,seconds):
+            if seconds==60:
+                await advance.wait()
+                advance.clear()
+            else:await real_sleep(seconds)
+    uid,ecs,ip,alloc='123','i-traffic','47.238.144.161','eip-old'
+    state=dict(machine='Stopped',exists=True,owner=ecs,dns=True,charge='PostPaid')
+    writes=[]
+    reads=[]
+    async def rpc(service,version,action,**kw):
+        reads.append(action)
+        if action=='DescribeInstances':
+            items=[dict(InstanceId=ecs,Status=state['machine'],InstanceChargeType='PostPaid',SpotStrategy='NoSpot',
+                        EipAddress=dict(AllocationId=alloc,IpAddress=ip))] if state['machine'] else []
+            return dict(Instances=dict(Instance=items),TotalCount=len(items))
+        if action=='DescribeEipAddresses':
+            assert kw['AllocationId']==alloc
+            rows=[dict(AllocationId=alloc,IpAddress=ip,InstanceId=state['owner'],ChargeType=state['charge'],
+                       Status='InUse' if state['owner'] else 'Available')] if state['exists'] else []
+            return dict(EipAddresses=dict(EipAddress=rows))
+        writes.append(action)
+        if action=='DeleteInstance':
+            assert state['machine']=='Stopped'
+            state.update(machine=None,owner='')
+        elif action=='ReleaseEipAddress':
+            assert state['machine'] is None and not state['owner']
+            state['exists']=False
+        else:raise AssertionError(action)
+        return {}
+    async def inventory(ak,secret,operation=None,proxy=None):
+        assert operation and operation[0]==uid
+        if operation[1]=='traffic_stop_check':return await hub.traffic_stopped_eip(rpc,*operation[2])
+        if operation[1]=='cleanup':return await hub.recycle(rpc,*operation[2])
+        raise AssertionError(operation)
+    state['machine']='Running'
+    assert await hub.traffic_stopped_eip(rpc,ecs,ip) is None
+    state.update(machine='Stopped',owner='i-other')
+    assert await hub.traffic_stopped_eip(rpc,ecs,ip) is None
+    state.update(owner=ecs,charge='PrePaid')
+    assert await hub.traffic_stopped_eip(rpc,ecs,ip) is None
+    state['charge']='PostPaid'
+    assert await hub.traffic_stopped_eip(rpc,ecs,ip)==alloc and not writes
+    with patch.object(hub,'time',clock),patch.object(hub,'asyncio',TestAsyncio()), \
+         patch.object(hub,'check_loss',return_value=None),patch.object(hub,'aliyun_inventory',inventory), \
+         patch.object(d,'refresh',return_value=None),patch.object(d,'snapshot',side_effect=lambda _: {1:dict(Value=ip)} if state['dns'] else {}):
+        app=hub.make_app(root,dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo')),'a'*64)
+        db=d.connect(root/'pool.sqlite')
+        try:
+            db.executemany('INSERT OR REPLACE INTO settings VALUES(?,?)',[(2,json.dumps(dict(limit=0,sub='test',zone='example.com'))),
+                (32,json.dumps(dict(traffic=True,delay=30,timer=True,hours=24,create=False)))])
+            encrypted=hub.reseller.credentials(root/'aliyun.key',values=['TESTKEY123','secret-test'])
+            rows=[(204,ip,'key-exhausted',194870000000,now-1000),(205,'47.238.144.162','key-low',100000000, None)]
+            for node,addr,token,used,reached in rows:
+                db.execute("""INSERT INTO nodes(id,ip,token,used,cycle,seen,joined,exit_gb,reached_at)
+                    VALUES(?,?,?,?,?,?,?,190,?)""",(node,addr,token,used,d.month(now),now-900,now-2000,reached))
+            db.execute("INSERT INTO aliyun_accounts(uid,label,encrypted,inventory,stamp) VALUES(?,'test',?,?, '')",
+                       (uid,encrypted,json.dumps([[ecs,ip,'Stopped','test','']])))
+            db.execute("INSERT INTO cloud_probe VALUES(204,'key-exhausted',?,?)",(uid,ecs))
+            db.execute("INSERT INTO cloud_probe VALUES(205,'key-low',?,'i-low')",(uid,))
+            assert [r['id'] for r in hub.cloud_traffic_sources(db,now)]==[204]
+            async with TestClient(TestServer(app)):
+                async def tick():
+                    advance.set()
+                    for _ in range(100):
+                        if not advance.is_set():break
+                        await real_sleep(.01)
+                    await real_sleep(.04)
+                await tick()
+                adopted=db.execute("SELECT * FROM cloud_auto WHERE uid=?",(uid,)).fetchone()
+                assert adopted and adopted['node']==204 and adopted['traffic_only'] and adopted['stopped']==now and not writes
+                clock.now=now+1799
+                await tick()
+                assert not writes
+                clock.now=now+1800
+                await tick()
+                assert not writes and db.execute("SELECT note FROM cloud_auto WHERE uid=?",(uid,)).fetchone()[0]=='等待退解析'
+                state['dns']=False
+                await tick()
+                assert writes==['DeleteInstance']
+                await tick()
+                assert writes==['DeleteInstance','ReleaseEipAddress']
+                await tick()
+                assert db.execute("SELECT phase FROM nodes WHERE id=204").fetchone()[0]=='retired'
+                assert db.execute("SELECT phase FROM nodes WHERE id=205").fetchone()[0]=='waiting'
+                assert db.execute("SELECT count(*) FROM cloud_jobs WHERE action='AutoRelease'").fetchone()[0]==1
+        finally:db.close()
+    print('PASS: existing manual ECS traffic-limit adoption, real 30-minute hold, DNS gate, ECS then verified EIP release')
+
 async def cloud_quota_api_test():
     from base64 import b64encode
     from urllib.parse import quote
@@ -2207,6 +2306,7 @@ if __name__=='__main__':
         asyncio.run(inventory_http())
         asyncio.run(relink_test(Path(tmp)/'relink'))
         asyncio.run(same_ip_restore_test(Path(tmp)/'same-ip-restore'))
+        asyncio.run(cloud_traffic_release_test(Path(tmp)/'cloud-traffic-release'))
         asyncio.run(cloud_create_guard_test(Path(tmp)/'cloud-create'))
         asyncio.run(cloud_account_autosync_test(Path(tmp)/'cloud-account-sync'))
         asyncio.run(sk5_api_follow(Path(tmp)/'sk5-api'))
