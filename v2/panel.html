@@ -469,6 +469,8 @@
 
 <div class="line"><div class="tools"><h1>阿里云 · 国际站</h1><span class="pill green">中国香港</span></div><div class="tools"><button class="alt" data-open="cloudProxy">API 出口代理 · {{'开启' if api_proxy.enabled else '关闭'}}</button><button class="alt" id="jobsOpen" aria-haspopup="dialog" aria-controls="jobsBox">日志 · {{jobs|length}}</button><button class="alt" data-open="cloudIngress">安全组入站 · {{inbound|length}}</button><button data-open="cloudAuto">自动调度 · {{"开启" if apolicy.create or apolicy.timer or apolicy.traffic else "关闭"}}</button><button class="alt cloud-image" title="{{shared_image or '未设置'}}" data-open="cloudImage">全局镜像设置 · {{'已配置' if shared_image else '未设置'}}</button><button data-open="cloudAdd">＋ 添加账号</button></div></div>
 {% if account_saved %}<p id="cloudAccountSaved" class="note green" role="status">账号已保存。可点「立即同步」核验账号与实例。</p>{% endif %}
+{% if account_sync == 'ok' %}<p class="note green" role="status">同步完成：实例、CDT 状态、云端用量和可用额度已更新。</p>
+{% elif account_sync == 'partial' %}<p class="note orange" role="status">实例已同步，部分查询未成功。已保留可用的上次数据，可在账号操作里单独重查。</p>{% endif %}
 <div class="metrics">
 {% for title,num in [('接入账号',accounts|length),('ECS 实例',allrows|length),('运行中',allrows|selectattr('2','equalto','Running')|list|length),('已停止',allrows|selectattr('2','equalto','Stopped')|list|length)] %}
 <div><small>{{title}}</small><strong>{{num}}</strong></div>{% endfor %}
@@ -481,7 +483,7 @@
 <col style="width:18%"><col style="width:8.5%"><col style="width:8.5%"><col style="width:7.5%">
 <col style="width:7%"><col style="width:10.5%"><col style="width:9.5%"><col style="width:7%">
 <col style="width:8%"><col style="width:8%"><col style="width:7.5%">
-</colgroup><thead><tr><th>账号 / UID</th><th>实例 / 状态</th><th>公网 IPv4</th><th>计划释放</th><th title="本月，独立于云端计量">探针用量</th><th title="阿里云 CDT · 非中国内地">CDT 云端用量</th><th title="最近一次「查询余额」返回的账户可用额度，不是 CDT 流量">可用额度</th><th title="同步时查询 CDT 产品实例">CDT 状态</th><th>创建资格</th><th title="北京时间">上次同步</th><th>操作</th></tr></thead><tbody>
+</colgroup><thead><tr><th>账号 / UID</th><th>实例 / 状态</th><th>公网 IPv4</th><th>计划释放</th><th title="本月，独立于云端计量">探针用量</th><th title="阿里云 CDT · 非中国内地">CDT 云端用量</th><th title="最近一次同步或查询余额返回的账户可用额度，不是 CDT 流量">可用额度</th><th title="同步时查询 CDT 产品实例">CDT 状态</th><th>创建资格</th><th title="北京时间">上次同步</th><th>操作</th></tr></thead><tbody>
 {% for a in accounts %}{% set auto=autos.get(a.uid,{}) %}<tr data-uid="{{a.uid}}">
 <td><b class="cloud-account-name" title="{{a.label}}">{{a.label}}</b><small class="cloud-account-meta">{{a.uid}}</small>
 {% if auto.note %}<small class="cloud-account-meta cloud-account-note">{{auto.note}}</small>{% endif %}{% if auto.due %}<time data-release="{{auto.due}}">{{auto.due}}</time>{% endif %}</td>
@@ -496,11 +498,11 @@
 {% elif q.get('used') is none %}<span class="muted">待查询</span>{% endif %}</td>
 {% set b=a.balance %}
 {% set amount=(b.available ~ ' ' ~ b.currency if b.available is not none else '未返回') if b else '待查询' %}
-<td><span data-account-balance class="cloud-balance-value{{' muted' if not b or b.available is none else ''}}" title="{{(amount ~ ' · 查询于 ' ~ b.checked ~ '（北京时间）') if b else '在账号操作中点击「查询余额」'}}">{{amount}}</span></td>
+<td><span data-account-balance class="cloud-balance-value{{' muted' if not b or b.available is none else ''}}" title="{{(amount ~ ' · 查询于 ' ~ b.checked ~ '（北京时间）') if b else '可通过「立即同步」或「查询余额」更新'}}">{{amount}}</span></td>
 {% set state=health_map.get(a.uid,'待同步' if a.stamp else '待验证') %}<td><span class="pill {{'green' if state=='正常' else 'red' if state in ('已受限','已停服') else 'orange'}}" title="CDT 产品状态，不代表 EIP 已升级">{{state}}</span></td>
 <td>{% if a.probe_blocked and not a.rows and not auto.ticket and a.uid not in pending_uids %}<span class="pill orange" title="本月探针已达流量线，禁止自动及手动创建；次月 1 日 00:00（北京时间）重新评估。">当月已使用</span>{% elif a.exhausted %}<span class="pill red" title="本月探针累计达到 195 GB 强制关机线，禁止再次创建。">流量耗尽</span>{% elif a.probe_blocked %}<span class="pill orange" title="本月达到退解析线，禁止再次创建；次月 1 日 00:00（北京时间）重新评估。">退解析达标</span>{% elif a.rows %}<span class="pill muted">实例占用</span>{% elif auto.ticket or a.uid in pending_uids %}<span class="pill orange" title="点立即同步。确认未提交且云端无实例时解锁；如果创建结果不明，空列表也不会解锁。">任务待核对</span>{% else %}<span class="pill green">{{'可创建' if a.stamp else '创建前核实'}}</span>{% endif %}</td>
 <td>{% if a.stamp %}{{a.stamp[:10]}}<small class="cloud-account-meta">{{a.stamp[11:]}}</small>{% else %}—{% endif %}
-{% if a.monthly_sync %}<small class="cloud-account-meta" title="{{a.monthly_sync.inventory_error or a.monthly_sync.bill_error or '本月自动同步状态'}}">自动 · {{a.monthly_sync.status}}</small>{% endif %}</td>
+{% if a.monthly_sync %}<small class="cloud-account-meta" title="{{a.monthly_sync.error or '本月自动同步状态'}}">自动 · {{a.monthly_sync.status}}</small>{% endif %}</td>
 <td><form method="post" action="/aliyun">
 <input type="hidden" name="csrf" value="{{csrf}}"><input type="hidden" name="uid" value="{{a.uid}}"><input type="hidden" name="action">
 <select class="cloud-choice" aria-label="{{a.label}} · 账号操作" autocomplete="off">
@@ -541,7 +543,7 @@
 <div id="cloudEmpty" hidden></div>
 <div class="line toolbar"><small id="cloudCount"></small><div class="tools"><button class="alt" id="cloudPrev">上一页</button><button class="alt" id="cloudNext">下一页</button></div></div>
 </div>
-<details class="cloud-help"><summary>探针与 CDT 用量说明</summary><p>探针用量按北京时间自然月汇总，实例释放后保留，仍用于原有流量保护和调度。「刷新云端用量」单独查询账号当月非中国内地 CDT 公网用量，仅作展示。CDT 查询失败保留当月上次结果。「可用额度」是最近一次查询的账户金额，不参与调度。「立即同步」仍同步实例及 CDT 产品状态；提交结果不明时，请先核对 ECS 和 EIP，避免重复计费。</p></details>
+<details class="cloud-help"><summary>探针与 CDT 用量说明</summary><p>探针用量按北京时间自然月汇总，实例释放后保留，仍用于原有流量保护和调度。「刷新云端用量」单独查询账号当月非中国内地 CDT 公网用量，仅作展示。CDT 查询失败保留当月上次结果。「可用额度」是最近一次查询的账户金额，不参与调度。「立即同步」会同时更新实例、CDT 产品状态、云端用量和可用额度；提交结果不明时，请先核对 ECS 和 EIP，避免重复计费。</p></details>
 <dialog id="cloudBalance" aria-labelledby="cloudBalanceTitle">
 <div class="line"><h2 id="cloudBalanceTitle">查询账号余额</h2><button type="button" class="alt" data-dismiss>关闭</button></div>
 <small></small>
@@ -593,7 +595,7 @@
 <label><input type="checkbox" name="confirm" value="yes"> 已核对端口及来源范围</label><button name="action" value="inbound">保存规则</button></form></dialog>
 <dialog id="cloudAccountSync" aria-labelledby="cloudAccountSyncTitle">
 <div class="line"><h2 id="cloudAccountSyncTitle">账号自动同步</h2><button type="button" class="alt" data-dismiss>关闭</button></div>
-<p class="note">每隔至少 1 小时，按添加顺序同步一个账号的香港实例和当月 CDT 账单。每个 UID 每个北京时间自然月自动尝试 1 次；失败会留在同步状态，不自动重试。不会创建、开关机或释放实例。</p>
+<p class="note">每隔至少 1 小时，按添加顺序同步一个账号的香港实例、CDT 产品状态、当月 CDT 账单、云端用量和可用额度。每个 UID 每个北京时间自然月自动尝试 1 次；失败会留在同步状态，不自动重试。不会创建、开关机或释放实例。</p>
 <p>{{monthly_sync.cycle}}：已尝试 {{monthly_sync.count}} / {{monthly_sync.total}} 个账号。
 {% if monthly_sync.active %} 正在同步 UID {{monthly_sync.active}}。
 {% elif monthly_sync.enabled and monthly_sync.count<monthly_sync.total %} {{'最早下次：' ~ monthly_sync.next_slot ~ '（北京时间）' if monthly_sync.next_slot else '正在等待下一轮检查。'}}

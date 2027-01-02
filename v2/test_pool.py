@@ -1633,6 +1633,29 @@ async def cloud_create_guard_test(root):
                 with patch.object(hub,'aliyun_inventory',side_effect=OSError):
                     assert (await cloud('quota')).status==303
                 assert '25.00 GB' not in await page() and '查询失败' in await page()
+                async def snapshot(ak,secret,operation=None):
+                    if operation is None:return '123',[]
+                    return {'health':[('cdt','Normal','Normal')],'quota':26*hub.CDT_GB,
+                            'balance':dict(available='3.00',cash='3.00',credit=None,currency='USD')}[operation[1]]
+                with patch.object(hub,'aliyun_inventory',side_effect=snapshot) as api:
+                    response=await cloud('sync')
+                    assert response.status==303 and response.headers['Location'].endswith('account_sync=ok')
+                    assert {call.args[2][1] for call in api.await_args_list if len(call.args)==3}=={'health','quota','balance'}
+                    assert '26.00 GB' in await page() and '>3.00 USD</span>' in await page()
+
+                async def partial_snapshot(ak,secret,operation=None):
+                    if operation and operation[1] in ('quota','health'):
+                        raise hub.web.HTTPForbidden(text='权限不足')
+                    if operation and operation[1]=='balance':return dict(available='4.00',currency='USD')
+                    return await snapshot(ak,secret,operation)
+                with patch.object(hub,'aliyun_inventory',side_effect=partial_snapshot):
+                    response=await cloud('sync')
+                    assert response.status==303 and response.headers['Location'].endswith('account_sync=partial')
+                    updated=await (await client.get(response.headers['Location'],headers=login)).text()
+                    assert '部分查询未成功' in updated and '26.00 GB' in updated and '>4.00 USD</span>' in updated
+                    assert db.execute("SELECT state FROM cloud_health WHERE uid='123'").fetchone()[0]=='正常'
+                assert db.execute("SELECT used FROM cloud_usage WHERE uid='123'").fetchone()[0]==320000000
+                print('PASS: manual account sync refreshes inventory, CDT and money once; unrelated results survive failures')
                 db.execute("DELETE FROM cloud_usage WHERE ecs='isolated-test'")
                 print('PASS: CDT panel snapshot, failure retention, monthly reset, isolated probe usage')
                 old_policy=dict(create=True,monthly=True,timer=True,traffic=True,daily=3,hours=24,delay=30)
@@ -2035,7 +2058,14 @@ async def cloud_account_autosync_test(root):
         uid=ak.removeprefix('TESTKEY')
         calls.append((uid,operation[1] if operation else 'inventory',operation[2] if operation else None))
         if operation:
-            assert operation[0]==uid and operation[1]=='bill'
+            assert operation[0]==uid
+            if operation[1]=='quota':
+                if uid=='100':raise hub.web.HTTPForbidden(text='CDT 用量授权不足')
+                return 7*hub.CDT_GB
+            if operation[1]=='balance':
+                if uid=='300':raise hub.web.HTTPForbidden(text='余额授权不足')
+                return dict(available='3.20',currency='USD')
+            assert operation[1]=='bill'
             if uid=='200' and not block_first.is_set():
                 started_first.set()
                 await block_first.wait()
@@ -2053,6 +2083,8 @@ async def cloud_account_autosync_test(root):
             async def post(action,**kw):
                 return await client.post('/aliyun',headers=h,data=dict(csrf=csrf,action=action,**kw),allow_redirects=False)
             return h,post
+        def expected(uid,cycle='2027-04'):
+            return [(uid,'bill',cycle),(uid,'inventory',None),(uid,'quota',None),(uid,'balance',None)]
         async def done(db,uid,cycle='2027-04'):
             for _ in range(100):
                 row=db.execute('SELECT * FROM cloud_account_sync WHERE uid=? AND cycle=?',(uid,cycle)).fetchone()
@@ -2072,45 +2104,54 @@ async def cloud_account_autosync_test(root):
                 assert db.execute('SELECT uid FROM cloud_account_sync').fetchall()[0][0]=='200'
                 block_first.set()
                 first=await done(db,'200')
-                assert first['started']==start and first['bill_error']==first['inventory_error']==''
-                assert calls==[('200','bill','2027-04'),('200','inventory',None)]
+                assert first['started']==start and first['bill_error']==first['inventory_error']==first['details_error']==''
+                assert calls==expected('200')
                 page=await (await client.get('/?view=aliyun',headers=h)).text()
                 assert '已尝试 1 / 3' in page and 'i-test200' in page and '查看自动账单' not in page
+                assert '7.00 GB' in page and '>3.20 USD</span>' in page
                 assert hub.json.loads(first['bill'])['total']=='12.345'
-                assert (await post('cached_bill',uid='200')).status==400 and len(calls)==2
+                assert (await post('cached_bill',uid='200')).status==400 and len(calls)==4
                 clock.now=start+3599
                 assert (await post('monthly_sync',enabled='yes')).status==303
                 await asyncio.sleep(.03)
-                assert len(calls)==2
+                assert len(calls)==4
             finally:db.close()
         async with TestClient(TestServer(hub.make_app(root,auth,'a'*64))) as client:
             h,post=await login(client)
             db=d.connect(root/'pool.sqlite')
             try:
                 await asyncio.sleep(.03)
-                assert len(calls)==2  # Restart did not reset the persisted hourly interval.
+                assert len(calls)==4  # Restart did not reset the persisted hourly interval.
+                db.execute("INSERT INTO aliyun_quota VALUES('100','2027-04',?,'04-30 18:00','')",(2*hub.CDT_GB,))
+                db.execute("INSERT INTO aliyun_balance VALUES('300','5.30','USD','2027-04-30 18:00:00')")
                 clock.now=start+3600
                 assert (await post('monthly_sync',enabled='yes')).status==303
                 second=await done(db,'100')
                 assert second['started']==start+3600 and second['bill_error']=='账单授权不足' and not second['inventory_error']
-                assert calls[-2:]==[('100','bill','2027-04'),('100','inventory',None)]
+                assert calls[-4:]==expected('100')
+                assert second['details_error']=='CDT 云端用量：CDT 用量授权不足'
+                assert db.execute("SELECT used FROM aliyun_quota WHERE uid='100'").fetchone()[0]==2*hub.CDT_GB
+                assert db.execute("SELECT available FROM aliyun_balance WHERE uid='100'").fetchone()[0]=='3.20'
                 page=await (await client.get('/?view=aliyun',headers=h)).text()
                 assert '账单授权不足' in page and '自动 · 有失败' in page
                 clock.now=start+7200
                 assert (await post('monthly_sync',enabled='yes')).status==303
-                assert (await done(db,'300'))['started']==start+7200
+                third=await done(db,'300')
+                assert third['started']==start+7200 and third['details_error']=='可用额度：余额授权不足'
+                assert db.execute("SELECT used FROM aliyun_quota WHERE uid='300'").fetchone()[0]==7*hub.CDT_GB
+                assert db.execute("SELECT available FROM aliyun_balance WHERE uid='300'").fetchone()[0]=='5.30'
                 clock.now=start+10800
                 assert (await post('monthly_sync',enabled='yes')).status==303
                 await asyncio.sleep(.03)
-                assert len(calls)==6  # An April failure is also an April attempt, not an automatic retry.
+                assert len(calls)==12  # An April failure is also an April attempt, not an automatic retry.
                 clock.now=int(hub.dt.datetime(2027,5,1,0,0,tzinfo=d.TZ).timestamp())
                 assert (await post('monthly_sync',enabled='yes')).status==303
                 assert (await done(db,'200','2027-05'))['started']==clock.now
-                assert calls[-2:]==[('200','bill','2027-05'),('200','inventory',None)]
+                assert calls[-4:]==expected('200','2027-05')
                 assert (await post('monthly_sync')).status==303
                 assert '自动同步 · 关闭' in await (await client.get('/?view=aliyun',headers=h)).text()
             finally:db.close()
-    print('PASS: hourly one-account sync, one attempt per Beijing month, persisted restart limits, cached CDT and isolated errors')
+    print('PASS: hourly one-account sync, one attempt per Beijing month, persisted restart limits, CDT and balance refresh, cached values and isolated errors')
 
 async def sk5_api_follow(root):
     import hashlib,json,httpx
@@ -2163,7 +2204,8 @@ async def sk5_api_follow(root):
         address=str(proxy.url) if proxy else None
         calls.append(address)
         if address in transport_fault:raise httpx.ConnectError('test transport failure')
-        return ('123',[]) if not operation else []
+        if not operation:return '123',[]
+        return {'health':[],'quota':0,'balance':dict(available='0.00',currency='USD')}[operation[1]]
 
     async with TestClient(TestServer(app)) as client:
         r=await client.post('/login',headers=headers,data=dict(username='admin',password='testing'),allow_redirects=False)
@@ -2186,7 +2228,7 @@ async def sk5_api_follow(root):
             assert stored['host']=='8.8.4.4' and stored['port']==8888 and 'private-example' not in json.dumps(stored)
             assert probes==['socks5://8.8.8.8:1080']*2
             assert (await post('/aliyun',action='sync',uid='123')).status==303
-            assert calls==['socks5://8.8.8.8:1080']*2
+            assert calls==['socks5://8.8.8.8:1080']*4
             db.execute("UPDATE nodes SET ny='ready' WHERE id=1")
             assert not (await poll('8.8.8.8','a'*64))['enabled']
             calls.clear()
@@ -2198,14 +2240,14 @@ async def sk5_api_follow(root):
             assert (await post('/aliyun',action='sync',uid='123')).status==503 and calls==[]
             await poll('9.9.9.9','b'*64,replacement['rev'])
             assert (await post('/aliyun',action='sync',uid='123')).status==303
-            assert calls==['socks5://9.9.9.9:1080']*2 and getcfg(35)==stored
+            assert calls==['socks5://9.9.9.9:1080']*4 and getcfg(35)==stored
             setcfg(34,dict(getcfg(34),verifier='$6$changed',rev='changed'))
             await poll('9.9.9.9','b'*64,'changed')
             calls.clear()
             assert (await post('/aliyun',action='sync',uid='123')).status==503 and calls==[]
             assert (await post('/api-egress',action='save',mode='manual',host='8.8.4.4',port='8888')).status==200
             assert (await post('/aliyun',action='sync',uid='123')).status==303
-            assert calls==['socks5://8.8.4.4:8888']*2
+            assert calls==['socks5://8.8.4.4:8888']*4
             # Both authorized nodes may run in pool mode; only a ready and reachable one forwards API traffic.
             assert (await post('/sk5',node='pool',source='1.1.1.1',port='1080',username='testuser')).status==303
             db.execute("UPDATE nodes SET ny='running' WHERE id=1")
@@ -2237,7 +2279,7 @@ async def sk5_api_follow(root):
                 second_route='socks5://9.9.9.9:1080'
                 probes.clear()
                 assert (await post('/aliyun',action='sync',uid='123')).status==303
-                assert calls==[first_route]*2 and probes==[first_route]  # Random choice, not fastest or most quota.
+                assert calls==[first_route]*4 and probes==[first_route]  # Random choice, not fastest or most quota.
                 body=await (await client.get('/?view=aliyun',headers=user)).text()
                 assert '当前出口 #1' in body and '固定 30 分钟' in body
                 preferred=2
@@ -2246,14 +2288,14 @@ async def sk5_api_follow(root):
                 calls.clear()
                 probes.clear()
                 assert (await post('/aliyun',action='sync',uid='123')).status==303
-                assert calls==[first_route]*2 and not probes
+                assert calls==[first_route]*4 and not probes
                 clock.offset+=10
                 preferred=1
                 bad.add(first_route)
                 await refresh_ready()
                 calls.clear()
                 assert (await post('/aliyun',action='sync',uid='123')).status==303
-                assert calls==[second_route]*2 and probes==[first_route,second_route]
+                assert calls==[second_route]*4 and probes==[first_route,second_route]
                 bad.clear()
                 clock.offset+=21
                 await refresh_ready()
@@ -2265,14 +2307,14 @@ async def sk5_api_follow(root):
                 preferred=2
                 calls.clear()
                 assert (await post('/aliyun',action='sync',uid='123')).status==303
-                assert calls==[first_route]*2  # The failed peer is in cooldown even if shuffled first.
+                assert calls==[first_route]*4  # The failed peer is in cooldown even if shuffled first.
                 clock.offset+=21
                 db.execute("UPDATE nodes SET ny='ready' WHERE id=1")
                 assert not (await poll('8.8.8.8','a'*64,first['rev']))['enabled']
                 await poll('9.9.9.9','b'*64,second['rev'])
                 calls.clear()
                 assert (await post('/aliyun',action='sync',uid='123')).status==303
-                assert calls==[second_route]*2  # Readiness loss breaks the lease before 30 minutes.
+                assert calls==[second_route]*4  # Readiness loss breaks the lease before 30 minutes.
                 db.execute("UPDATE nodes SET ny='ready' WHERE id=2")
                 assert not (await poll('9.9.9.9','b'*64,second['rev']))['enabled']
                 calls.clear()
