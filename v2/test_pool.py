@@ -1542,6 +1542,13 @@ async def cloud_create_guard_test(root):
                 assert 'demoSecret' not in str(results) and 'dummykey' not in str(results)
                 inventory.assert_not_called()
             assert (await cloud('save_image',image='m-test')).status==303
+            assert not re.search(r'name="shared_bw"[^>]*checked',await page())
+            with patch.object(hub,'aliyun_inventory',return_value={}) as wire:
+                assert (await cloud('launch',shared_bw='yes')).status==400
+                wire.assert_not_called()
+                preview_shared=await cloud('launch',vsw='vsw-test',sg='sg-test',shared_bw='yes',public='yes')
+                assert preview_shared.status==200 and '500 Mbps 共享带宽' in await preview_shared.text()
+                assert wire.await_args.args[2][2]['DryRun']=='true'
             db=d.connect(root/'pool.sqlite')
             try:
                 import json
@@ -1667,7 +1674,8 @@ async def cloud_create_guard_test(root):
                 assert re.search('name="timer"[^>]*checked',before)
                 policy=dict(create='yes',timer='yes',traffic='yes',daily='3',hours='24',delay='30')
                 assert (await cloud('policy',**policy)).status==400
-                assert (await cloud('policy',**policy,payg_confirmed='yes')).status==303
+                assert (await cloud('policy',**policy,payg_confirmed='yes',shared_bw='yes')).status==303
+                assert hub.json.loads(db.execute('SELECT data FROM settings WHERE id=32').fetchone()[0])['shared_bw'] is True
                 assert hub.auto_create_enabled(json.loads(db.execute('SELECT data FROM settings WHERE id=32').fetchone()[0]))
                 assert re.search('name="create"[^>]*checked',await page())
                 policy.update(create='no')
@@ -2337,6 +2345,108 @@ async def sk5_api_follow(root):
     print('PASS: SK5 random API exit, 30-minute reuse, timed rotation, early failover, no replay or direct fallback')
 
 
+async def cloud_bandwidth_test(root):
+    root.mkdir()
+    app=hub.make_app(root,dict(host='1.1.1.1',salt='test',hash=''), 'a'*64)
+    async with TestClient(TestServer(app)):
+        db=d.connect(root/'pool.sqlite')
+        try:
+            from functools import partial
+            state={}
+            history=[]
+            def account(uid):
+                return state.setdefault(uid,dict(package=None,eips={},ecs=set(),mode=''))
+            def eip(uid,ecs,alloc,ip):
+                account(uid)['ecs'].add(ecs)
+                account(uid)['eips'][alloc]=dict(AllocationId=alloc,IpAddress=ip,InstanceId=ecs,Status='InUse',
+                                                ChargeType='PostPaid',ISP='BGP')
+            async def rpc(uid,service,version,action,**p):
+                assert p['RegionId']=='cn-hongkong'
+                x=account(uid)
+                package=x['package']
+                history.append((uid,action,p))
+                if action=='DescribeEipAddresses':
+                    value=x['eips'].get(p['AllocationId'])
+                    return dict(EipAddresses=dict(EipAddress=[value.copy()] if value else []))
+                if action=='DescribeCommonBandwidthPackages':
+                    rows=[package] if package and (p.get('Name')==package['Name'] or p.get('BandwidthPackageId')==package['BandwidthPackageId']) else []
+                    return dict(TotalCount=len(rows),CommonBandwidthPackages=dict(CommonBandwidthPackage=rows))
+                if action=='CreateCommonBandwidthPackage':
+                    assert package is None and p['Bandwidth']==500 and p['ISP']=='BGP' and p['InternetChargeType']=='PayByTraffic'
+                    if x['mode']=='cdt-disabled':
+                        raise hub.web.HTTPBadGateway(text='CreateCommonBandwidthPackage · HTTP 400 · OperationFailed.UpgradeCdtServiceFirst · RequestId test')
+                    package=dict(BandwidthPackageId='cbwp-'+uid,Name=p['Name'],RegionId='cn-hongkong',Bandwidth='500',
+                                 ISP='BGP',InstanceChargeType='PostPaid',InternetChargeType='PayByTraffic',Status='Available',
+                                 PublicIpAddresses=dict(PublicIpAddresse=[]))
+                    x['package']=package
+                    if x['mode']=='lost-create':raise TimeoutError()
+                    return dict(BandwidthPackageId=package['BandwidthPackageId'])
+                if action=='DescribeInstances':
+                    key=hub.json.loads(p['InstanceIds'])[0]
+                    rows=[dict(InstanceId=key)] if key in x['ecs'] else []
+                    return dict(TotalCount=len(rows),Instances=dict(Instance=rows))
+                if action=='ReleaseEipAddress':
+                    value=x['eips'][p['AllocationId']]
+                    assert not value.get('BandwidthPackageId') and not value['InstanceId']
+                    del x['eips'][p['AllocationId']]
+                    return {}
+                assert p['BandwidthPackageId']==package['BandwidthPackageId']
+                members=package['PublicIpAddresses']['PublicIpAddresse']
+                if action=='AddCommonBandwidthPackageIp':
+                    k=p['IpInstanceId']
+                    x['eips'][k]['BandwidthPackageId']=package['BandwidthPackageId']
+                    members.append(dict(AllocationId=k,BandwidthPackageIpRelationStatus='BINDED'))
+                elif action=='RemoveCommonBandwidthPackageIp':
+                    k=p['IpInstanceId']
+                    members[:]=[m for m in members if m['AllocationId']!=k]
+                    x['eips'][k].pop('BandwidthPackageId',None)
+                elif action=='DeleteCommonBandwidthPackage':
+                    assert not members and p['Force']=='false'
+                    x['package']=None
+                else:raise AssertionError(action)
+                return {}
+            a,b,c=map(lambda u:hub.CloudBandwidth(db,u),('101','102','103'))
+            ca,cb,cc=map(lambda u:partial(rpc,u),('101','102','103'))
+            eip('101','i-one','eip-one','9.9.9.9')
+            eip('101','i-two','eip-two','8.8.4.4')
+            eip('102','i-three','eip-three','1.1.1.1')
+            eip('103','i-four','eip-four','1.0.0.1')
+            assert await a.join(ca,'i-one','eip-one','9.9.9.9','test1')=='cbwp-101'
+            assert await a.join(ca,'i-two','eip-two','8.8.4.4','test2')=='cbwp-101'
+            account('102')['mode']='lost-create'
+            try:await b.join(cb,'i-three','eip-three','1.1.1.1','test3')
+            except TimeoutError:pass
+            else:raise AssertionError('lost create result not simulated')
+            assert not b.own()['package']
+            assert await b.join(cb,'i-three','eip-three','1.1.1.1','test3')=='cbwp-102'
+            assert sum(action=='CreateCommonBandwidthPackage' for _,action,_ in history)==2
+            account('103')['mode']='cdt-disabled'
+            try:await c.join(cc,'i-four','eip-four','1.0.0.1','test4')
+            except hub.web.HTTPConflict as exc:assert 'CDT 控制台' in exc.text
+            else:raise AssertionError('CDT upgrade requirement accepted')
+            assert c.own() is None
+            async def clear():return True
+            async def blocked():return False
+            assert not await a.orphan(ca,'i-one','eip-one','9.9.9.9','remove1',clear)
+            account('101')['ecs'].remove('i-one')
+            account('101')['eips']['eip-one'].update(Status='Available',InstanceId='')
+            assert not await a.orphan(ca,'i-one','eip-one','9.9.9.9','remove1',blocked)
+            assert await a.orphan(ca,'i-one','eip-one','9.9.9.9','remove1',clear)
+            assert not await a.delete_empty(ca)
+            assert account('101')['eips']['eip-two']['BandwidthPackageId']=='cbwp-101'
+            account('101')['ecs'].remove('i-two')
+            account('101')['eips']['eip-two'].update(Status='Available',InstanceId='')
+            assert await a.orphan(ca,'i-two','eip-two','8.8.4.4','remove2',clear)
+            members=account('101')['package']['PublicIpAddresses']['PublicIpAddresse']
+            members.append(dict(AllocationId='eip-external',BandwidthPackageIpRelationStatus='BINDED'))
+            assert not await a.delete_empty(ca)
+            members.clear()
+            assert await a.delete_empty(ca)
+            assert a.own() is None and b.own()['package']=='cbwp-102'
+        finally:db.close()
+    print('PASS: 500 Mbps PAYG bandwidth, same-account reuse, account isolation, lost-create recovery, EIP/DNS gates, no forced deletion')
+
+
 async def cloud_ip_swap_test(root):
     import httpx
     assert hub.cloud_standard_payg(dict(InstanceChargeType='PostPaid',SpotStrategy='NoSpot')) is True
@@ -2671,4 +2781,5 @@ if __name__=='__main__':
         asyncio.run(sk5_api_follow(Path(tmp)/'sk5-api'))
         asyncio.run(cloud_logs_test(Path(tmp)/'cloud-logs'))
         asyncio.run(cloud_ip_swap_test(Path(tmp)/'cloud-ip-swap'))
+        asyncio.run(cloud_bandwidth_test(Path(tmp)/'cloud-bandwidth'))
         asyncio.run(panel(Path(tmp)))

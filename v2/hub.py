@@ -770,6 +770,187 @@ def cloud_plan(form,image):
         params['AutoReleaseTime']=release
     return 'RunInstances',params
 
+SHARED_REGION='cn-hongkong'
+SHARED_MBPS=500
+SHARED_BILLING='PayByTraffic'
+SHARED_RETRY=300
+
+
+class CloudBandwidth:
+    """Only manage the account-scoped package and EIPs recorded by this panel."""
+    def __init__(self,db,uid):
+        self.db,self.uid=db,uid
+
+    def own(self):
+        return self.db.execute('SELECT * FROM cloud_bandwidth WHERE uid=?',(self.uid,)).fetchone()
+
+    def tracks(self,ecs,alloc,ip):
+        return bool(self.db.execute('SELECT 1 FROM cloud_bandwidth_eips WHERE uid=? AND ecs=? AND alloc=? AND ip=?',
+                                    (self.uid,ecs,alloc,ip)).fetchone())
+
+    def track(self,ecs,alloc,ip):
+        if not re.fullmatch(r'eip-[A-Za-z0-9]{1,80}',alloc):raise web.HTTPConflict(text='EIP 标识未确认')
+        ipv4(ip)
+        if not self.tracks(ecs,alloc,ip):
+            self.db.execute('PRAGMA synchronous=FULL')
+            try:self.db.execute('INSERT INTO cloud_bandwidth_eips(uid,ecs,alloc,ip) VALUES(?,?,?,?)',(self.uid,ecs,alloc,ip))
+            finally:self.db.execute('PRAGMA synchronous=NORMAL')
+
+    def forget(self,alloc):
+        self.db.execute('DELETE FROM cloud_bandwidth_eips WHERE uid=? AND alloc=?',(self.uid,alloc))
+
+    @staticmethod
+    async def call(rpc,action,**kwargs):
+        return await rpc('vpc','2016-04-28',action,RegionId=SHARED_REGION,**kwargs)
+
+    async def describe(self,rpc,owned):
+        name='cdt-hk500-'+owned['token']
+        lookup=dict(BandwidthPackageId=owned['package']) if owned['package'] else dict(Name=name)
+        try:data=await self.call(rpc,'DescribeCommonBandwidthPackages',**lookup)
+        except web.HTTPBadGateway as exc:
+            if owned['package'] and 'HTTP 404 · InvalidBandwidthPackageId.NotFound ·' in exc.text:return None
+            raise
+        rows=(data.get('CommonBandwidthPackages') or {}).get('CommonBandwidthPackage',[])
+        if not isinstance(rows,list) or data.get('NextToken') or int(data['TotalCount'])!=len(rows) or len(rows)>1:
+            raise web.HTTPConflict(text='共享带宽查询结果不唯一')
+        if not rows:return None
+        row=rows[0]
+        package=row['BandwidthPackageId']
+        if (not re.fullmatch(r'cbwp-[A-Za-z0-9]{1,80}',package) or owned['package'] and owned['package']!=package
+                or (row.get('Name'),row.get('RegionId'),row.get('InstanceChargeType'),row.get('ISP'))!=(
+                    name,SHARED_REGION,'PostPaid','BGP')
+                or row.get('InternetChargeType') not in (SHARED_BILLING,'PayByDominantTraffic')
+                or str(row.get('Bandwidth'))!=str(SHARED_MBPS)):
+            raise web.HTTPConflict(text='共享带宽归属、线路或计费配置不符，未改动')
+        return row
+
+    @staticmethod
+    def members(row,joining=False):
+        addresses=row.get('PublicIpAddresses')
+        entries=addresses.get('PublicIpAddresse',[]) if isinstance(addresses,dict) else [] if joining and addresses is None else None
+        if not isinstance(entries,list) or any(not isinstance(r,dict) or not (r.get('IpInstanceId') or r.get('AllocationId')) for r in entries):
+            raise web.HTTPConflict(text='共享带宽成员列表不完整，未改动')
+        return entries
+
+    async def ready(self,rpc,owned):
+        for attempt in range(12):
+            row=await self.describe(rpc,owned)
+            if row and row.get('Status')=='Available':
+                if not owned['package']:
+                    self.db.execute('UPDATE cloud_bandwidth SET package=? WHERE uid=? AND token=?',
+                                    (row['BandwidthPackageId'],self.uid,owned['token']))
+                return row
+            if attempt<11:await asyncio.sleep(2)
+        raise web.HTTPConflict(text='共享带宽创建或状态未确认，请核对，不会另建一份')
+
+    async def ensure(self,rpc):
+        owned=self.own()
+        if owned:return await self.ready(rpc,owned)
+        token=secrets.token_hex(16)
+        self.db.execute('PRAGMA synchronous=FULL')
+        try:self.db.execute('INSERT INTO cloud_bandwidth(uid,token) VALUES(?,?)',(self.uid,token))
+        finally:self.db.execute('PRAGMA synchronous=NORMAL')
+        try:
+            data=await self.call(rpc,'CreateCommonBandwidthPackage',Bandwidth=SHARED_MBPS,ISP='BGP',
+                                 InternetChargeType=SHARED_BILLING,Name='cdt-hk500-'+token,ClientToken=token)
+        except web.HTTPBadGateway as exc:
+            if any(code in exc.text for code in (' · OperationFailed.OpenCdtServiceFirst ·',' · OperationFailed.UpgradeCdtServiceFirst ·')):
+                self.db.execute('DELETE FROM cloud_bandwidth WHERE uid=? AND token=?',(self.uid,token))
+                raise web.HTTPConflict(text='请先在阿里云 CDT 控制台启用共享带宽的按 CDT 计费；没有切换其他计费方式') from None
+            raise
+        package=data['BandwidthPackageId']
+        if not re.fullmatch(r'cbwp-[A-Za-z0-9]{1,80}',package):raise web.HTTPConflict(text='共享带宽返回标识不明，停止重试创建')
+        self.db.execute('UPDATE cloud_bandwidth SET package=? WHERE uid=? AND token=?',(package,self.uid,token))
+        return await self.ready(rpc,self.own())
+
+    async def eip(self,rpc,alloc,ip):
+        data=await self.call(rpc,'DescribeEipAddresses',AllocationId=alloc)
+        rows=(data.get('EipAddresses') or {}).get('EipAddress')
+        if str(data.get('TotalCount'))=='0' and rows in (None,[]):return None
+        if not isinstance(rows,list):raise web.HTTPConflict(text='EIP 查询结果不完整')
+        if not rows:return None
+        if len(rows)!=1 or (rows[0].get('AllocationId'),rows[0].get('IpAddress'))!=(alloc,ip):
+            raise web.HTTPConflict(text='共享带宽 EIP 归属未确认')
+        return rows[0]
+
+    async def join(self,rpc,ecs,alloc,ip,ticket,available=False):
+        eip=await self.eip(rpc,alloc,ip)
+        if (not eip or (eip.get('ChargeType'),eip.get('ISP'))!=('PostPaid','BGP')
+                or (available and (eip.get('Status')!='Available' or eip.get('InstanceId')))
+                or (not available and (eip.get('Status')!='InUse' or eip.get('InstanceId')!=ecs))):
+            raise web.HTTPConflict(text='EIP 不是当前任务可操作的香港按量 BGP 地址')
+        if eip.get('BandwidthPackageId') and (not self.own() or eip['BandwidthPackageId']!=self.own()['package']):
+            raise web.HTTPConflict(text='EIP 已在其他共享带宽，不接管')
+        self.track(ecs,alloc,ip)
+        package=(await self.ensure(rpc))['BandwidthPackageId']
+        owned=self.own()
+        found=lambda r:(r.get('IpInstanceId') or r.get('AllocationId'))==alloc
+        row=await self.describe(rpc,owned)
+        if row and not any(found(m) for m in self.members(row,joining=True)) and eip.get('BandwidthPackageId')!=package:
+            await self.call(rpc,'AddCommonBandwidthPackageIp',BandwidthPackageId=package,IpInstanceId=alloc,
+                            IpType='EIP',ClientToken=ticket+'-bw-add')
+        for attempt in range(12):
+            row=await self.describe(rpc,owned)
+            if row and any(found(m) and m.get('BandwidthPackageIpRelationStatus')=='BINDED' for m in self.members(row)):
+                return package
+            if attempt<11:await asyncio.sleep(2)
+        raise web.HTTPConflict(text='EIP 加入共享带宽尚未核实，不重复创建')
+
+    def guard(self,ecs,alloc,ip,eip):
+        package=eip.get('BandwidthPackageId')
+        owned=self.own()
+        if package and (not owned or package!=owned['package'] or not self.tracks(ecs,alloc,ip)):
+            raise web.HTTPConflict(text='EIP 在未托管的共享带宽，未改动，请先核对')
+
+    async def leave(self,rpc,ecs,alloc,ip,ticket):
+        eip=await self.eip(rpc,alloc,ip)
+        if not eip:return
+        self.guard(ecs,alloc,ip,eip)
+        package=eip.get('BandwidthPackageId')
+        if not package:return
+        if not await self.describe(rpc,self.own()):
+            raise web.HTTPConflict(text='共享带宽归属未确认，未移出 EIP')
+        await self.call(rpc,'RemoveCommonBandwidthPackageIp',BandwidthPackageId=package,IpInstanceId=alloc,
+                        IpType='EIP',ClientToken=ticket+'-bw-remove')
+        for attempt in range(10):
+            current=await self.eip(rpc,alloc,ip)
+            if not current or not current.get('BandwidthPackageId'):return
+            if current['BandwidthPackageId']!=package:raise web.HTTPConflict(text='EIP 带宽包发生变化')
+            if attempt<9:await asyncio.sleep(2)
+        raise web.HTTPConflict(text='EIP 移出共享带宽未确认')
+
+    async def delete_empty(self,rpc):
+        owned=self.own()
+        if not owned or self.db.execute('SELECT 1 FROM cloud_bandwidth_eips WHERE uid=?',(self.uid,)).fetchone():return False
+        row=await self.describe(rpc,owned)
+        if not row and not owned['package']:return False
+        if row:
+            if row.get('Status')!='Available' or self.members(row):return False
+            # Never force deletion: a member can be added concurrently outside the panel.
+            await self.call(rpc,'DeleteCommonBandwidthPackage',BandwidthPackageId=row['BandwidthPackageId'],Force='false')
+            if await self.describe(rpc,dict(owned,package=row['BandwidthPackageId'])):return False
+        self.db.execute('DELETE FROM cloud_bandwidth WHERE uid=? AND token=?',(self.uid,owned['token']))
+        return True
+
+    async def orphan(self,rpc,ecs,alloc,ip,ticket,clear):
+        reply=await rpc('ecs','2014-05-26','DescribeInstances',RegionId=SHARED_REGION,InstanceIds=json.dumps([ecs]))
+        if int(reply['TotalCount'])!=0 or reply['Instances']['Instance']:return False
+        eip=await self.eip(rpc,alloc,ip)
+        if eip:
+            if (eip.get('Status')!='Available' or eip.get('InstanceId') or eip.get('ChargeType')!='PostPaid'):return False
+            self.guard(ecs,alloc,ip,eip)
+            if not await clear():return False
+            await self.leave(rpc,ecs,alloc,ip,ticket)
+            eip=await self.eip(rpc,alloc,ip)
+            if eip:
+                if eip.get('Status')!='Available' or eip.get('InstanceId') or eip.get('BandwidthPackageId'):return False
+                if not await clear():return False
+                await self.call(rpc,'ReleaseEipAddress',AllocationId=alloc)
+                if await self.eip(rpc,alloc,ip):return False
+        self.forget(alloc)
+        return True
+
+
 async def attach_public_ip(rpc,instance,ticket,progress):
     async def vpc(action,**kwargs):
         return await rpc('vpc','2016-04-28',action,RegionId='cn-hongkong',**kwargs)
@@ -981,7 +1162,7 @@ def cloud_standard_payg(instance):
     return None
 
 
-async def manual_resource(rpc,action,instance,old,ticket,log,changed,before_swap=None,auto=False,billing_checked=None):
+async def manual_resource(rpc,action,instance,old,ticket,log,changed,before_swap=None,auto=False,billing_checked=None,bandwidth=None):
     async def call(name,**kw):
         svc,ver=('vpc','2016-04-28') if 'Eip' in name else ('ecs','2014-05-26')
         return await rpc(svc,ver,name,RegionId='cn-hongkong',**kw)
@@ -1019,6 +1200,9 @@ async def manual_resource(rpc,action,instance,old,ticket,log,changed,before_swap
     prior=await address(key)
     if not bound(prior) or prior.get('ChargeType')!='PostPaid':
         raise web.HTTPConflict(text='仅支持当前实例独占的按量 EIP')
+    if bandwidth:bandwidth.guard(instance,key,old,prior)
+    elif prior.get('BandwidthPackageId'):raise web.HTTPConflict(text='EIP 在未托管的共享带宽，未改动')
+    tracked=bandwidth and bandwidth.tracks(instance,key,old)
     log('核实原地址 '+key)
     async def free(k):
         return await wait(lambda:address(k),lambda e:e and e['Status']=='Available' and not e.get('InstanceId'))
@@ -1034,9 +1218,12 @@ async def manual_resource(rpc,action,instance,old,ticket,log,changed,before_swap
         if before_swap:await before_swap('allocate')
         log('申请同带宽 EIP')
         new=(await call('AllocateEipAddress',InstanceChargeType='PostPaid',InternetChargeType='PayByTraffic',
-                        ISP='BGP',Bandwidth=prior['Bandwidth'],ClientToken=ticket+'-new'))['AllocationId']
+                        ISP='BGP',Bandwidth='200' if tracked else prior['Bandwidth'],ClientToken=ticket+'-new'))['AllocationId']
         log('新 EIP '+new)
         fresh=await free(new)
+        if tracked:
+            package=await bandwidth.join(rpc,instance,new,fresh['IpAddress'],ticket,available=True)
+            log('新 EIP 已加入 500 Mbps 共享带宽 '+package)
         if not bound(await address(key)):raise web.HTTPConflict(text='旧绑定变化，核对新 EIP')
         if before_swap:await before_swap('detach',fresh['IpAddress'])
         log('切换绑定')
@@ -1070,10 +1257,17 @@ async def manual_resource(rpc,action,instance,old,ticket,log,changed,before_swap
         log('已确认实例释放')
     idle=await free(key)
     if idle['IpAddress']!=old:raise web.HTTPConflict(text='旧 EIP 信息变化')
+    if tracked:await bandwidth.leave(rpc,instance,key,old,ticket)
     log('释放旧 EIP')
     await call('ReleaseEipAddress',AllocationId=key)
     await wait(lambda:address(key),lambda e:e is None)
+    if tracked:bandwidth.forget(key)
     if action=='dispose':changed(None,None)
+    if tracked and action=='dispose':
+        try:
+            if await bandwidth.delete_empty(rpc):log('空共享带宽已删除')
+            elif bandwidth.own():log('共享带宽保留，空包由后台复核清理')
+        except Exception:log('ECS 和 EIP 已释放，空共享带宽待后台复核')
     log('已核实完成')
 
 def cloud_traffic_sources(db,now,node=None):
@@ -1106,7 +1300,7 @@ async def traffic_stopped_eip(rpc,instance,public_ip):
             alloc,public_ip,instance,'InUse','PostPaid'):return None
     return alloc
 
-async def recycle(rpc,r,allowed):
+async def recycle(rpc,r,allowed,bandwidth=None):
     ecs,alloc=r['ecs'],r['alloc']
     async def call(action,**kw):
         svc,ver=('vpc','2016-04-28') if 'Eip' in action else ('ecs','2014-05-26')
@@ -1115,9 +1309,13 @@ async def recycle(rpc,r,allowed):
     machines=data['Instances']['Instance']
     if len(machines)!=data['TotalCount'] or len(machines)>1:return '实例查询异常'
     ips=(await call('DescribeEipAddresses',AllocationId=alloc))['EipAddresses']['EipAddress']
-    if not ips and not machines and r['deleting']:return '已释放'
+    if not ips and not machines and r['deleting']:
+        if bandwidth and bandwidth.tracks(ecs,alloc,r['ip']):bandwidth.forget(alloc)
+        return '已释放'
     if len(ips)!=1 or ips[0]['AllocationId']!=alloc or ips[0]['IpAddress']!=r['ip']:return '请核实 EIP'
     ip=ips[0]
+    if bandwidth:bandwidth.guard(ecs,alloc,r['ip'],ip)
+    elif ip.get('BandwidthPackageId'):return 'EIP 在未托管共享带宽，未改动'
     if traffic_only(r) and ip.get('ChargeType')!='PostPaid':return 'EIP 计费类型不符'
     if machines:
         m=machines[0]
@@ -1135,7 +1333,9 @@ async def recycle(rpc,r,allowed):
         return '已停止'
     if not r['deleting']:return '实例缺失，请核实'
     if ip.get('InstanceId') or ip['Status']!='Available':return '等待 EIP 解绑'
-    if allowed('release'):await call('ReleaseEipAddress',AllocationId=alloc)
+    if allowed('release'):
+        if bandwidth and bandwidth.tracks(ecs,alloc,r['ip']):await bandwidth.leave(rpc,ecs,alloc,r['ip'],r['ticket'])
+        if allowed('release'):await call('ReleaseEipAddress',AllocationId=alloc)
     return '核实 EIP 释放'
 
 CDT_GB=1024**3
@@ -1185,12 +1385,12 @@ CLOUD_AUDIT=ContextVar('cloud_audit',default=None)
 CLOUD_TRACE=ContextVar('cloud_trace',default=None)
 CLOUD_JOB_LABELS={'swap':'更换公网 IP','dispose':'释放实例及 EIP','InstallProbe':'安装探针',
                   'AutoRelease':'自动释放','CloudGone':'阿里云释放','ImportImage':'导入镜像',
-                  'AutoCreate':'自动创建','RunInstances':'创建实例','AutoSwap':'自动更换公网 IP'}
+                  'AutoCreate':'自动创建','RunInstances':'创建实例','AutoSwap':'自动更换公网 IP','CloudBandwidth':'共享带宽清理'}
 
 def cloud_job_state(result):
     if re.search('失败|拒绝|超时',result):return 'fail'
     if re.search('中断|未知|未确认|请核对|请到控制台',result):return 'verify'
-    if re.search(r'已核实完成$|探针已上线 #\d+$|绑定已核实$|成功$|已释放(?:$| · )',result):return 'ok'
+    if re.search(r'已核实完成$|探针已上线 #\d+$|绑定已核实$|成功$|已释放(?:$| · )|空包已删除$',result):return 'ok'
     if re.search('核对中$|等待探针注册及心跳|创建前检查|创建 ECS|实例已提交|进行中',result):return 'busy'
     return 'verify'
 
@@ -1242,7 +1442,8 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
                 'x-acs-date':dt.datetime.now(dt.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
             names=';'.join(sorted(headers))
             fields=''.join(f'{k}:{headers[k]}\n' for k in sorted(headers))
-            method='POST' if action in ('UnassociateEipAddress','RunCommand','AuthorizeSecurityGroup','StopInstance','DeleteInstance','ReleaseEipAddress','RunInstances','AllocateEipAddress','AssociateEipAddress','CreateVpc','CreateVSwitch','CreateSecurityGroup','QueryAccountBalance') else 'GET'
+            method='POST' if action in ('UnassociateEipAddress','RunCommand','AuthorizeSecurityGroup','StopInstance','DeleteInstance','ReleaseEipAddress','RunInstances','AllocateEipAddress','AssociateEipAddress','CreateVpc','CreateVSwitch','CreateSecurityGroup','QueryAccountBalance','CreateCommonBandwidthPackage','AddCommonBandwidthPackageIp',
+                                'RemoveCommonBandwidthPackageIp','DeleteCommonBandwidthPackage') else 'GET'
             canonical='\n'.join([method,'/',query,fields,names,sha(body)])
             msg='ACS3-HMAC-SHA256\n'+sha(canonical)
             sig=hmac.new(secret.encode(),msg.encode(),hashlib.sha256).hexdigest()
@@ -1303,6 +1504,13 @@ async def aliyun_inventory(ak,secret,operation=None,proxy=None):
                     except web.HTTPException as exc:report[name+'_error']=exc.text
                     except Exception as exc:report[name+'_error']=type(exc).__name__
                 return report
+            if action=='bandwidth_join':
+                manager,ecs,alloc,ip,ticket=params
+                return await manager.join(rpc,ecs,alloc,ip,ticket)
+            if action=='bandwidth_orphan':
+                manager,*target=params
+                return await manager.orphan(rpc,*target)
+            if action=='bandwidth_empty':return await params.delete_empty(rpc)
             if action=='resource':return await manual_resource(rpc,*params)
             if action=='assist':return await install_assist(rpc,*params)
             if action=='cleanup':return await recycle(rpc,*params)
@@ -1768,6 +1976,12 @@ def make_app(root,auth,pin):
     cloud_sync_active=None
     cloud_key=root/'aliyun.key'
     db.execute("CREATE TABLE IF NOT EXISTS cloud_jobs(ticket TEXT PRIMARY KEY,uid TEXT,action TEXT,created INTEGER,result TEXT)")
+    db.execute("""CREATE TABLE IF NOT EXISTS cloud_bandwidth(
+        uid TEXT PRIMARY KEY,token TEXT NOT NULL,package TEXT NOT NULL DEFAULT '',checked INTEGER NOT NULL DEFAULT 0,
+        note TEXT NOT NULL DEFAULT '')""")
+    db.execute("""CREATE TABLE IF NOT EXISTS cloud_bandwidth_eips(
+        uid TEXT NOT NULL,ecs TEXT NOT NULL,alloc TEXT NOT NULL,ip TEXT NOT NULL,
+        checked INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(uid,alloc))""")
     db.execute("CREATE TABLE IF NOT EXISTS cloud_create_guard(ticket TEXT PRIMARY KEY,state TEXT NOT NULL,ecs TEXT DEFAULT '')")
     db.execute("""CREATE TABLE IF NOT EXISTS cloud_month_exit(cycle TEXT NOT NULL,uid TEXT NOT NULL,
         PRIMARY KEY(cycle,uid))""")
@@ -2233,7 +2447,11 @@ def make_app(root,auth,pin):
                         if swapping:db.execute('UPDATE cloud_ip_changes SET held=1 WHERE ticket=?',(ticket,))
             creds=reseller.credentials(cloud_key,token=encrypted)
             args=(action,instance,ip,ticket,log,changed)
-            op=(uid,'resource',(*args,before_swap,auto,billing_checked) if swapping else args)
+            bw=CloudBandwidth(db,uid)
+            if swapping:args=(*args,before_swap,auto,billing_checked,bw)
+            elif bw.own() or db.execute('SELECT 1 FROM cloud_bandwidth_eips WHERE uid=?',(uid,)).fetchone():
+                args=(*args,None,False,None,bw)
+            op=(uid,'resource',args)
             checking_billing=auto
             await asyncio.wait_for(cloud_inventory(*creds,op,job=ticket,source=CLOUD_JOB_LABELS['AutoSwap' if auto else action]),960)
             if swapping and (not submitted or not db.execute("SELECT 1 FROM cloud_ip_changes WHERE ticket=? AND new!=''",(ticket,)).fetchone()):
@@ -2299,8 +2517,10 @@ def make_app(root,auth,pin):
                     if traffic_only(r) and not current_traffic_source(r,time.time()):return False
                     db.execute('UPDATE cloud_auto SET deleting=1 WHERE uid=?',(uid,))
                 return True
-            msg=await asyncio.wait_for(cloud_inventory(ak,secret,(uid,'cleanup',(r,allowed)),
-                                                       job='release:'+r['ticket'],source='自动释放'),35)
+            bw=CloudBandwidth(db,uid)
+            args=(r,allowed,bw) if bw.own() or bw.tracks(r['ecs'],r['alloc'],r['ip']) else (r,allowed)
+            msg=await asyncio.wait_for(cloud_inventory(ak,secret,(uid,'cleanup',args),
+                                                       job='release:'+r['ticket'],source='自动释放'),55)
         if msg=='已停止' and stop_evidence and not r['stopped']:
             db.execute('UPDATE cloud_auto SET stopped=? WHERE uid=?',(int(time.time()),uid))
         if msg=='已释放':
@@ -2389,21 +2609,75 @@ def make_app(root,auth,pin):
                     db.execute("INSERT OR REPLACE INTO cloud_auto(uid,ticket,born,note) VALUES(?,?,?,'正在部署')",(uid,ticket,now))
                     reserve_create(ticket,uid,'AutoCreate',now,'待核对')
                     payload=create_payload(dict(params,DryRun='false',ClientToken=ticket,_rules=get(33,[])),ticket,uid)
-                    bindings[uid]=asyncio.create_task(bind_job(uid,r['encrypted'],'香港',ticket,payload,True,True))
+                    bindings[uid]=asyncio.create_task(bind_job(uid,r['encrypted'],'香港',ticket,payload,True,True,shared=c.get('shared_bw',False)))
                     since=0
                     break
             except Exception as exc:print('自动调度暂停本轮',type(exc).__name__,flush=True)
+
+    async def bandwidth_cleanup_job(uid,encrypted,ecs,alloc,ip,package):
+        tag=secrets.token_hex(16)
+        bw=CloudBandwidth(db,uid)
+        def log(result):
+            db.execute('INSERT INTO cloud_jobs VALUES(?,?,?,?,?)',(tag,uid,'CloudBandwidth',int(time.time()),result))
+        async def dns_clear():
+            async with gate:
+                cfg=get(2,{})
+                for group in d.groups(cfg):
+                    records=await asyncio.to_thread(d.snapshot,group)
+                    if any(x['Value']==ip for x in records.values()):return False
+                return cfg==get(2,{})
+        try:
+            creds=reseller.credentials(cloud_key,token=encrypted)
+            if alloc:
+                result=await asyncio.wait_for(cloud_inventory(*creds,(uid,'bandwidth_orphan',
+                    (bw,ecs,alloc,ip,tag,dns_clear)),job=tag,source='核对共享带宽残留 EIP'),70)
+                if not result:return
+            removed=False
+            if bw.own() and not db.execute('SELECT 1 FROM cloud_bandwidth_eips WHERE uid=?',(uid,)).fetchone():
+                removed=await asyncio.wait_for(cloud_inventory(*creds,(uid,'bandwidth_empty',bw),
+                                                               job=tag,source='清理空共享带宽'),30)
+            if alloc or removed:
+                log(' · '.join(x for x in ((ecs+' / '+alloc+' 已释放') if alloc else '',
+                                          (package or '托管带宽')+' 空包已删除' if removed else '') if x))
+            if bw.own():db.execute("UPDATE cloud_bandwidth SET note='' WHERE uid=?",(uid,))
+        except Exception as exc:
+            note=exc.text if isinstance(exc,web.HTTPException) else type(exc).__name__
+            last=bw.own()
+            if not last or last['note']!=note:log((package or alloc)+' · 清理待核对 · '+note)
+            if last:db.execute('UPDATE cloud_bandwidth SET note=? WHERE uid=?',(note,uid))
+        finally:bindings.pop(uid,None)
+
+    async def bandwidth_clock():
+        while True:
+            await asyncio.sleep(60)
+            now=int(time.time())
+            try:
+                rows=db.execute("""SELECT t.*,a.encrypted,b.package FROM (
+                    SELECT uid,ecs,alloc,ip,checked FROM cloud_bandwidth_eips
+                    UNION ALL SELECT uid,'','','',checked FROM cloud_bandwidth b
+                    WHERE NOT EXISTS (SELECT 1 FROM cloud_bandwidth_eips WHERE uid=b.uid)
+                ) t JOIN aliyun_accounts a ON a.uid=t.uid LEFT JOIN cloud_bandwidth b ON b.uid=t.uid
+                WHERE t.checked<=? ORDER BY t.checked,t.uid,t.alloc""",(now-SHARED_RETRY,)).fetchall()
+                for uid,ecs,alloc,ip,_,encrypted,package in rows:
+                    if uid in bindings or uid in submitting or uid==cloud_sync_active:continue
+                    if alloc:db.execute('UPDATE cloud_bandwidth_eips SET checked=? WHERE uid=? AND alloc=?',(now,uid,alloc))
+                    else:db.execute('UPDATE cloud_bandwidth SET checked=? WHERE uid=?',(now,uid))
+                    bindings[uid]=asyncio.create_task(bandwidth_cleanup_job(uid,encrypted,ecs,alloc,ip,package))
+                    break
+            except Exception as exc:print('共享带宽清理检查未完成',type(exc).__name__,flush=True)
 
     def cache_created(uid,instance,ip='—',status='Pending'):
         stamp=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S')
         db.execute('UPDATE aliyun_accounts SET inventory=?,stamp=? WHERE uid=?',
                    (json.dumps([[instance,ip,status,'—']]),stamp,uid))
-    async def bind_job(uid,encrypted,instance,ticket,deploy=None,probe=False,public=True,existing=''):
+    async def bind_job(uid,encrypted,instance,ticket,deploy=None,probe=False,public=True,existing='',shared=False):
+        allocation_id=''
         ref=instance
         stage='核实账号'
         job_source='实例部署' if deploy or not probe else '安装探针'
         def progress(status,allocation=None):
-            nonlocal ref,stage
+            nonlocal ref,stage,allocation_id
+            if status=='等待 EIP 可用':allocation_id=allocation
             if allocation:ref+=' · '+allocation
             stage=status
             field={'实例已提交':'ecs','等待 EIP 可用':'alloc','绑定已核实':'ip'}.get(status)
@@ -2427,6 +2701,16 @@ def make_app(root,auth,pin):
                 ip=await asyncio.wait_for(cloud_inventory(ak,secret,op,job=ticket,source=job_source),480)
                 cache_created(uid,instance,ip,'Running')
                 progress('绑定已核实',ip)
+                if shared:
+                    bw=CloudBandwidth(db,uid)
+                    progress('加入 500 Mbps 按流量共享带宽')
+                    try:
+                        package=await asyncio.wait_for(cloud_inventory(ak,secret,(uid,'bandwidth_join',
+                            (bw,instance,allocation_id,ip,ticket)),job=ticket,source='加入共享带宽'),90)
+                        progress('共享带宽绑定已核实',package)
+                    except web.HTTPException as exc:
+                        progress('共享带宽未编入 · '+(exc.text or '请核对 CDT 和云端资源'))
+                        raise
             if probe:
                 if db.execute("SELECT 1 FROM nodes WHERE phase!='retired' AND (ip=? OR old_ip=?)",(ip,ip)).fetchone():
                     progress('IP 已登记，跳过安装，请核对心跳')
@@ -2608,6 +2892,7 @@ def make_app(root,auth,pin):
                    for uid,used,checked,note in db.execute('SELECT uid,used,checked,note FROM aliyun_quota WHERE cycle=?',(cycle,))}
             balances={r['uid']:dict(r) for r in db.execute('SELECT uid,available,currency,checked FROM aliyun_balance')}
             blocked=probe_blocked(now)
+            bandwidths={r['uid']:dict(r) for r in db.execute('SELECT uid,package,note FROM cloud_bandwidth')}
             sync_runs={r['uid']:dict(r) for r in db.execute(
                 'SELECT uid,started,finished,inventory_error,bill_error,details_error FROM cloud_account_sync WHERE cycle=?',(cycle,))}
             sync_count=0
@@ -2622,6 +2907,7 @@ def make_app(root,auth,pin):
                 account['usage']=usage.get(account['uid'])
                 account['quota']=quota.get(account['uid'],{})
                 account['balance']=balances.get(account['uid'])
+                account['shared_bandwidth']=bandwidths.get(account['uid'])
                 account['active']=any(r[2] in CLOUD_ACTIVE for r in account['rows'])
                 account['probe_blocked']=account['uid'] in blocked
                 account['exhausted']=(account['usage'] or 0)>=CLOUD_HARD_BYTES
@@ -2974,6 +3260,7 @@ def make_app(root,auth,pin):
                         raise web.HTTPBadRequest(text='请确认自动创建将按普通按量价格计费')
                     cloud_plan({},get(31,''))
                     c['payg_confirmed']=True
+                if form.get('shared_bw')=='yes':c['shared_bw']=True
                 c['monthly']=True
                 put(32,c)
                 raise web.HTTPSeeOther('/?view=aliyun')
@@ -2985,6 +3272,8 @@ def make_app(root,auth,pin):
                 raise web.HTTPConflict(text='此账号正在绑定公网 IP，请等待核对完成')
             if action=='remove':
                 if form.get('confirm')!='yes':raise web.HTTPBadRequest()
+                if CloudBandwidth(db,uid).own() or db.execute('SELECT 1 FROM cloud_bandwidth_eips WHERE uid=?',(uid,)).fetchone():
+                    raise web.HTTPConflict(text='账号仍有面板托管的共享带宽或 EIP，请先核对并清理')
                 db.execute('DELETE FROM aliyun_cdt WHERE uid=?',(uid,))
                 db.execute('DELETE FROM cloud_health WHERE uid=?',(uid,))
                 db.execute('DELETE FROM cloud_auto WHERE uid=?',(uid,))
@@ -3020,7 +3309,7 @@ def make_app(root,auth,pin):
                         plan=plans.get(ticket)
                         if not plan or plan[1:4]!=(uid,sess[1],row[0]) or form.get('confirm')!='yes':
                             raise web.HTTPConflict(text='确认无效或已过期，请重新预检')
-                        op,params,public,probe=plans.pop(ticket)[4:]
+                        op,params,public,probe,shared=plans.pop(ticket)[4:]
                         if '_rules' in params and params['_rules']!=get(33,[]):raise web.HTTPConflict(text='入站规则已更新，重新预检')
                         if params['ImageId']!=get(31,''):
                             raise web.HTTPConflict(text='全局镜像已更新，请重新预检')
@@ -3045,6 +3334,8 @@ def make_app(root,auth,pin):
                         op,params=cloud_plan(form,get(31,''))
                         if not params['VSwitchId']:params['_rules']=get(33,[])
                         public=op=='RunInstances' and form.get('public')=='yes'
+                        shared=form.get('shared_bw')=='yes'
+                        if shared and not public:raise web.HTTPBadRequest(text='500 Mbps 共享带宽需要勾选自动绑定 EIP')
                         ticket=secrets.token_hex(16)
                         probe=op=='RunInstances' and form.get('probe')=='yes'
                         if probe and (not public or not get(2,None)):
@@ -3053,7 +3344,7 @@ def make_app(root,auth,pin):
                     payload=dict(params,DryRun='true' if check else 'false',ClientToken=secrets.token_hex(16) if check else ticket)
                     if not check:payload=create_payload(payload,ticket,uid)
                     if not check and op=='RunInstances' and (probe or not params['VSwitchId']):
-                        bindings[uid]=asyncio.create_task(bind_job(uid,row[0],'香港',ticket,payload,probe,public))
+                        bindings[uid]=asyncio.create_task(bind_job(uid,row[0],'香港',ticket,payload,probe,public,shared=shared))
                         raise web.HTTPSeeOther('/?view=aliyun')
                     try:
                         if not check:submitting.add(uid)
@@ -3062,16 +3353,16 @@ def make_app(root,auth,pin):
                         finally:
                             if not check:submitting.discard(uid)
                         if check:
-                            plans[ticket]=(now+300,uid,sess[1],row[0],op,params,public,probe)
+                            plans[ticket]=(now+300,uid,sess[1],row[0],op,params,public,probe,shared)
                             release_beijing=''
                             if params.get('AutoReleaseTime'):
                                 release_beijing=dt.datetime.strptime(params['AutoReleaseTime'],'%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=dt.timezone.utc).astimezone(d.TZ).strftime('%Y-%m-%d %H:%M')
-                            return html(view='cloudConfirm',probe=probe,deferred=data.get('deferred'),csrf=sess[1],uid=uid,op=op,params=params,ticket=ticket,public=public,release_beijing=release_beijing)
+                            return html(view='cloudConfirm',probe=probe,deferred=data.get('deferred'),csrf=sess[1],uid=uid,op=op,params=params,ticket=ticket,public=public,release_beijing=release_beijing,shared_bw=shared)
                         result=data['InstanceIdSets']['InstanceIdSet'][0]
                         accepted_create(ticket,result)
                         cache_created(uid,result)
                         if public:
-                            bindings[uid]=asyncio.create_task(bind_job(uid,row[0],result,ticket))
+                            bindings[uid]=asyncio.create_task(bind_job(uid,row[0],result,ticket,shared=shared))
                         result='已提交 · '+result
                     except web.HTTPException as exc:
                         if check and isinstance(exc,web.HTTPBadGateway):
@@ -3630,11 +3921,13 @@ def make_app(root,auth,pin):
         auto=asyncio.create_task(auto_loop())
         account_clock=asyncio.create_task(account_sync_clock())
         swap_clock=asyncio.create_task(cloud_swap_clock())
+        shared_clock=asyncio.create_task(bandwidth_clock())
         yield
         auto.cancel()
         account_clock.cancel()
         swap_clock.cancel()
-        await asyncio.gather(auto,account_clock,swap_clock,return_exceptions=True)
+        shared_clock.cancel()
+        await asyncio.gather(auto,account_clock,swap_clock,shared_clock,return_exceptions=True)
         for job in bindings.values():job.cancel()
         await asyncio.gather(*bindings.values(),return_exceptions=True)
         clock.cancel()
