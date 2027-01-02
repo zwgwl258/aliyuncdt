@@ -1693,10 +1693,17 @@ def make_app(root,auth,pin):
     def probe_blocked(now):
         return cloud_probe_blocked(db,d.month(now),d.threshold(get(7,d.DEFAULT_POLICY),now))
 
-    def create_payload(params,ticket,auto_uid=None):
+    def allow_create_traffic(uid,now):
+        if uid in probe_blocked(now):
+            raise web.HTTPConflict(text='账号当月已使用完毕，不能创建 ECS；次月 1 日 00:00（北京时间）重新评估')
+
+    def keep_exit_after_release(uid,now):
+        if uid in probe_blocked(now):
+            db.execute('INSERT OR IGNORE INTO cloud_month_exit VALUES(?,?)',(d.month(now),uid))
+
+    def create_payload(params,ticket,uid):
         def before_submit():
-            if auto_uid is not None and auto_uid in probe_blocked(time.time()):
-                raise web.HTTPConflict(text='账号已达本月探针流量线，未提交创建 ECS')
+            allow_create_traffic(uid,time.time())
             # Flush the marker before sending even if the host loses power during the request.
             db.execute('PRAGMA synchronous=FULL')
             try:updated=db.execute("UPDATE cloud_create_guard SET state='sent' WHERE ticket=? AND state='prepared'",(ticket,))
@@ -1822,6 +1829,7 @@ def make_app(root,auth,pin):
             if new:
                 db.execute("UPDATE cloud_auto SET alloc=?,ip=? WHERE uid=? AND ecs=? AND ip=?",(key,new,uid,instance,ip))
             else:
+                keep_exit_after_release(uid,time.time())
                 db.execute("UPDATE cloud_auto SET ticket='',enabled=0,note='已手动释放' WHERE uid=? AND ecs=? AND ip=?",(uid,instance,ip))
                 observed_create(uid,instance)
                 if node and db.execute("""SELECT 1 FROM cloud_probe p JOIN nodes n ON n.id=p.node AND n.token=p.digest
@@ -1897,6 +1905,7 @@ def make_app(root,auth,pin):
         if msg=='已停止' and stop_evidence and not r['stopped']:
             db.execute('UPDATE cloud_auto SET stopped=? WHERE uid=?',(int(time.time()),uid))
         if msg=='已释放':
+            keep_exit_after_release(uid,time.time())
             db.execute("UPDATE cloud_auto SET ticket='',enabled=0 WHERE uid=?",(uid,))
             observed_create(uid,r['ecs'])
             archive_released(db,r['node'],r['ip'])
@@ -1980,7 +1989,7 @@ def make_app(root,auth,pin):
                     retry_after.pop(uid,None)
                     db.execute("INSERT OR REPLACE INTO cloud_auto(uid,ticket,born,note) VALUES(?,?,?,'正在部署')",(uid,ticket,now))
                     reserve_create(ticket,uid,'AutoCreate',now,'待核对')
-                    payload=create_payload(dict(params,DryRun='false',ClientToken=ticket,_rules=get(33,[])),ticket,auto_uid=uid)
+                    payload=create_payload(dict(params,DryRun='false',ClientToken=ticket,_rules=get(33,[])),ticket,uid)
                     bindings[uid]=asyncio.create_task(bind_job(uid,r['encrypted'],'香港',ticket,payload,True,True))
                     since=0
                     break
@@ -2179,7 +2188,7 @@ def make_app(root,auth,pin):
             policy=get(32,defaults)
             policy=dict(policy,create=auto_create_enabled(policy))
             health_map=dict(db.execute('SELECT uid,state FROM cloud_health'))
-            used_uids={a['uid'] for a in accounts if occupied(a['uid'],now) or a['exhausted']}
+            pending_uids={a['uid'] for a in accounts if occupied(a['uid'],now)}
             autos={}
             for item in db.execute('SELECT * FROM cloud_auto'):
                 due=auto_due(item,policy) if item['ticket'] else 0
@@ -2189,7 +2198,7 @@ def make_app(root,auth,pin):
                               active=cloud_sync_active,next_slot=dt.datetime.fromtimestamp(last_sync_start+CLOUD_SYNC_INTERVAL,d.TZ).strftime('%m-%d %H:%M')
                               if last_sync_start and now<last_sync_start+CLOUD_SYNC_INTERVAL else '')
             return html(view=view,csrf=sess[1],account_saved=req.query.get('account_saved')=='1',monthly_sync=monthly_sync,
-                make_ticket=lambda:secrets.token_hex(16),inbound=get(33,[]),apolicy=policy,health_map=health_map,used_uids=used_uids,autos=autos,meters=meters,cloud_links=links,allrows=allrows,accounts=accounts,shared_image=get(31,''),api_proxy=proxy_view(),jobs=db.execute(
+                make_ticket=lambda:secrets.token_hex(16),inbound=get(33,[]),apolicy=policy,health_map=health_map,pending_uids=pending_uids,autos=autos,meters=meters,cloud_links=links,allrows=allrows,accounts=accounts,shared_image=get(31,''),api_proxy=proxy_view(),jobs=db.execute(
                 "SELECT uid,action,datetime(created,'unixepoch','+8 hours'),result FROM cloud_jobs ORDER BY rowid DESC LIMIT 20").fetchall())
         if view=='reseller':
             saved=get(10,None)
@@ -2561,9 +2570,10 @@ def make_app(root,auth,pin):
             if action in ('sync','launch','execute'):
                 row=db.execute('SELECT encrypted FROM aliyun_accounts WHERE uid=?',(uid,)).fetchone()
                 if not row:raise web.HTTPNotFound()
+                now=int(time.time())
+                if action!='sync':allow_create_traffic(uid,now)
                 ak,secret=reseller.credentials(cloud_key,token=row[0])
                 if action!='sync':
-                    now=int(time.time())
                     for k in list(plans):
                         if plans[k][0]<=now:plans.pop(k)
                     if action=='execute':
@@ -2590,8 +2600,7 @@ def make_app(root,auth,pin):
                         now=int(time.time())
                         if account!=uid or instances or occupied(uid,now):
                             raise web.HTTPConflict(text='账号已有香港实例或任务，请先核对')
-                        if spent(uid,d.month(now))>=195*d.GB:
-                            raise web.HTTPConflict(text='账号本月已达 195 GB')
+                        allow_create_traffic(uid,now)
                         reserve_create(ticket,uid,op,now,'待核对 · 请勿重复提交')
                     else:
                         op,params=cloud_plan(form,get(31,''))
@@ -2603,7 +2612,7 @@ def make_app(root,auth,pin):
                             raise web.HTTPConflict(text='自动安装需要勾选 EIP 并先配置 DNSPod')
                     check=action!='execute'
                     payload=dict(params,DryRun='true' if check else 'false',ClientToken=secrets.token_hex(16) if check else ticket)
-                    if not check:payload=create_payload(payload,ticket)
+                    if not check:payload=create_payload(payload,ticket,uid)
                     if not check and op=='RunInstances' and (probe or not params['VSwitchId']):
                         bindings[uid]=asyncio.create_task(bind_job(uid,row[0],'香港',ticket,payload,probe,public))
                         raise web.HTTPSeeOther('/?view=aliyun')

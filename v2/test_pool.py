@@ -1229,14 +1229,17 @@ async def relink_test(root):
                 with patch.object(hub,'aliyun_inventory',side_effect=[('123',[['i-test',ip,'Running','small']]),[]]):
                     assert (await cloud(action='sync',uid='123')).status==303
                 db.execute("INSERT INTO cloud_jobs VALUES('release-ok','123','dispose',?,'已核实完成')",(int(time.time()),))
-                for amount,inventory in [(195,[]),(120,[['i-stopped','—','Stopped']])]:
-                    db.execute("INSERT OR REPLACE INTO cloud_usage VALUES(?,?,?,?)",(d.month(time.time()),'123','i-prior',amount*d.GB))
-                    with patch.object(hub,'aliyun_inventory',side_effect=[{},('123',inventory)]) as check:
-                        page=await (await cloud(**opts)).text()
-                        trial=re.search('name="ticket" value="([a-f0-9]+)"',page)[1]
-                        assert (await cloud(action='execute',uid='123',ticket=trial,confirm='yes')).status==409
-                        assert check.await_count==2
+                db.execute("INSERT OR REPLACE INTO cloud_usage VALUES(?,?,?,?)",(d.month(time.time()),'123','i-prior',195*d.GB))
+                with patch.object(hub,'aliyun_inventory') as check:
+                    res=await cloud(**opts)
+                    assert res.status==409 and '当月已使用' in await res.text()
+                    check.assert_not_called()
                 db.execute("INSERT OR REPLACE INTO cloud_usage VALUES(?,?,?,?)",(d.month(time.time()),'123','i-prior',120*d.GB))
+                with patch.object(hub,'aliyun_inventory',side_effect=[{},('123',[['i-stopped','—','Stopped']])]) as check:
+                    page=await (await cloud(**opts)).text()
+                    trial=re.search('name="ticket" value="([a-f0-9]+)"',page)[1]
+                    assert (await cloud(action='execute',uid='123',ticket=trial,confirm='yes')).status==409
+                    assert check.await_count==2
                 import base64
                 with patch.object(hub,'aliyun_inventory',side_effect=[dict(deferred=True),('123',[]),dict(InstanceIdSets=dict(InstanceIdSet=['i-test'])),'9.9.9.9',None]) as api:
                     preview=await (await cloud(action='launch',uid='123',image='m-test',public='yes',probe='yes')).text()
@@ -1515,7 +1518,7 @@ async def cloud_create_guard_test(root):
                 return await (await client.get('/?view=aliyun',headers=login)).text()
             csrf=re.search('name="csrf" value="([0-9a-f]+)"',await page())[1]
             async def cloud(action,**data):
-                return await client.post('/aliyun',headers=login,data=dict(csrf=csrf,uid='123',action=action,**data),allow_redirects=False)
+                return await client.post('/aliyun',headers=login,data={**dict(csrf=csrf,uid='123',action=action),**data},allow_redirects=False)
             async def sync(account='123',rows=()):
                 with patch.object(hub,'aliyun_inventory',side_effect=[(account,list(rows)),[]]):
                     return await cloud('sync')
@@ -1577,11 +1580,18 @@ async def cloud_create_guard_test(root):
                 ranked=await page()
                 assert re.findall(r'<tr data-uid="(\d+)"',ranked)==['101','510','123','500']
                 soft=ranked.split('<tr data-uid="500">')[1].split('</tr>')[0]
-                assert '191.00 GB' in soft and '>退解析达标</span>' in soft
+                assert '191.00 GB' in soft and '>退解析达标</span>' in soft and 'value="cloudLaunch"' not in soft
                 db.execute('INSERT OR REPLACE INTO settings VALUES(7,?)',(json.dumps([194,194,'02:00','09:00']),))
                 db.execute('DELETE FROM nodes WHERE id=?',(node_id,))
                 db.execute("UPDATE aliyun_accounts SET inventory='[]' WHERE uid='500'")
                 assert hub.cloud_probe_blocked(db,period,194)=={'500'}
+                db.execute("INSERT INTO cloud_auto(uid,note) VALUES('500','已释放')")
+                released=(await page()).split('<tr data-uid="500">')[1].split('</tr>')[0]
+                assert '已释放' in released and '>当月已使用</span>' in released and 'value="cloudLaunch"' not in released
+                with patch.object(hub,'aliyun_inventory') as api:
+                    res=await cloud('launch',uid='500',vsw='vsw-test',sg='sg-test')
+                    assert res.status==409 and '当月已使用' in await res.text()
+                    api.assert_not_called()
                 db.execute("UPDATE cloud_usage SET used=? WHERE uid='510'",(194*d.GB-1,))
                 assert hub.cloud_probe_blocked(db,period,194)=={'500'}
                 db.execute("UPDATE cloud_usage SET used=? WHERE uid='510'",(100*d.GB,))
@@ -1590,13 +1600,14 @@ async def cloud_create_guard_test(root):
                 ranked=await page()
                 assert re.findall(r'<tr data-uid="(\d+)"',ranked)==['101','123','510','500']
                 hard=ranked.split('<tr data-uid="510">')[1].split('</tr>')[0]
-                assert '>流量耗尽</span>' in hard and 'value="cloudLaunch"' not in hard
+                assert '>当月已使用</span>' in hard and 'value="cloudLaunch"' not in hard
                 assert hub.cloud_probe_blocked(db,d.month(reset-1),194)=={'500','510'}
                 assert hub.cloud_probe_blocked(db,d.month(reset),194)==set()
                 db.execute("DELETE FROM aliyun_accounts WHERE uid!='123'")
                 db.execute("DELETE FROM cloud_usage WHERE uid IN ('500','510')")
                 db.execute("DELETE FROM cloud_probe WHERE node=?",(node_id,))
                 db.execute("DELETE FROM cloud_month_exit WHERE uid='500'")
+                db.execute("DELETE FROM cloud_auto WHERE uid='500'")
                 db.execute("DELETE FROM cloud_jobs WHERE ticket='known'")
                 db.execute("DELETE FROM cloud_create_guard WHERE ticket='known'")
                 db.execute("DELETE FROM aliyun_quota WHERE uid='123'")
@@ -1648,6 +1659,17 @@ async def cloud_create_guard_test(root):
                 assert '任务待核对' in await page()
                 assert (await sync()).status==303
                 assert state('old')=='cleared' and '任务待核对' not in await page()
+
+                expired_by_probe=await preview()
+                db.execute('INSERT INTO cloud_month_exit VALUES(?,?)',(cycle,'123'))
+                with patch.object(hub,'aliyun_inventory') as api:
+                    res=await cloud('execute',ticket=expired_by_probe,confirm='yes')
+                    assert res.status==409 and '当月已使用' in await res.text()
+                    api.assert_not_called()
+                assert db.execute('SELECT 1 FROM cloud_create_guard WHERE ticket=?',(expired_by_probe,)).fetchone() is None
+                db.execute("DELETE FROM cloud_month_exit WHERE uid='123'")
+                assert (await sync()).status==303
+                print('PASS: released and exhausted label, manual launch and existing preview blocked before cloud calls')
 
                 ticket=await preview()
                 with patch.object(hub,'aliyun_inventory',side_effect=[('123',[]),hub.web.HTTPConflict(text='pre-submit test')]):

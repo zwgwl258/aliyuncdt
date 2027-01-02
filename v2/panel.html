@@ -474,7 +474,7 @@
 <div><small>{{title}}</small><strong>{{num}}</strong></div>{% endfor %}
 </div>
 <div class="box">
-<div class="line toolbar"><div id="cloudTabs" class="tools"><strong>账号与实例</strong><small class="cloud-order">运行中 → 候补 → 流量达限</small></div>
+<div class="line toolbar"><div id="cloudTabs" class="tools"><strong>账号与实例</strong><small class="cloud-order">运行中 → 候补 → 当月已使用</small></div>
 <div class="tools"><input id="cloudSearch" type="search" aria-label="搜索当前列表"><button class="alt" data-open="cloudAccountSync">自动同步 · {{'开启' if monthly_sync.enabled else '关闭'}}</button><a href="/?view=aliyun" id="cloudRefresh">刷新</a></div></div>
 <div class="scroll" tabindex="0" aria-label="阿里云列表，可横向滚动">
 <table data-list="accounts"><colgroup>
@@ -498,7 +498,7 @@
 {% set amount=(b.available ~ ' ' ~ b.currency if b.available is not none else '未返回') if b else '待查询' %}
 <td><span data-account-balance class="cloud-balance-value{{' muted' if not b or b.available is none else ''}}" title="{{(amount ~ ' · 查询于 ' ~ b.checked ~ '（北京时间）') if b else '在账号操作中点击「查询余额」'}}">{{amount}}</span></td>
 {% set state=health_map.get(a.uid,'待同步' if a.stamp else '待验证') %}<td><span class="pill {{'green' if state=='正常' else 'red' if state in ('已受限','已停服') else 'orange'}}" title="CDT 产品状态，不代表 EIP 已升级">{{state}}</span></td>
-<td>{% if a.exhausted %}<span class="pill red" title="本月探针累计达到 195 GB 强制关机线，不再参与自动创建。">流量耗尽</span>{% elif a.probe_blocked %}<span class="pill orange" title="本月达到退解析线，不再参与自动创建；次月 1 日 00:00（北京时间）重新评估。">退解析达标</span>{% elif a.rows %}<span class="pill muted">实例占用</span>{% elif auto.ticket or a.uid in used_uids %}<span class="pill orange" title="点立即同步。确认未提交且云端无实例时解锁；如果创建结果不明，空列表也不会解锁。">任务待核对</span>{% else %}<span class="pill green">{{'可创建' if a.stamp else '创建前核实'}}</span>{% endif %}</td>
+<td>{% if a.probe_blocked and not a.rows and not auto.ticket and a.uid not in pending_uids %}<span class="pill orange" title="本月探针已达流量线，禁止自动及手动创建；次月 1 日 00:00（北京时间）重新评估。">当月已使用</span>{% elif a.exhausted %}<span class="pill red" title="本月探针累计达到 195 GB 强制关机线，禁止再次创建。">流量耗尽</span>{% elif a.probe_blocked %}<span class="pill orange" title="本月达到退解析线，禁止再次创建；次月 1 日 00:00（北京时间）重新评估。">退解析达标</span>{% elif a.rows %}<span class="pill muted">实例占用</span>{% elif auto.ticket or a.uid in pending_uids %}<span class="pill orange" title="点立即同步。确认未提交且云端无实例时解锁；如果创建结果不明，空列表也不会解锁。">任务待核对</span>{% else %}<span class="pill green">{{'可创建' if a.stamp else '创建前核实'}}</span>{% endif %}</td>
 <td>{% if a.stamp %}{{a.stamp[:10]}}<small class="cloud-account-meta">{{a.stamp[11:]}}</small>{% else %}—{% endif %}
 {% if a.monthly_sync %}<small class="cloud-account-meta" title="{{a.monthly_sync.inventory_error or a.monthly_sync.bill_error or '本月自动同步状态'}}">自动 · {{a.monthly_sync.status}}</small>{% endif %}</td>
 <td><form method="post" action="/aliyun">
@@ -508,7 +508,7 @@
 <option value="sync">立即同步</option>
 <option value="quota">刷新云端用量</option>
 <option value="cloudBalance">查询余额</option>
-{% if not a.rows and a.uid not in used_uids and not auto.ticket %}<option value="cloudLaunch" {% if not shared_image %}disabled{% endif %}>创建实例{{'（请先设置镜像）' if not shared_image else ''}}</option>{% endif %}
+{% if not a.rows and not a.probe_blocked and a.uid not in pending_uids and not auto.ticket %}<option value="cloudLaunch" {% if not shared_image %}disabled{% endif %}>创建实例{{'（请先设置镜像）' if not shared_image else ''}}</option>{% endif %}
 {% for r in a.rows if r[2]=='Running' and r[1] not in meters and r[1]!='—' %}
 <option value="assist-{{a.uid}}-{{loop.index}}">安装探针{% if a.rows|length>1 %} · {{r[1]}}{% endif %}</option>
 {% endfor %}
@@ -603,7 +603,7 @@
 <button name="action" value="monthly_sync">保存设置</button></form></dialog>
 <dialog id="cloudAuto"><div class="line"><h2>自动调度</h2><button type="button" data-dismiss class="alt">关闭</button></div>
 <form action="/aliyun" method="post"><input type="hidden" name="csrf" value="{{csrf}}">
-<p>缺口持续 2 分钟且没有候补时，从所有 CDT 产品状态正常且香港无实例的账号创建普通按量付费实例，每次一台，间隔 10 分钟。可能产生费用，每个 UID 同时仅限一台香港实例，释放后继承当月用量。只有本月探针用量达到退解析线或 195 GB 强制关机线的账号才因用量停止自动创建，次月 1 日 00:00（北京时间）重新评估。已确认的退解析不因阈值调高而解锁；已有实例或待核对任务仍阻止重复创建。手动创建继续执行原有 195 GB 限制。CDT 正常不代表 EIP 已升级。</p>
+<p>缺口持续 2 分钟且没有候补时，从所有 CDT 产品状态正常且香港无实例的账号创建普通按量付费实例，每次一台，间隔 10 分钟。可能产生费用，每个 UID 同时仅限一台香港实例，释放后继承当月用量。本月探针用量达到退解析线或 195 GB 强制关机线后，自动和手动都禁止再次创建。达限且实例已释放时显示「当月已使用」。次月 1 日 00:00（北京时间）重新评估；已确认的退解析不因阈值调高而解锁，已有实例或待核对任务仍阻止重复创建。CDT 正常不代表 EIP 已升级。</p>
 {% for key,title,num,label,m in [('create','自动创建','daily','每日最多（台）',100),('timer','定时释放','hours','创建起（小时）',720),('traffic','流量保护关机后释放','delay','确认停机后（分钟）',1440)] %}
 <div class="fields"><label><input type="checkbox" style="display:inline;width:auto" name="{{key}}" value="yes" {{'checked' if apolicy[key]}}>{{title}}</label><label>{{label}}<input type="number" required name="{{num}}" min="1" max="{{m}}" value="{{apolicy[num]}}"></label></div>
 {% endfor %}
