@@ -666,6 +666,12 @@ if(el('cloudTabs')){
       }
       balanceValues.hidden=false;
       balanceStatus.textContent='查询时间：'+data.checked+'（北京时间）';
+      const amount=root.querySelector('tr[data-uid="'+CSS.escape(data.uid)+'"] [data-account-balance]');
+      if(amount){
+        amount.textContent=data.available==null?'未返回':data.available+' '+data.currency;
+        amount.classList.toggle('muted',data.available==null);
+        amount.title=amount.textContent+' · 查询于 '+data.checked+'（北京时间）';
+      }
     }catch{
       if(balanceRequest===request&&balanceBox.open)balanceStatus.textContent='查询失败，请检查连接后重试。';
     }finally{

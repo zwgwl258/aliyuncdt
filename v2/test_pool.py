@@ -1130,6 +1130,7 @@ async def relink_test(root):
                         httpx.Response(200,json=dict(Success=True,Data=dict(Items=[])))]):
                     result=await real_inventory('dummykey','demoSecret',('123','bill','2027-01'))
                     assert result['instance_error'] and not result['bill_error'] and result['matched']==0
+                assert '200 GB 折算剩余' not in page and '可用额度' in page and '待查询</span>' in page
                 identity=httpx.Response(200,json=dict(IdentityType='RAMUser',AccountId='123'))
                 with patch.object(hub,'aliyun_inventory',new=real_inventory), patch.object(httpx.AsyncClient,'request',side_effect=[
                         identity,httpx.Response(200,json=dict(Success=True,Data=dict(
@@ -1141,6 +1142,10 @@ async def relink_test(root):
                     assert balance_api.call_args.args[:2]==('POST','https://business.ap-southeast-1.aliyuncs.com/')
                     assert balance_api.call_args.kwargs['headers']['x-acs-action']=='QueryAccountBalance'
                     assert balance_api.call_args.kwargs['headers']['x-acs-version']=='2017-12-14'
+                saved=db.execute('SELECT available,currency,checked FROM aliyun_balance WHERE uid=?',('123',)).fetchone()
+                assert (saved['available'],saved['currency'])==('901.2300','USD') and saved['checked']==result['checked']
+                balance_page=await (await client.get('/?view=aliyun',headers=login)).text()
+                assert '>901.2300 USD</span>' in balance_page and '-0.50 USD' not in balance_page
                 with patch.object(hub,'aliyun_inventory',new=real_inventory), patch.object(httpx.AsyncClient,'request',side_effect=[
                         httpx.Response(200,json=dict(IdentityType='RAMUser',AccountId='456'))]) as balance_api:
                     response=await cloud(action='balance',uid='123')
@@ -1152,6 +1157,10 @@ async def relink_test(root):
                         response=await cloud(action='balance',uid='123')
                         result=await response.json()
                         assert response.status==status and 'private-example' not in str(result) and 'cash' not in result
+                assert tuple(db.execute('SELECT available,checked FROM aliyun_balance WHERE uid=?',('123',)).fetchone())==(
+                    saved['available'],saved['checked'])
+                balance_page=await (await client.get('/?view=aliyun',headers=login)).text()
+                assert '>901.2300 USD</span>' in balance_page and saved['checked'] in balance_page
                 assert hub.cloud_balance_report(dict(Success=True,Data=dict(AvailableCashAmount='0',Currency='JPY')))['cash']=='0'
                 try:hub.cloud_balance_report(dict(Success=True,Data=dict(AvailableAmount='1.00')))
                 except hub.web.HTTPBadGateway:pass
@@ -1266,6 +1275,7 @@ async def relink_test(root):
                 assert 'm-test' in await (await client.get('/?view=aliyun',headers=login)).text()
                 assert (await cloud(action='remove',uid='123',confirm='yes')).status==303
                 assert not db.execute("SELECT 1 FROM aliyun_cdt WHERE uid='123'").fetchone()
+                assert not db.execute("SELECT 1 FROM aliyun_balance WHERE uid='123'").fetchone()
             form=dict(csrf=csrf,action='link-node',original='47|8.8.8.8',target='i-test|'+ip,confirm='yes')
             page=await (await client.post('/reseller',headers=login,data=form)).text()
             invite=re.search(r'([0-9a-f]{64}) 180[.]210000000',page)[1]
@@ -1598,20 +1608,20 @@ async def cloud_create_guard_test(root):
                 with patch.object(hub,'aliyun_inventory',return_value=0) as inventory:
                     assert (await cloud('quota')).status==303
                     updated=await page()
-                    assert '200.00 GB' in updated and '0.00 GB' in updated and '0.32 GB' in updated
+                    assert '200.00 GB' not in updated and '0.00 GB' in updated and '0.32 GB' in updated
                     inventory.assert_awaited_once_with('dummykey','demoSecret',('123','quota',None))
                 with patch.object(hub,'aliyun_inventory',return_value=25*hub.CDT_GB):
                     assert (await cloud('quota')).status==303
                 with patch.object(hub,'aliyun_inventory',side_effect=OSError):
                     assert (await cloud('quota')).status==303
                 cached=await page()
-                assert '175.00 GB' in cached and '更新失败，保留上次数据' in cached
+                assert '25.00 GB' in cached and '更新失败，保留上次数据' in cached
                 assert db.execute("SELECT used FROM cloud_usage WHERE uid='123'").fetchone()[0]==320000000
                 db.execute("UPDATE aliyun_quota SET cycle='2000-01' WHERE uid='123'")
-                assert '175.00 GB' not in await page() and '待查询' in await page()
+                assert '25.00 GB' not in await page() and '待查询' in await page()
                 with patch.object(hub,'aliyun_inventory',side_effect=OSError):
                     assert (await cloud('quota')).status==303
-                assert '175.00 GB' not in await page() and '查询失败' in await page()
+                assert '25.00 GB' not in await page() and '查询失败' in await page()
                 db.execute("DELETE FROM cloud_usage WHERE ecs='isolated-test'")
                 print('PASS: CDT panel snapshot, failure retention, monthly reset, isolated probe usage')
                 old_policy=dict(create=True,monthly=True,timer=True,traffic=True,daily=3,hours=24,delay=30)

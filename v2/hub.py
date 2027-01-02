@@ -1610,6 +1610,8 @@ def make_app(root,auth,pin):
     db.execute("""CREATE TABLE IF NOT EXISTS aliyun_quota(
         uid TEXT PRIMARY KEY,cycle TEXT NOT NULL,used INTEGER,checked TEXT,note TEXT NOT NULL)""")
     quota_pending=set()
+    db.execute("""CREATE TABLE IF NOT EXISTS aliyun_balance(
+        uid TEXT PRIMARY KEY,available TEXT,currency TEXT NOT NULL,checked TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS cloud_account_sync(
         cycle TEXT NOT NULL,uid TEXT NOT NULL,started INTEGER NOT NULL,finished INTEGER NOT NULL DEFAULT 0,
         inventory_error TEXT NOT NULL DEFAULT '',bill_error TEXT NOT NULL DEFAULT '',bill TEXT NOT NULL DEFAULT '{}',
@@ -2149,6 +2151,7 @@ def make_app(root,auth,pin):
             usage=dict(db.execute("SELECT uid,sum(used) FROM cloud_usage WHERE cycle=? GROUP BY uid",(cycle,)))
             quota={uid:dict(used=used/CDT_GB if used is not None else None,checked=checked,note=note)
                    for uid,used,checked,note in db.execute('SELECT uid,used,checked,note FROM aliyun_quota WHERE cycle=?',(cycle,))}
+            balances={r['uid']:dict(r) for r in db.execute('SELECT uid,available,currency,checked FROM aliyun_balance')}
             blocked=probe_blocked(now)
             sync_runs={r['uid']:dict(r) for r in db.execute(
                 'SELECT uid,started,finished,inventory_error,bill_error FROM cloud_account_sync WHERE cycle=?',(cycle,))}
@@ -2162,6 +2165,7 @@ def make_app(root,auth,pin):
                 account['monthly_sync']=run
                 account['usage']=usage.get(account['uid'])
                 account['quota']=quota.get(account['uid'],{})
+                account['balance']=balances.get(account['uid'])
                 account['active']=any(r[2] in CLOUD_ACTIVE for r in account['rows'])
                 account['probe_blocked']=account['uid'] in blocked
                 account['exhausted']=(account['usage'] or 0)>=CLOUD_HARD_BYTES
@@ -2451,7 +2455,11 @@ def make_app(root,auth,pin):
                     return web.json_response(dict(message='余额未查到，请检查网络、授权和 API 出口代理'),status=502)
                 if not db.execute('SELECT 1 FROM aliyun_accounts WHERE uid=? AND encrypted=?',(uid,row[0])).fetchone():
                     return web.json_response(dict(message='账号已变更，请刷新列表'),status=409)
-                return web.json_response(dict(uid=uid,checked=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S'),**balance))
+                checked=dt.datetime.now(d.TZ).strftime('%Y-%m-%d %H:%M:%S')
+                db.execute("""INSERT INTO aliyun_balance VALUES(?,?,?,?) ON CONFLICT(uid) DO UPDATE SET
+                    available=excluded.available,currency=excluded.currency,checked=excluded.checked""",
+                    (uid,balance['available'],balance['currency'],checked))
+                return web.json_response(dict(uid=uid,checked=checked,**balance))
             if action=='inbound':
                 rules=inbound_rules(form.get('rules',''))
                 if rules and form.get('confirm')!='yes':raise web.HTTPBadRequest(text='请确认入站范围')
@@ -2513,6 +2521,7 @@ def make_app(root,auth,pin):
                 db.execute('DELETE FROM cloud_health WHERE uid=?',(uid,))
                 db.execute('DELETE FROM cloud_auto WHERE uid=?',(uid,))
                 db.execute('DELETE FROM aliyun_quota WHERE uid=?',(uid,))
+                db.execute('DELETE FROM aliyun_balance WHERE uid=?',(uid,))
                 # Retain attempt timestamps for the monthly/hourly limits, but not the removed account's bill.
                 db.execute("UPDATE cloud_account_sync SET bill='{}',inventory_error='',bill_error='',finished=0 WHERE uid=?",(uid,))
                 db.execute('DELETE FROM aliyun_accounts WHERE uid=?',(uid,))
