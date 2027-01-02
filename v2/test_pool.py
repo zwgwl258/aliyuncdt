@@ -2110,6 +2110,8 @@ async def cloud_account_autosync_test(root):
                 page=await (await client.get('/?view=aliyun',headers=h)).text()
                 assert '已尝试 1 / 3' in page and 'i-test200' in page and '查看自动账单' not in page
                 assert '7.00 GB' in page and '>3.20 USD</span>' in page
+                logs=await (await client.get('/aliyun/logs?tab=task&q=自动同步',headers=h)).json()
+                assert logs['total']==1 and logs['rows'][0]['uid']=='200' and logs['rows'][0]['state']=='ok'
                 assert hub.json.loads(first['bill'])['total']=='12.345'
                 assert (await post('cached_bill',uid='200')).status==400 and len(calls)==4
                 clock.now=start+3599
@@ -2135,6 +2137,8 @@ async def cloud_account_autosync_test(root):
                 assert db.execute("SELECT available FROM aliyun_balance WHERE uid='100'").fetchone()[0]=='3.20'
                 page=await (await client.get('/?view=aliyun',headers=h)).text()
                 assert '账单授权不足' in page and '自动 · 有失败' in page
+                logs=await (await client.get('/aliyun/logs?tab=task&q=100',headers=h)).json()
+                assert logs['rows'][0]['state']=='partial' and 'CDT 用量授权不足' in logs['rows'][0]['detail']
                 clock.now=start+7200
                 assert (await post('monthly_sync',enabled='yes')).status==303
                 third=await done(db,'300')
@@ -2282,7 +2286,12 @@ async def sk5_api_follow(root):
                 assert (await post('/aliyun',action='sync',uid='123')).status==303
                 assert calls==[first_route]*4 and probes==[first_route]  # Random choice, not fastest or most quota.
                 body=await (await client.get('/?view=aliyun',headers=user)).text()
-                assert '当前出口 #1' in body and '固定 30 分钟' in body
+                assert '当前出口' in body and '#1 · 8.8.8.8:1080' in body and '复用 30 分钟' in body
+                route=await (await client.get('/api-egress/status',headers=user)).json()
+                assert route['egress']=='#1 · 8.8.8.8:1080' and '当前已选' in route['egress_state']
+                api_logs=await (await client.get('/aliyun/logs?tab=api&q=选择 SK5 出口',headers=user)).json()
+                assert {row['action'] for row in api_logs['rows']}=={'ecs.HTTPS 连通性','sts.HTTPS 连通性'}
+                assert api_logs['rows'][0]['egress']=='#1 · 8.8.8.8:1080'
                 preferred=2
                 clock.offset+=1795
                 await refresh_ready()
@@ -2297,6 +2306,10 @@ async def sk5_api_follow(root):
                 calls.clear()
                 assert (await post('/aliyun',action='sync',uid='123')).status==303
                 assert calls==[second_route]*4 and probes==[first_route,second_route]
+                route=await (await client.get('/api-egress/status',headers=user)).json()
+                assert route['egress']=='#2 · 9.9.9.9:1080'
+                api_logs=await (await client.get('/aliyun/logs?tab=api&q=选择 SK5 出口',headers=user)).json()
+                assert any(row['state']=='fail' and row['egress']=='#1 · 8.8.8.8:1080' for row in api_logs['rows'])
                 bad.clear()
                 clock.offset+=21
                 await refresh_ready()
@@ -2322,6 +2335,78 @@ async def sk5_api_follow(root):
                 assert (await post('/aliyun',action='sync',uid='123')).status==503 and calls==[]
     db.close()
     print('PASS: SK5 random API exit, 30-minute reuse, timed rotation, early failover, no replay or direct fallback')
+
+
+async def cloud_logs_test(root):
+    import httpx
+    root.mkdir()
+    auth=dict(host='1.1.1.1',salt='demo',hash=hub.password('testing','demo'))
+    headers={'Host':'1.1.1.1:8787','Origin':'https://1.1.1.1:8787'}
+    started=asyncio.Event()
+    unblock=asyncio.Event()
+    fail_balance=False
+    async def wire(_,method,url,**kwargs):
+        signed=kwargs.get('headers',{})
+        action=signed.get('x-acs-action')
+        if action=='GetCallerIdentity':
+            assert 'TESTKEY123' in signed['Authorization']
+            return httpx.Response(200,json=dict(AccountId='123',IdentityType='Account'))
+        if action=='DescribeInstances':
+            return httpx.Response(200,json=dict(TotalCount=0,Instances=dict(Instance=[])))
+        if action=='QueryAccountBalance':
+            started.set()
+            await unblock.wait()
+            if fail_balance:return httpx.Response(403,json=dict(Code='NotAuthorized',RequestId='BILL-123',Message='private-payload'))
+            return httpx.Response(200,json=dict(Success=True,Data=dict(AvailableAmount='6.00',Currency='USD')))
+        if action is None and 'ListCdtInternetTraffic' in url:
+            assert 'Signature=' in url
+            return httpx.Response(200,json=dict(TrafficDetails=[]))
+        return httpx.Response(200,json=dict(Success=True,Data=dict(InstanceList=[])))
+    async with TestClient(TestServer(hub.make_app(root,auth,'a'*64))) as client:
+        for path in ('/aliyun/logs','/api-egress/status'):
+            assert (await client.get(path,headers=headers)).status==401
+        r=await client.post('/login',headers=headers,data=dict(username='admin',password='testing'),allow_redirects=False)
+        user=dict(headers,Cookie='cdt='+r.cookies['cdt'].value)
+        page=await (await client.get('/?view=aliyun',headers=user)).text()
+        csrf=re.search('name="csrf" value="([a-f0-9]+)"',page)[1]
+        async def post(action,**kwargs):
+            return await client.post('/aliyun',headers=user,data=dict(csrf=csrf,action=action,uid='123',**kwargs),allow_redirects=False)
+        async def logs(query):
+            res=await client.get('/aliyun/logs?'+query,headers=user)
+            assert res.status==200,await res.text()
+            return await res.json()
+        assert (await post('add',label='demo',ak='TESTKEY123',secret='secret-test')).status==303
+        with patch.object(httpx.AsyncClient,'request',new=wire):
+            syncing=asyncio.create_task(post('sync'))
+            await asyncio.wait_for(started.wait(),2)
+            busy=await logs('tab=api&q=QueryAccountBalance')
+            assert busy['rows'][0]['state']=='busy'
+            unblock.set()
+            assert (await syncing).status==303
+            tasks=await logs('tab=task&q=立即同步')
+            assert tasks['total']==1 and tasks['rows'][0]['egress']=='直连' and tasks['rows'][0]['state']=='ok'
+            api=await logs('tab=api&q=123')
+            assert {'sts.GetCallerIdentity','ecs.DescribeInstances','cdt.ListCdtInternetTraffic','business.QueryAccountBalance'}<={
+                row['action'] for row in api['rows']}
+            assert all(row['egress']=='直连' and row['source']=='立即同步' for row in api['rows'])
+            fail_balance=True
+            assert (await post('balance')).status==403
+            failed=await logs('tab=api&q=BILL-123')
+            assert failed['total']==1 and failed['rows'][0]['state']=='fail'
+            assert 'HTTP 403' in failed['rows'][0]['detail'] and 'NotAuthorized' in failed['rows'][0]['detail']
+            encoded=hub.json.dumps([api,failed,tasks])
+            assert not any(value in encoded for value in ('secret-test','TESTKEY123','private-payload','Authorization','Signature='))
+            proxy=await client.post('/api-egress',headers=user,
+                data=dict(csrf=csrf,action='save',mode='manual',host='8.8.4.4',port='1080'))
+            assert proxy.status==200
+            for _ in range(4):assert (await post('quota')).status==303
+            moved=await logs('tab=api&q=8.8.4.4%3A1080')
+            assert moved['total']==8 and all(row['egress']=='8.8.4.4:1080' for row in moved['rows'])
+            old=await logs('tab=api&q=直连')
+            assert any(row['source']=='立即同步' and row['egress']=='直连' for row in old['rows'])
+            later=await logs('tab=api&page=2')
+            assert later['page']==2 and 1<=len(later['rows'])<=12 and later['total']>12
+    print('PASS: cloud task and request audit, pending and finished status, direct egress, redaction, search and paging')
 
 
 async def native_release_test():
@@ -2412,4 +2497,5 @@ if __name__=='__main__':
         asyncio.run(cloud_create_guard_test(Path(tmp)/'cloud-create'))
         asyncio.run(cloud_account_autosync_test(Path(tmp)/'cloud-account-sync'))
         asyncio.run(sk5_api_follow(Path(tmp)/'sk5-api'))
+        asyncio.run(cloud_logs_test(Path(tmp)/'cloud-logs'))
         asyncio.run(panel(Path(tmp)))

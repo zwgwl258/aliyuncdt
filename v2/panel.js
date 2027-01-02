@@ -553,11 +553,10 @@ if(el('cloudTabs')){
       rows.forEach(row=>row.hidden=true);
       hits.slice((page-1)*size,page*size).forEach(row=>row.hidden=false);
       empty.hidden=!!hits.length;
-      empty.textContent=words?'没有匹配的记录':name==='jobs'?'暂无日志':'还没有账号，点击右上角添加账号。';
+      empty.textContent=words?'没有匹配的记录':'还没有账号，点击右上角添加账号。';
       el(prefix+'Count').textContent='共 '+hits.length+' 条 · 第 '+page+' / '+total+' 页';
       prev.disabled=page===1;
       next.disabled=page===total;
-      if(name==='jobs')table.parentElement.scrollTop=0;
     }
     search.oninput=()=>{page=1;render();};
     prev.onclick=()=>{page--;render();};
@@ -566,41 +565,102 @@ if(el('cloudTabs')){
   }
   el('cloudSearch').placeholder='搜索账号、UID、实例 ID 或 IP';
   bindList('cloud','accounts',20)();
-  const renderJobs=bindList('jobs','jobs',5);
-  function updateJobs(){
-    const rows=jobsBox.querySelectorAll('tbody tr');
-    for(const row of rows){
-      const text=row.querySelector('.result').textContent.trim();
-      const [label,style]=/失败|拒绝|超时/.test(text)?['失败','fail']:
-        /中断|未知|未确认|请核对|请到控制台/.test(text)?['待核对','']:
-        /已核实完成$|探针已上线 #\d+$|绑定已核实$|成功$/.test(text)?['成功','ok']:
-        /等待探针注册及心跳|创建前检查|创建 ECS|实例已提交|进行中/.test(text)?['进行中','busy']:['待核对',''];
-      const tag=document.createElement('span');
-      tag.textContent=label;
-      tag.className=style;
-      row.querySelector('.jobState').replaceChildren(tag);
+  const jobsSearch=el('jobsSearch'),jobsRows=el('jobsRows'),jobsEmpty=el('jobsEmpty');
+  const jobTags={ok:'成功',fail:'失败',partial:'部分失败',busy:'进行中',verify:'待核对'};
+  let logTab='task',logPage=1,logRequest,logSearchTimer;
+  function renderLogRow(row){
+    const tr=document.createElement('tr');
+    const cell=text=>{const td=tr.insertCell();td.textContent=text;return td;};
+    const [day,time]=row.stamp?.split(' ')||[];
+    const stamp=cell(day||'—');
+    if(time){
+      const clock=document.createElement('small');
+      clock.textContent=time;
+      stamp.append(clock);
     }
-    el('jobsOpen').textContent='日志 · '+rows.length;
-    renderJobs();
+    cell(row.uid||'—');
+    const op=cell(row.action);
+    if(row.source){
+      const source=document.createElement('small');
+      source.textContent=row.source;
+      op.append(source);
+    }
+    cell(row.egress?row.egress.split(',').join(' / '):'—');
+    const status=cell(''),tag=document.createElement('span');
+    status.className='jobState';
+    tag.className=row.state;
+    tag.textContent=jobTags[row.state]||'待核对';
+    status.append(tag);
+    const result=cell(row.detail||'—');
+    if(row.detail?.length>90){
+      const details=document.createElement('details'),summary=document.createElement('summary'),body=document.createElement('p');
+      summary.textContent=row.detail.slice(0,56)+'…';
+      body.textContent=row.detail;
+      details.append(summary,body);
+      result.replaceChildren(details);
+    }
+    return tr;
   }
-  updateJobs();
-  el('jobsOpen').onclick=()=>jobsBox.showModal();
-  el('jobsRefresh').onclick=async()=>{
+  async function refreshLogs(){
+    logRequest?.abort();
+    const request=new AbortController();
+    logRequest=request;
     const button=el('jobsRefresh');
     button.disabled=true;
     el('jobsError').textContent='';
     try{
-      const res=await fetch('/?view=aliyun',{cache:'no-store'});
+      const query=new URLSearchParams({tab:logTab,page:logPage,q:jobsSearch.value.trim()});
+      const res=await fetch('/aliyun/logs?'+query,{cache:'no-store',signal:request.signal});
       if(!res.ok)throw Error();
-      const body=new DOMParser().parseFromString(await res.text(),'text/html').querySelector('#jobsBox tbody');
-      if(!body)throw Error();
-      jobsBox.querySelector('tbody').replaceChildren(...body.rows);
-      updateJobs();
+      const data=await res.json();
+      if(logRequest!==request)return;
+      logPage=data.page;
+      jobsRows.replaceChildren(...data.rows.map(renderLogRow));
+      jobsRows.closest('.scroll').scrollTop=0;
+      jobsEmpty.hidden=!!data.rows.length;
+      jobsEmpty.textContent=jobsSearch.value.trim()?'没有匹配的记录':'暂无记录';
+      el('jobsCount').textContent='共 '+data.total+' 条 · 第 '+data.page+' / '+data.pages+' 页';
+      el('jobsPrev').disabled=data.page<=1;
+      el('jobsNext').disabled=data.page>=data.pages;
     }catch{
-      el('jobsError').textContent='刷新失败，已保留原日志。请检查网络或登录状态。';
-    }finally{button.disabled=false;}
+      if(!request.signal.aborted)el('jobsError').textContent='日志刷新失败，请检查网络或登录状态。';
+    }finally{
+      if(logRequest===request)button.disabled=false;
+    }
+  }
+  function selectLog(tab){
+    logTab=tab;
+    logPage=1;
+    jobsRows.replaceChildren();
+    jobsEmpty.hidden=true;
+    el('jobsCount').textContent='正在加载…';
+    el('jobsPrev').disabled=el('jobsNext').disabled=true;
+    for(const b of jobsBox.querySelectorAll('[data-cloud-log-tab]')){
+      b.setAttribute('aria-pressed',b.dataset.cloudLogTab===tab?'true':'false');
+    }
+    refreshLogs();
+  }
+  function showLogs(search=''){
+    jobsSearch.value=search;
+    jobsBox.showModal();
+    selectLog('task');
+  }
+  el('jobsOpen').onclick=()=>showLogs();
+  el('cloudSyncLogs').onclick=()=>{
+    el('cloudAccountSync').close();
+    showLogs('自动同步');
   };
+  jobsBox.querySelectorAll('[data-cloud-log-tab]').forEach(b=>b.onclick=()=>selectLog(b.dataset.cloudLogTab));
+  jobsSearch.oninput=()=>{
+    clearTimeout(logSearchTimer);
+    logSearchTimer=setTimeout(()=>{logPage=1;refreshLogs();},180);
+  };
+  el('jobsRefresh').onclick=refreshLogs;
+  el('jobsPrev').onclick=()=>{logPage--;refreshLogs();};
+  el('jobsNext').onclick=()=>{logPage++;refreshLogs();};
   jobsBox.addEventListener('close',()=>{
+    logRequest?.abort();
+    clearTimeout(logSearchTimer);
     if(location.hash==='#jobs')history.replaceState(null,'',location.pathname+location.search);
   });
   const openCloud=(id,row)=>{
@@ -611,6 +671,7 @@ if(el('cloudTabs')){
       box.querySelector('small').textContent=row.cells[0].querySelector('b').textContent+' · UID '+row.dataset.uid;
     }
     box.showModal();
+    if(id==='cloudProxy')refreshProxyStatus();
   };
   root.addEventListener('change',e=>{
     const menu=e.target;
@@ -736,7 +797,29 @@ if(el('cloudTabs')){
   proxyMode.onchange=()=>{proxyStatus.textContent='';renderProxyMode();};
   proxyForm.addEventListener('reset',()=>queueMicrotask(renderProxyMode));
   renderProxyMode();
-  el('cloudProxy').addEventListener('close',()=>{proxyStatus.textContent='';});
+  let proxyPoll;
+  async function refreshProxyStatus(){
+    const dialog=el('cloudProxy');
+    clearTimeout(proxyPoll);
+    if(!dialog.open)return;
+    try{
+      const res=await fetch('/api-egress/status',{cache:'no-store'});
+      if(!res.ok)throw Error();
+      const state=await res.json();
+      if(!dialog.open)return;
+      el('cloudProxyCurrent').textContent=state.egress;
+      el('cloudProxyCurrentState').textContent=state.egress_state;
+      el('cloudProxySk5State').textContent=state.sk5_state;
+    }catch{
+      if(dialog.open)el('cloudProxyCurrentState').textContent='状态刷新失败 · 以上为上次显示';
+    }finally{
+      if(dialog.open)proxyPoll=setTimeout(refreshProxyStatus,5000);
+    }
+  }
+  el('cloudProxy').addEventListener('close',()=>{
+    clearTimeout(proxyPoll);
+    proxyStatus.textContent='';
+  });
   proxyForm.onsubmit=async e=>{
     e.preventDefault();
     const action=e.submitter.value,body=new URLSearchParams(new FormData(proxyForm));
@@ -770,7 +853,7 @@ if(el('cloudTabs')){
   });
   updateRelease();
   if(releases.length)setInterval(updateRelease,60000);
-  if(location.hash==='#jobs')jobsBox.showModal();
+  if(location.hash==='#jobs')showLogs();
 }
 
 if(el('sk5Open')){
