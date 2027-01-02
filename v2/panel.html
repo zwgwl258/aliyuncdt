@@ -261,16 +261,22 @@
 #cloud .scroll{overflow-x:auto}
 #cloud.fleet .toolbar{margin:0;padding:11px 15px;gap:10px}
 #cloud.fleet #cloudSearch{width:265px}
-#cloud.fleet table[data-list=accounts]{table-layout:fixed;min-width:1120px}
-#cloud.fleet table[data-list=accounts] :is(td,th){padding:8px;white-space:nowrap;font-size:13px;vertical-align:middle}
+#cloud.fleet table[data-list=accounts]{table-layout:fixed;min-width:1160px}
+#cloud.fleet table[data-list=accounts] :is(td,th){padding:8px 9px;white-space:nowrap;font-size:13px;vertical-align:middle}
 #cloud.fleet table[data-list=accounts] th{white-space:normal}
-#cloud.fleet table[data-list=accounts] :is(td,th):first-child{padding-left:15px}
+#cloud.fleet table[data-list=accounts] :is(td,th):first-child{padding-left:15px;padding-right:14px}
 #cloud.fleet table[data-list=accounts] :is(td,th):last-child{padding-right:12px}
 #cloud.fleet table[data-list=accounts] td:nth-child(2){font-family:inherit}
-#cloud.fleet table[data-list=accounts] .slot{min-height:36px}
-#cloud.fleet table[data-list=accounts] .slot small{max-width:100%}
+#cloud.fleet table[data-list=accounts] .slot{min-height:36px;min-width:0}
+#cloud.fleet table[data-list=accounts] .slot small{max-width:100%;min-width:0;white-space:nowrap}
 #cloud.fleet table[data-list=accounts] time{max-width:100%;white-space:normal;overflow-wrap:anywhere}
-#cloud.fleet .cloud-account-name{display:block;overflow:hidden;text-overflow:ellipsis}
+#cloud.fleet .cloud-account-name{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#cloud.fleet .cloud-account-uid{font-variant-numeric:tabular-nums;margin-top:2px;white-space:normal;overflow-wrap:anywhere}
+#cloud.fleet .cloud-bandwidth-detail{min-width:0;max-width:100%;margin-top:4px;white-space:normal}
+#cloud.fleet .cloud-bandwidth-detail summary{width:fit-content;max-width:100%;font-size:12px;color:#087664;cursor:pointer}
+#cloud.fleet .cloud-bandwidth-detail summary .pill{padding:2px 6px;font-size:12px}
+#cloud.fleet .cloud-bandwidth-detail[open] .cloud-bandwidth-info{display:grid;gap:2px;margin:4px 0 0}
+#cloud.fleet .cloud-bandwidth-detail .cloud-bandwidth-info{white-space:normal;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 #cloud.fleet .cloud-usage-value{display:block}
 #cloud.fleet .cloud-balance-value{display:block;overflow:hidden;text-overflow:ellipsis;font-weight:600}
 #cloud.fleet .cloud-account-meta{font-size:12px;color:#60798e}
@@ -527,13 +533,17 @@
 <div class="tools"><input id="cloudSearch" type="search" aria-label="搜索当前列表"><button class="alt" data-open="cloudAccountSync">自动同步 · {{'开启' if monthly_sync.enabled else '关闭'}}</button><a href="/?view=aliyun" id="cloudRefresh">刷新</a></div></div>
 <div class="scroll" tabindex="0" aria-label="阿里云列表，可横向滚动">
 <table data-list="accounts"><colgroup>
-<col style="width:18%"><col style="width:8.5%"><col style="width:8.5%"><col style="width:7.5%">
-<col style="width:7%"><col style="width:10.5%"><col style="width:9.5%"><col style="width:7%">
-<col style="width:8%"><col style="width:8%"><col style="width:7.5%">
+<col style="width:20%"><col style="width:10%"><col style="width:9%"><col style="width:7%">
+<col style="width:7%"><col style="width:10%"><col style="width:8%"><col style="width:6.5%">
+<col style="width:7.5%"><col style="width:7%"><col style="width:8%">
 </colgroup><thead><tr><th>账号 / UID</th><th>实例 / 状态</th><th>公网 IPv4</th><th>计划释放</th><th title="本月，独立于云端计量">探针用量</th><th title="阿里云 CDT · 非中国内地">CDT 云端用量</th><th title="最近一次同步或查询余额返回的账户可用额度，不是 CDT 流量">可用额度</th><th title="同步时查询 CDT 产品实例">CDT 状态</th><th>创建资格</th><th title="北京时间">上次同步</th><th>操作</th></tr></thead><tbody>
 {% for a in accounts %}{% set auto=autos.get(a.uid,{}) %}<tr data-uid="{{a.uid}}">
-<td><b class="cloud-account-name" title="{{a.label}}">{{a.label}}</b><small class="cloud-account-meta">{{a.uid}}</small>
-{% if auto.note %}<small class="cloud-account-meta cloud-account-note">{{auto.note}}</small>{% endif %}{% if auto.due %}<time data-release="{{auto.due}}">{{auto.due}}</time>{% endif %}{% if a.shared_bandwidth %}<small class="cloud-account-meta" title="{{a.shared_bandwidth.note or '本账号香港托管带宽'}}">共享带宽 · {{a.shared_bandwidth.package or '待核对'}}</small>{% endif %}</td>
+<td><b class="cloud-account-name" title="{{a.label}}">{{a.label}}</b><small class="cloud-account-meta cloud-account-uid">{{a.uid}}</small>
+{% if auto.note %}<small class="cloud-account-meta cloud-account-note">{{auto.note}}</small>{% endif %}{% if auto.due %}<time data-release="{{auto.due}}">{{auto.due}}</time>{% endif %}
+{% if a.shared_bandwidth %}{% set bw=a.shared_bandwidth %}
+<details class="cloud-bandwidth-detail"><summary><span class="pill {{'green' if bw.package and not bw.note else 'orange'}}">共享带宽 · {{'500 Mbps' if bw.package and not bw.note else '待核对'}}</span></summary>
+<small class="cloud-account-meta cloud-bandwidth-info">{% if bw.package %}<span>{{bw.package}}</span>{% endif %}<span>{{bw.note or ('本账号香港托管带宽' if bw.package else '带宽包尚未核实')}}</span></small></details>
+{% endif %}</td>
 <td>{% for r in a.rows %}<div class="slot" title="{{r[3]}}"><span class="pill {{'green' if r[2]=='Running' else 'muted' if r[2]=='Stopped' else 'orange'}}">{{{'Running':'运行中','Stopped':'已停止','Pending':'创建中','Starting':'启动中','Stopping':'停止中'}.get(r[2],r[2])}}</span><small title="{{r[0]}}">{{r[0]}}</small></div>{% else %}<span class="pill muted">{{'未创建' if a.stamp else '待验证'}}</span>{% endfor %}</td>
 <td>{% for r in a.rows %}<div class="slot">{{r[1]}}{% if (a.uid,r[0]) in cloud_links %}<small>节点 #{{cloud_links[(a.uid,r[0])]}}</small>{% endif %}</div>{% else %}—{% endfor %}</td>
 <td>{% for r in a.rows %}<div class="slot">{% if r|length<5 %}待同步{% elif r[4] %}<time data-release="{{r[4]}}">{{r[4]}}</time>{% else %}未设置{% endif %}</div>{% else %}—{% endfor %}</td>
